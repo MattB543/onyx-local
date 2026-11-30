@@ -361,6 +361,11 @@ known-first-party = ["onyx", "ee", "tests", "shared_configs", "model_server"]
 # pipe shell commands, and build ad-hoc SQL against trusted internal inputs
 # (tenant IDs, schema names). Other S rules still apply.
 "backend/scripts/**" = ["S108", "S602", "S608"]
+# Fork: the repo-root `scripts/` directory (fork dev scripts) makes ruff sort a
+# bare `from scripts import x` as first-party; upstream has no such directory
+# and sorts it as third-party. Keep upstream's order in upstream's files.
+"backend/tests/external_dependency_unit/scripts/test_orphan_doc_cleanup_script.py" = ["I001"]
+"backend/tests/unit/scripts/test_check_migration_determinism.py" = ["I001"]
 # Functions above the max-complexity of 20 when C901 was enabled. The trailing
 # number is the highest complexity in that file at the time. Remove an entry
 # once its functions are simplified. NOTE: the ignore is per file, so it also
