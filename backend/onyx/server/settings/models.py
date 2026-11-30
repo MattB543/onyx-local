@@ -70,6 +70,10 @@ class Settings(BaseModel):
     reasoning_override_enabled: bool | None = True
     # Model selector shows one flat list instead of per-provider groups.
     hide_provider_grouping: bool = False
+
+    # "Auto" picker item backed by the chosen router configuration.
+    model_routing_enabled: bool = False
+    model_routing_model_configuration_id: int | None = None
     auto_scroll: bool | None = False
     query_history_type: QueryHistoryType | None = None
 
@@ -100,6 +104,11 @@ class Settings(BaseModel):
     # overrides win. The deployment-level Craft gate still applies on top.
     craft_default_enabled: bool = True
 
+    # Workspace-wide switch for the LLM gateway (/api/gateway — direct model
+    # API access for external tools like Claude Code or Cursor). When False,
+    # every gateway route rejects requests. Default on.
+    llm_gateway_enabled: bool = True
+
     # Workspace-wide instructions injected into every Craft agent's AGENTS.md
     # as an "Organization instructions" section.
     craft_instructions: str | None = Field(
@@ -116,6 +125,7 @@ class Settings(BaseModel):
 
 
 class UserSettings(Settings):
+    oauth_provider_enabled: bool = False
     notifications: list[NotificationResponse]
     needs_reindexing: bool
     tenant_id: str = POSTGRES_DEFAULT_SCHEMA

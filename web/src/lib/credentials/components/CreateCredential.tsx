@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 import { Button, Divider } from "@opal/components";
+import { Disabled } from "@opal/core";
 import { AccessType } from "@/lib/types";
 import { ValidSources } from "@/lib/connectors/types/source";
 import { submitCredential } from "@/lib/credentials/svc";
@@ -149,8 +150,10 @@ export default function CreateCredential({
         }
         onClose();
       } else {
+        // With `onSwitch`, the new credential is picked at once, and the
+        // picked credential is the confirmation.
         if (isSuccess) {
-          toast.success(message);
+          if (!onSwitch) toast.success(message);
         } else {
           toast.error(message);
         }
@@ -241,7 +244,9 @@ export default function CreateCredential({
               <Divider paddingParallel={0} paddingPerpendicular={0} />
 
               {businessTier && (
-                <ShareAccountField disabled={!formikProps.isValid} />
+                <Disabled disabled={!formikProps.isValid}>
+                  <ShareAccountField disabled={!formikProps.isValid} />
+                </Disabled>
               )}
 
               <Section flexDirection="row" justifyContent="end">

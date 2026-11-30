@@ -1,6 +1,6 @@
 "use client";
 
-import { Button, Tag, Text } from "@opal/components";
+import { Button, OverflowText, Tag, Text } from "@opal/components";
 import type { TagProps, TextFont } from "@opal/components";
 import type { ContainerSizeVariants } from "@opal/types";
 import SvgAlertCircle from "@opal/icons/alert-circle";
@@ -110,7 +110,8 @@ const CONTENT_MD_PRESETS: Record<ContentMdSizePreset, ContentMdPresetConfig> = {
     iconSize: "1.25rem",
     editButtonSize: "sm",
     editButtonPadding: "p-0",
-    optionalFont: "main-content-muted",
+    // A step smaller than the title, the same suffix font as main-ui.
+    optionalFont: "main-ui-muted",
     auxIconSize: "1.25rem",
     descriptionIndent: "1.625rem",
   },
@@ -316,7 +317,7 @@ function ContentMd({
                 prominence="internal"
                 size={config.editButtonSize}
                 tooltip={strings.edit}
-                tooltipSide="right"
+                tooltipSide="end"
                 onClick={startEditing}
               />
             </div>
@@ -337,14 +338,21 @@ function ContentMd({
               : undefined
           }
         >
-          <Text
-            font="secondary-body"
-            color="inherit"
-            as="p"
-            maxLines={descriptionMaxLines}
-          >
-            {description}
-          </Text>
+          {/* Clamped, the full description shows in a tooltip when it is cut. */}
+          {descriptionMaxLines ? (
+            <OverflowText
+              font="secondary-body"
+              color="inherit"
+              as="p"
+              maxLines={descriptionMaxLines}
+            >
+              {description}
+            </OverflowText>
+          ) : (
+            <Text font="secondary-body" color="inherit" as="p">
+              {description}
+            </Text>
+          )}
         </div>
       )}
     </div>

@@ -1,15 +1,15 @@
 import { clsx, type ClassValue } from "clsx";
-import type { ComponentType } from "react";
 import { twMerge } from "tailwind-merge";
 
+import type { IconFunctionComponent } from "@opal/types";
 import {
   SvgImage,
   SvgFileChartPie,
   SvgFileBraces,
   SvgFileText,
 } from "@opal/icons";
-import type { IconProps } from "@opal/types";
 
+// Fork: class-name helper used by the CRM views.
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
@@ -257,7 +257,7 @@ export function isCodeFile(fileName: string | null | undefined): boolean {
  */
 export function getFileIcon(
   fileName: string | null | undefined
-): ComponentType<IconProps> {
+): IconFunctionComponent {
   if (!fileName) return SvgFileText;
   if (isImageFile(fileName)) return SvgImage;
   if (/\.pptx?$/i.test(fileName)) return SvgFileChartPie;

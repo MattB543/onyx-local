@@ -30,6 +30,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine.util import TransactionalContext
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.expression import null
 
 from onyx.configs.constants import DEFAULT_BOOST, DocumentSource
@@ -436,7 +437,7 @@ def get_documents_for_connector_credential_pair_limited_columns(
     for row in rows:
         doc_row = DocumentRow(
             id=row.id,
-            doc_metadata=row.doc_metadata,
+            doc_metadata=row.doc_metadata or {},
             external_user_group_ids=row.external_user_group_ids or [],
             external_user_emails=row.external_user_emails or [],
         )
@@ -1293,6 +1294,34 @@ def mark_cc_pair_documents_for_sync__no_commit(
     )
 
 
+def build_cc_pair_has_unsynced_documents_clause() -> ColumnElement[bool]:
+    """EXISTS over the indexed documents of the enclosing query's
+    ConnectorCredentialPair row that wait for metadata sync: the documents
+    mark_cc_pair_documents_for_sync__no_commit marks, not yet synced.
+
+    Documents with a NULL chunk_count (indexed before the column existed) are
+    left out. Metadata sync skips their chunks and still marks them synced, so
+    waiting for them protects nothing. Only a re-index rewrites their access,
+    and the perm-sync-pending guarantee does not cover them."""
+    return (
+        select(DocumentByConnectorCredentialPair.id)
+        .join(DbDocument, DbDocument.id == DocumentByConnectorCredentialPair.id)
+        .where(
+            DocumentByConnectorCredentialPair.connector_id
+            == ConnectorCredentialPair.connector_id,
+            DocumentByConnectorCredentialPair.credential_id
+            == ConnectorCredentialPair.credential_id,
+            DbDocument.chunk_count.is_not(None),
+            or_(
+                DbDocument.last_modified > DbDocument.last_synced,
+                DbDocument.last_synced.is_(None),
+            ),
+        )
+        .correlate(ConnectorCredentialPair)
+        .exists()
+    )
+
+
 def update_docs_chunk_count__no_commit(
     document_ids: list[str],
     doc_id_to_chunk_count: dict[str, int],
@@ -1788,6 +1817,35 @@ def get_document_sources(
     return {doc_id: source for doc_id, source in results}  # noqa: C416  # unpacking types the SQLAlchemy Row
 
 
+def get_document_access_types(
+    db_session: Session,
+    document_ids: list[str],
+) -> dict[str, set[AccessType]]:
+    """Access types of every cc_pair each document is indexed under, except
+    ones being deleted."""
+    stmt: Select[tuple[str, AccessType]] = (
+        select(
+            DocumentByConnectorCredentialPair.id,
+            ConnectorCredentialPair.access_type,
+        )
+        .join(
+            ConnectorCredentialPair,
+            and_(
+                DocumentByConnectorCredentialPair.connector_id
+                == ConnectorCredentialPair.connector_id,
+                DocumentByConnectorCredentialPair.credential_id
+                == ConnectorCredentialPair.credential_id,
+            ),
+        )
+        .where(DocumentByConnectorCredentialPair.id.in_(document_ids))
+        .where(ConnectorCredentialPair.status != ConnectorCredentialPairStatus.DELETING)
+    )
+    access_types: dict[str, set[AccessType]] = defaultdict(set)
+    for doc_id, access_type in db_session.execute(stmt).all():
+        access_types[doc_id].add(access_type)
+    return dict(access_types)
+
+
 def fetch_chunk_counts_for_documents(
     document_ids: list[str],
     db_session: Session,
@@ -1892,3 +1950,27 @@ def delete_document_by_id__no_commit(
     cc pair associations, feedback, tags).
     """
     delete_documents_complete__no_commit(db_session, [document_id])
+
+
+def get_indexed_documents_for_cc_pair_with_id_containing(
+    db_session: Session,
+    connector_id: int,
+    credential_id: int,
+    id_substring: str,
+) -> list[DbDocument]:
+    """The cc-pair's indexed documents whose id contains ``id_substring``
+    (matched as a literal, not as a pattern)."""
+    stmt = (
+        select(DbDocument)
+        .join(
+            DocumentByConnectorCredentialPair,
+            DocumentByConnectorCredentialPair.id == DbDocument.id,
+        )
+        .where(
+            DocumentByConnectorCredentialPair.connector_id == connector_id,
+            DocumentByConnectorCredentialPair.credential_id == credential_id,
+            DocumentByConnectorCredentialPair.has_been_indexed.is_(True),
+            DbDocument.id.contains(id_substring, autoescape=True),
+        )
+    )
+    return list(db_session.execute(stmt).scalars().all())
