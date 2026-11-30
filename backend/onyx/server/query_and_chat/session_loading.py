@@ -843,7 +843,7 @@ def translate_assistant_message_to_packets(
                             )
 
                     elif tool.in_code_tool_id == CrmSearchTool.__name__:
-                        turn_tool_packets.extend(
+                        packet_list.extend(
                             create_crm_search_packets(
                                 tool_call_response=tool_call.tool_call_response,
                                 turn_index=turn_num,
@@ -852,7 +852,7 @@ def translate_assistant_message_to_packets(
                         )
 
                     elif tool.in_code_tool_id == CrmCreateTool.__name__:
-                        turn_tool_packets.extend(
+                        packet_list.extend(
                             create_crm_create_packets(
                                 tool_call_response=tool_call.tool_call_response,
                                 turn_index=turn_num,
@@ -861,7 +861,7 @@ def translate_assistant_message_to_packets(
                         )
 
                     elif tool.in_code_tool_id == CrmUpdateTool.__name__:
-                        turn_tool_packets.extend(
+                        packet_list.extend(
                             create_crm_update_packets(
                                 tool_call_response=tool_call.tool_call_response,
                                 turn_index=turn_num,
@@ -870,7 +870,7 @@ def translate_assistant_message_to_packets(
                         )
 
                     elif tool.in_code_tool_id == CrmLogInteractionTool.__name__:
-                        turn_tool_packets.extend(
+                        packet_list.extend(
                             create_crm_log_interaction_packets(
                                 tool_call_response=tool_call.tool_call_response,
                                 turn_index=turn_num,
@@ -879,7 +879,7 @@ def translate_assistant_message_to_packets(
                         )
 
                     elif tool.in_code_tool_id == CrmListTool.__name__:
-                        turn_tool_packets.extend(
+                        packet_list.extend(
                             create_crm_list_packets(
                                 tool_call_response=tool_call.tool_call_response,
                                 turn_index=turn_num,
@@ -888,7 +888,7 @@ def translate_assistant_message_to_packets(
                         )
 
                     elif tool.in_code_tool_id == CrmGetTool.__name__:
-                        turn_tool_packets.extend(
+                        packet_list.extend(
                             create_crm_get_packets(
                                 tool_call_response=tool_call.tool_call_response,
                                 turn_index=turn_num,
@@ -897,7 +897,7 @@ def translate_assistant_message_to_packets(
                         )
 
                     elif tool.in_code_tool_id == SearchCalendarTool.__name__:
-                        turn_tool_packets.extend(
+                        packet_list.extend(
                             create_calendar_search_packets(
                                 tool_call_response=tool_call.tool_call_response,
                                 turn_index=turn_num,

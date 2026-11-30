@@ -1,10 +1,11 @@
+import type { GoogleCalendarConfig } from "@/lib/connectors/types";
+import { ValidSources } from "@/lib/connectors/types/source";
+import { useAdminCredentials } from "@/lib/credentials/hooks";
 import type {
   Credential,
-  GoogleCalendarConfig,
   GoogleCalendarCredentialJson,
   GoogleCalendarServiceAccountCredentialJson,
-} from "@/lib/connectors/types";
-import { usePublicCredentials } from "@/lib/hooks";
+} from "@/lib/credentials/types";
 
 // Moved here from app/admin/connectors/[connector]/pages/utils/hooks.ts, which
 // upstream folded into lib/connectors/{hooks,utils}.ts. Kept in this fork-owned
@@ -14,7 +15,10 @@ export const googleCalendarConnectorNameBuilder = (
 ) => "GoogleCalendarConnector";
 
 export const useGoogleCalendarCredentials = (connector: string) => {
-  const { data: credentialsData } = usePublicCredentials();
+  // Only the Google Calendar setup reads the admin list; other sources skip it.
+  const { data: credentialsData } = useAdminCredentials({
+    enabled: connector === ValidSources.GoogleCalendar,
+  });
 
   const googleCalendarPublicCredential:
     | Credential<GoogleCalendarCredentialJson>

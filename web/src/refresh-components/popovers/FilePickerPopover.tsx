@@ -24,9 +24,9 @@ import {
   SvgFileText,
   SvgImage,
   SvgMoreHorizontal,
-  SvgSimpleLoader,
   SvgUploadSquare,
 } from "@opal/icons";
+import { IconLoader } from "@opal/loaders";
 const getFileExtension = (fileName: string): string => {
   const idx = fileName.lastIndexOf(".");
   if (idx === -1) return "";
@@ -72,7 +72,7 @@ function FileLineItem({
           // The row sizes its icon through props, so the loader must pass
           // them on; a wrapper that kept only className left it unsized.
           showLoader
-            ? SvgSimpleLoader
+            ? IconLoader
             : isImageFile(projectFile.name)
               ? SvgImage
               : SvgFileText

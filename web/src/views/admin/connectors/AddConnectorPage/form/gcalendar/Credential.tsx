@@ -9,7 +9,7 @@ import { User } from "@/lib/types";
 import { Button, InputFile, Text } from "@opal/components";
 import { Section, toast } from "@opal/layouts";
 import InputTypeInField from "@/refresh-components/form/InputTypeInField";
-import { parseOauthAppCredentialJson } from "@/lib/googleConnector";
+import { parseOauthAppCredentialJson } from "@/lib/credentials/utils";
 import { markdown } from "@opal/utils";
 
 interface CalendarCredentialSectionProps {

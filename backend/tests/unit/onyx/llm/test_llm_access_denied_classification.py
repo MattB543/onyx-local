@@ -11,7 +11,7 @@ from litellm.exceptions import APIConnectionError, PermissionDeniedError
 from litellm.litellm_core_utils.exception_mapping_utils import exception_type
 from litellm.llms.bedrock.common_utils import BedrockError
 
-from onyx.llm.utils import (
+from onyx.llm.exceptions import (
     find_access_denial,
     litellm_exception_to_error_msg,
     provider_error_detail,

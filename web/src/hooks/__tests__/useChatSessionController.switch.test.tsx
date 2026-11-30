@@ -319,7 +319,7 @@ describe("useChatSessionController session switch", () => {
     await act(async () => {
       pending.resolve(
         jsonResponse(
-          backendSession(STREAMING_ID, { current_run: { run_id: 2 } })
+          backendSession(STREAMING_ID, { current_stream: { stream_id: 2 } })
         )
       );
     });
@@ -342,7 +342,7 @@ describe("useChatSessionController session switch", () => {
     global.fetch = jest
       .fn()
       .mockResolvedValue(
-        jsonResponse(backendSession(A_ID, { current_run: { run_id: 2 } }))
+        jsonResponse(backendSession(A_ID, { current_stream: { stream_id: 2 } }))
       );
     renderSessionController(A_ID);
 

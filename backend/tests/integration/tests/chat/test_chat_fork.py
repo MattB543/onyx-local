@@ -31,13 +31,14 @@ from tests.integration.common_utils.constants import API_SERVER_URL
 from tests.integration.common_utils.http_client import client
 from tests.integration.common_utils.managers.chat import ChatSessionManager
 from tests.integration.common_utils.managers.file import FileManager
+from tests.integration.common_utils.managers.mock_llm import MockLLMScript
 from tests.integration.common_utils.managers.user import UserManager
 from tests.integration.common_utils.reset import reset_all
 from tests.integration.common_utils.test_models import (
     DATestChatSession,
-    DATestLLMProvider,
     DATestUser,
 )
+from tests.integration.mock_services.mock_llm_server.models import Reply
 
 Q1, A1, Q2, A2 = "First question", "First answer", "Second question", "Second answer"
 
@@ -50,14 +51,25 @@ def reset_for_module() -> None:
     reset_all()
 
 
+def _script_reply(mock_llm: MockLLMScript, reply: str) -> None:
+    """Queue `reply` as the answer to the next chat turn. Each turn gets its
+    own one-reply conversation, so a spent one never matches again. Requests
+    without tools (e.g. naming the chat) get the script's default reply."""
+    mock_llm.conversation(f"turn-{uuid4().hex}", Reply(text=reply))
+
+
 def _send(
-    session: DATestChatSession, message: str, user: DATestUser, reply: str
+    mock_llm: MockLLMScript,
+    session: DATestChatSession,
+    message: str,
+    user: DATestUser,
+    reply: str,
 ) -> None:
+    _script_reply(mock_llm, reply)
     response = ChatSessionManager.send_message(
         chat_session_id=session.id,
         message=message,
         user_performing_action=user,
-        mock_llm_response=reply,
     )
     assert response.error is None, response.error
 
@@ -82,13 +94,13 @@ def _messages(session: DATestChatSession, user: DATestUser) -> list[dict[str, An
 
 
 def _two_turn_session(
-    user: DATestUser, description: str = "Source chat"
+    mock_llm: MockLLMScript, user: DATestUser, description: str = "Source chat"
 ) -> tuple[DATestChatSession, list[dict[str, Any]]]:
     session = ChatSessionManager.create(
         user_performing_action=user, description=description
     )
-    _send(session, Q1, user, A1)
-    _send(session, Q2, user, A2)
+    _send(mock_llm, session, Q1, user, A1)
+    _send(mock_llm, session, Q2, user, A2)
     messages = _messages(session, user)
     assert [m["message"] for m in messages] == [Q1, A1, Q2, A2]
     return session, messages
@@ -101,9 +113,9 @@ def _assert_chain(messages: list[dict[str, Any]]) -> None:
 
 def test_fork_at_user_message_prefills_and_continues(
     basic_user: DATestUser,
-    llm_provider: DATestLLMProvider,  # noqa: ARG001
+    mock_llm: MockLLMScript,
 ) -> None:
-    source, source_messages = _two_turn_session(basic_user)
+    source, source_messages = _two_turn_session(mock_llm, basic_user)
 
     branch, body = ChatSessionManager.fork(
         chat_session=source,
@@ -118,7 +130,7 @@ def test_fork_at_user_message_prefills_and_continues(
     assert [m["message"] for m in branch_messages] == [Q1, A1]
     _assert_chain(branch_messages)
 
-    _send(branch, body["prefill_message"], basic_user, "Fresh answer")
+    _send(mock_llm, branch, body["prefill_message"], basic_user, "Fresh answer")
     branch_messages = _messages(branch, basic_user)
     assert [m["message"] for m in branch_messages] == [Q1, A1, Q2, "Fresh answer"]
     _assert_chain(branch_messages)
@@ -130,9 +142,9 @@ def test_fork_at_user_message_prefills_and_continues(
 
 def test_fork_at_assistant_message_and_continue(
     basic_user: DATestUser,
-    llm_provider: DATestLLMProvider,  # noqa: ARG001
+    mock_llm: MockLLMScript,
 ) -> None:
-    source, source_messages = _two_turn_session(basic_user)
+    source, source_messages = _two_turn_session(mock_llm, basic_user)
 
     branch, body = ChatSessionManager.fork(
         chat_session=source,
@@ -151,7 +163,7 @@ def test_fork_at_assistant_message_and_continue(
     source_ids = {m["message_id"] for m in source_messages}
     assert not source_ids & {m["message_id"] for m in branch_messages}
 
-    _send(branch, "Follow-up", basic_user, "Follow-up answer")
+    _send(mock_llm, branch, "Follow-up", basic_user, "Follow-up answer")
     assert [m["message"] for m in _messages(branch, basic_user)] == [
         Q1,
         A1,
@@ -163,9 +175,9 @@ def test_fork_at_assistant_message_and_continue(
 
 def test_fork_at_first_user_message(
     basic_user: DATestUser,
-    llm_provider: DATestLLMProvider,  # noqa: ARG001
+    mock_llm: MockLLMScript,
 ) -> None:
-    source, source_messages = _two_turn_session(basic_user)
+    source, source_messages = _two_turn_session(mock_llm, basic_user)
 
     branch, body = ChatSessionManager.fork(
         chat_session=source,
@@ -175,7 +187,7 @@ def test_fork_at_first_user_message(
     assert body["prefill_message"] == Q1
     assert _messages(branch, basic_user) == []
 
-    _send(branch, Q1, basic_user, "Another first answer")
+    _send(mock_llm, branch, Q1, basic_user, "Another first answer")
     assert [m["message"] for m in _messages(branch, basic_user)] == [
         Q1,
         "Another first answer",
@@ -278,9 +290,9 @@ def _normalized_packets(detail: dict[str, Any]) -> list[list[dict[str, Any]]]:
 
 def test_rich_replay_survives_fork_and_source_delete(
     basic_user: DATestUser,
-    llm_provider: DATestLLMProvider,  # noqa: ARG001
+    mock_llm: MockLLMScript,
 ) -> None:
-    source, source_messages = _two_turn_session(basic_user)
+    source, source_messages = _two_turn_session(mock_llm, basic_user)
     _seed_search_tool_call(source.id, source_messages[1]["message_id"], "doc-1")
     source_tool_calls = _tool_calls_for_session(source.id)
     assert len(source_tool_calls) == 1
@@ -323,7 +335,7 @@ def test_rich_replay_survives_fork_and_source_delete(
     check_branch()
 
     # The copied tool history does not break a further turn.
-    _send(branch, "Follow-up", basic_user, "Follow-up answer")
+    _send(mock_llm, branch, "Follow-up", basic_user, "Follow-up answer")
     assert [m["message"] for m in _messages(branch, basic_user)] == [
         Q1,
         A1,
@@ -336,9 +348,9 @@ def test_rich_replay_survives_fork_and_source_delete(
 
 def test_independence_on_delete(
     basic_user: DATestUser,
-    llm_provider: DATestLLMProvider,  # noqa: ARG001
+    mock_llm: MockLLMScript,
 ) -> None:
-    source, source_messages = _two_turn_session(basic_user)
+    source, source_messages = _two_turn_session(mock_llm, basic_user)
     branch, _ = ChatSessionManager.fork(
         chat_session=source,
         message_id=source_messages[3]["message_id"],
@@ -352,7 +364,7 @@ def test_independence_on_delete(
     assert detail["forked_from_description"] is None
     assert [m["message"] for m in _messages(branch, basic_user)] == [Q1, A1, Q2, A2]
 
-    source2, source2_messages = _two_turn_session(basic_user)
+    source2, source2_messages = _two_turn_session(mock_llm, basic_user)
     branch2, _ = ChatSessionManager.fork(
         chat_session=source2,
         message_id=source2_messages[3]["message_id"],
@@ -385,16 +397,16 @@ def _seed_raw_chat_file(content: bytes, owner: DATestUser) -> FileDescriptor:
 
 def test_raw_files_are_copied(
     basic_user: DATestUser,
-    llm_provider: DATestLLMProvider,  # noqa: ARG001
+    mock_llm: MockLLMScript,
 ) -> None:
     descriptor = _seed_raw_chat_file(b"hello branch", basic_user)
     source = ChatSessionManager.create(user_performing_action=basic_user)
+    _script_reply(mock_llm, "Read it")
     response = ChatSessionManager.send_message(
         chat_session_id=source.id,
         message="Read the attachment",
         user_performing_action=basic_user,
         file_descriptors=[descriptor],
-        mock_llm_response="Read it",
     )
     assert response.error is None, response.error
     source_messages = _messages(source, basic_user)
@@ -430,7 +442,7 @@ def test_raw_files_are_copied(
 
 def test_user_file_attachments_are_shared_and_prefilled(
     basic_user: DATestUser,
-    llm_provider: DATestLLMProvider,  # noqa: ARG001
+    mock_llm: MockLLMScript,
 ) -> None:
     descriptors, error = FileManager.upload_files(
         files=[("shared.txt", BytesIO(b"shared bytes"))],
@@ -441,12 +453,12 @@ def test_user_file_attachments_are_shared_and_prefilled(
     assert descriptor.get("user_file_id")
 
     source = ChatSessionManager.create(user_performing_action=basic_user)
+    _script_reply(mock_llm, "Read it")
     response = ChatSessionManager.send_message(
         chat_session_id=source.id,
         message="Read the shared attachment",
         user_performing_action=basic_user,
         file_descriptors=[descriptor],
-        mock_llm_response="Read it",
     )
     assert response.error is None, response.error
     source_messages = _messages(source, basic_user)
@@ -479,14 +491,14 @@ def test_user_file_attachments_are_shared_and_prefilled(
 
 def test_active_run_refuses_owner_and_hides_from_others(
     basic_user: DATestUser,
-    llm_provider: DATestLLMProvider,  # noqa: ARG001
+    mock_llm: MockLLMScript,
 ) -> None:
-    source, source_messages = _two_turn_session(basic_user)
+    source, source_messages = _two_turn_session(mock_llm, basic_user)
     other_user = UserManager.create(name="fork_active_run_user")
     a1_id = source_messages[1]["message_id"]
     cache = get_cache_backend(tenant_id=POSTGRES_DEFAULT_SCHEMA_STANDARD_VALUE)
 
-    set_processing_status(source.id, cache, True, run_id=a1_id)
+    set_processing_status(source.id, cache, True, stream_id=a1_id)
     try:
         # Ownership is checked before the run state, so a non-owner cannot
         # tell an active private session from a missing one.
@@ -545,9 +557,9 @@ def _summaries(session_id: UUID) -> list[ChatMessage]:
 
 def test_summary_is_carried(
     basic_user: DATestUser,
-    llm_provider: DATestLLMProvider,  # noqa: ARG001
+    mock_llm: MockLLMScript,
 ) -> None:
-    source, source_messages = _two_turn_session(basic_user)
+    source, source_messages = _two_turn_session(mock_llm, basic_user)
     q2_id, a1_id, a2_id = (
         source_messages[2]["message_id"],
         source_messages[1]["message_id"],
@@ -597,10 +609,10 @@ def _share_publicly(session: DATestChatSession, user: DATestUser) -> None:
 
 def test_permissions_and_refusals(
     basic_user: DATestUser,
-    llm_provider: DATestLLMProvider,  # noqa: ARG001
+    mock_llm: MockLLMScript,
 ) -> None:
-    source, source_messages = _two_turn_session(basic_user)
-    other_source, other_messages = _two_turn_session(basic_user)
+    source, source_messages = _two_turn_session(mock_llm, basic_user)
+    other_source, other_messages = _two_turn_session(mock_llm, basic_user)
     other_user = UserManager.create(name="fork_other_user")
     a1_id = source_messages[1]["message_id"]
 
@@ -657,9 +669,9 @@ def _seed_second_model_response(session_id: UUID, user_message_id: int) -> int:
 
 def test_multi_model_fork_keeps_one_child(
     basic_user: DATestUser,
-    llm_provider: DATestLLMProvider,  # noqa: ARG001
+    mock_llm: MockLLMScript,
 ) -> None:
-    source, source_messages = _two_turn_session(basic_user)
+    source, source_messages = _two_turn_session(mock_llm, basic_user)
     sibling_id = _seed_second_model_response(
         source.id, source_messages[2]["message_id"]
     )
@@ -687,9 +699,11 @@ def test_multi_model_fork_keeps_one_child(
 
 def test_branch_title(
     basic_user: DATestUser,
-    llm_provider: DATestLLMProvider,  # noqa: ARG001
+    mock_llm: MockLLMScript,
 ) -> None:
-    source, source_messages = _two_turn_session(basic_user, description="Roadmap")
+    source, source_messages = _two_turn_session(
+        mock_llm, basic_user, description="Roadmap"
+    )
     branch, _ = ChatSessionManager.fork(
         chat_session=source,
         message_id=source_messages[1]["message_id"],
