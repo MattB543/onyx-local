@@ -5,7 +5,13 @@
 - Generated files (`CHAT_IMAGE_GEN`: generated images and code-interpreter
   outputs) are readable only through their stamped chat session. A branch gets
   its own copies, stamped with the branch, so it stays readable when it is shared
-  alone or when the source is deleted, and it never widens access to a file.
+  alone or when the source is deleted. A copy is made only of a file of the
+  source chat, so a branch never widens access to a file.
+
+The generated-file tests run `fork_chat_session` and the hard-delete cleanup
+against `_FakeDb`. It holds ORM objects in memory and answers each statement
+with SQLAlchemy's own criteria evaluator, so the WHERE clauses under test are
+the real ones (the access check included).
 """
 
 import json
@@ -18,18 +24,28 @@ from unittest.mock import MagicMock, call, patch
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import Delete
+from sqlalchemy.orm import class_mapper, evaluator
 
 from onyx.access.access import _user_can_access_chat_image_gen_file
 from onyx.configs.constants import FileOrigin, MessageType
 from onyx.db.chat import (
+    ForkResult,
     _copied_descriptors,
-    _copy_fork_path,
     _delete_copied_files,
     delete_messages_and_files_from_chat_session,
+    fork_chat_session,
 )
 from onyx.db.enums import ChatSessionSharedStatus
 from onyx.db.file_record import FileRecordNotFoundError
-from onyx.db.models import ChatMessage, ChatSession, ToolCall
+from onyx.db.models import (
+    ChatMessage,
+    ChatSession,
+    FileRecord,
+    Tool,
+    ToolCall,
+)
+from onyx.file_store.constants import INCOGNITO_SESSION_METADATA_KEY
 from onyx.file_store.models import ChatFileType, FileDescriptor
 from onyx.file_store.utils import (
     build_frontend_file_url,
@@ -37,6 +53,10 @@ from onyx.file_store.utils import (
     chat_image_gen_metadata,
     plaintext_file_name_for_id,
 )
+from onyx.tools.constants import IMAGE_GENERATION_TOOL_ID, PYTHON_TOOL_ID
+
+PRIVATE = ChatSessionSharedStatus.PRIVATE
+PUBLIC = ChatSessionSharedStatus.PUBLIC
 
 
 def _file_store(fail_on_plaintext: bool) -> MagicMock:
@@ -97,27 +117,112 @@ def test_user_file_descriptors_are_shared_not_copied() -> None:
 
 # --- Generated files (CHAT_IMAGE_GEN) ---
 
+_IMAGE_TOOL = 1
+_PYTHON_TOOL = 2
+# A tool that returns free text, such as a research agent or a custom tool.
+_TEXT_TOOL = 3
 
-class _FakeFileStore:
-    """In-memory file store: records and blobs by file id."""
+
+class _Rows:
+    def __init__(self, rows: list[tuple[Any, ...]]) -> None:
+        self._rows = rows
+
+    def all(self) -> list[tuple[Any, ...]]:
+        return self._rows
+
+    def first(self) -> tuple[Any, ...] | None:
+        return self._rows[0] if self._rows else None
+
+    def tuples(self) -> "_Rows":
+        return self
+
+
+class _Scalars:
+    def __init__(self, values: list[Any]) -> None:
+        self._values = values
+
+    def all(self) -> list[Any]:
+        return self._values
+
+    def unique(self) -> "_Scalars":
+        return self
+
+
+class _FakeDb:
+    """The part of a `Session` that the fork and the cleanup use. Statements
+    are evaluated against the stored objects, never answered by hand."""
 
     def __init__(self) -> None:
-        self.records: dict[str, SimpleNamespace] = {}
-        self.blobs: dict[str, bytes] = {}
+        self.rows: list[Any] = []
+        self._next_id = 1
 
-    def seed(
-        self,
-        content: bytes,
-        file_metadata: dict[str, Any] | None,
-        file_origin: FileOrigin = FileOrigin.CHAT_IMAGE_GEN,
-    ) -> str:
-        return self.save_file(
-            content=BytesIO(content),
-            display_name="generated",
-            file_origin=file_origin,
-            file_type="image/png",
-            file_metadata=file_metadata,
+    def add(self, obj: Any) -> None:
+        self.rows.append(obj)
+        self.flush()
+
+    def flush(self) -> None:
+        for obj in self.rows:
+            if hasattr(type(obj), "id") and obj.id is None:
+                if isinstance(obj, ChatSession):
+                    obj.id = uuid4()
+                else:
+                    obj.id = self._next_id
+                    self._next_id += 1
+
+    def commit(self) -> None:
+        self.flush()
+
+    def rollback(self) -> None:
+        raise AssertionError("the fork failed")
+
+    def get(self, model: type, key: Any) -> Any:
+        key_name = class_mapper(model).primary_key[0].name
+        return next(
+            (
+                row
+                for row in self.rows
+                if isinstance(row, model) and getattr(row, key_name) == key
+            ),
+            None,
         )
+
+    def _matching(self, entity: type, whereclause: Any) -> list[Any]:
+        rows = [row for row in self.rows if isinstance(row, entity)]
+        if whereclause is None:
+            return rows
+        matches = evaluator._EvaluatorCompiler(entity).process(whereclause)
+        return [row for row in rows if matches(row) is True]
+
+    def _select(self, stmt: Any) -> list[tuple[Any, ...]]:
+        columns = stmt.column_descriptions
+        entity = columns[0]["entity"]
+        return [
+            tuple(
+                row if column["expr"] is entity else getattr(row, column["name"])
+                for column in columns
+            )
+            for row in self._matching(entity, stmt.whereclause)
+        ]
+
+    def execute(self, stmt: Any) -> _Rows:
+        if isinstance(stmt, Delete):
+            entity = stmt.entity_description["entity"]
+            for row in self._matching(entity, stmt.whereclause):
+                self.rows.remove(row)
+            return _Rows([])
+        return _Rows(self._select(stmt))
+
+    def scalars(self, stmt: Any) -> _Scalars:
+        return _Scalars([row[0] for row in self._select(stmt)])
+
+
+class _FakeFileStore:
+    """In-memory file store. Its records are `FileRecord` rows of the fake
+    database, as they are in each real backend."""
+
+    def __init__(self, db: _FakeDb) -> None:
+        self._db = db
+        self.blobs: dict[str, bytes] = {}
 
     def save_file(
         self,
@@ -129,20 +234,25 @@ class _FakeFileStore:
         file_id: str | None = None,
     ) -> str:
         file_id = file_id or str(uuid4())
-        self.records[file_id] = SimpleNamespace(
-            file_id=file_id,
-            display_name=display_name,
-            file_origin=file_origin,
-            file_type=file_type,
-            file_metadata=file_metadata,
+        self._db.rows.append(
+            FileRecord(
+                file_id=file_id,
+                display_name=display_name,
+                file_origin=file_origin,
+                file_type=file_type,
+                file_metadata=file_metadata,
+                bucket_name="bucket",
+                object_key=file_id,
+            )
         )
         self.blobs[file_id] = content.read()
         return file_id
 
-    def read_file_record(self, file_id: str) -> SimpleNamespace:
-        if file_id not in self.records:
+    def read_file_record(self, file_id: str) -> FileRecord:
+        record = self._db.get(FileRecord, file_id)
+        if record is None:
             raise FileRecordNotFoundError(file_id)
-        return self.records[file_id]
+        return record
 
     @contextmanager
     def read_file(
@@ -154,7 +264,7 @@ class _FakeFileStore:
         yield BytesIO(self.blobs[file_id])
 
     def has_file(self, file_id: str, file_origin: FileOrigin, file_type: str) -> bool:
-        record = self.records.get(file_id)
+        record = self._db.get(FileRecord, file_id)
         return (
             record is not None
             and record.file_origin == file_origin
@@ -162,165 +272,208 @@ class _FakeFileStore:
         )
 
     def delete_file(self, file_id: str, error_on_missing: bool = True) -> None:
-        if file_id not in self.records and error_on_missing:
-            raise FileRecordNotFoundError(file_id)
-        self.records.pop(file_id, None)
-        self.blobs.pop(file_id, None)
+        record = self._db.get(FileRecord, file_id)
+        if record is None:
+            if error_on_missing:
+                raise FileRecordNotFoundError(file_id)
+            return
+        self._db.rows.remove(record)
+        del self.blobs[file_id]
 
 
-class _FakeDb:
-    """The part of a `Session` that the fork copy and the generated-file access
-    check use. `execute` answers the access check's session lookup."""
+class _Chat:
+    """A source chat owned by `owner`. Messages are added in order."""
 
-    def __init__(self) -> None:
-        self.sessions: dict[UUID, ChatSession] = {}
-        self.added: list[Any] = []
-        self._next_id = 1000
-
-    def add_session(
-        self,
-        user_id: UUID,
-        shared_status: ChatSessionSharedStatus = ChatSessionSharedStatus.PRIVATE,
-    ) -> ChatSession:
-        session = ChatSession(
-            id=uuid4(), user_id=user_id, shared_status=shared_status, deleted=False
-        )
-        self.sessions[session.id] = session
-        return session
-
-    def add(self, obj: Any) -> None:
-        self.added.append(obj)
-
-    def flush(self) -> None:
-        for obj in self.added:
-            if getattr(obj, "id", None) is None:
-                obj.id = self._next_id
-                self._next_id += 1
-
-    def get(self, model: type, key: UUID) -> ChatSession | None:
-        assert model is ChatSession
-        return self.sessions.get(key)
-
-    def execute(self, stmt: Any) -> MagicMock:
-        # `_user_can_access_chat_image_gen_file`: one session id and one user id.
-        uuids = [v for v in stmt.compile().params.values() if isinstance(v, UUID)]
-        session = next((self.sessions[v] for v in uuids if v in self.sessions), None)
-        readable = session is not None and (
-            session.user_id in uuids
-            or (
-                session.shared_status == ChatSessionSharedStatus.PUBLIC
-                and not session.deleted
-            )
-        )
-        return MagicMock(first=MagicMock(return_value=(1,) if readable else None))
-
-
-class _Fork:
-    """A source chat owned by `owner`, and its branch."""
-
-    def __init__(
-        self,
-        source_status: ChatSessionSharedStatus = ChatSessionSharedStatus.PRIVATE,
-        branch_status: ChatSessionSharedStatus = ChatSessionSharedStatus.PRIVATE,
-    ) -> None:
+    def __init__(self, source_status: ChatSessionSharedStatus = PRIVATE) -> None:
         self.owner = SimpleNamespace(id=uuid4())
         self.reader = SimpleNamespace(id=uuid4())
         self.db = _FakeDb()
-        self.store = _FakeFileStore()
-        self.source = self.db.add_session(self.owner.id, source_status)
-        self.branch = self.db.add_session(self.owner.id, branch_status)
-        self.file_map: dict[str, str] = {}
-        self._next_source_id = 1
+        self.store = _FakeFileStore(self.db)
+        for tool_id, in_code_tool_id in (
+            (_IMAGE_TOOL, IMAGE_GENERATION_TOOL_ID),
+            (_PYTHON_TOOL, PYTHON_TOOL_ID),
+            (_TEXT_TOOL, None),
+        ):
+            self.db.rows.append(Tool(id=tool_id, in_code_tool_id=in_code_tool_id))
+        self.source = self.session(self.owner.id, source_status)
+        self._last = self._add_message("", MessageType.SYSTEM)
 
-    def source_message(
+    def session(
         self,
-        message: str,
-        tool_calls: list[ToolCall],
-        files: list[FileDescriptor] | None = None,
-    ) -> ChatMessage:
-        src = ChatMessage(
-            id=self._next_source_id,
-            chat_session_id=self.source.id,
-            message=message,
-            token_count=1,
-            message_type=MessageType.ASSISTANT,
-            files=files,
+        user_id: UUID,
+        shared_status: ChatSessionSharedStatus = PRIVATE,
+    ) -> ChatSession:
+        session = ChatSession(user_id=user_id, shared_status=shared_status)
+        session.deleted = False
+        self.db.add(session)
+        return session
+
+    def file(
+        self,
+        stamp: ChatSession | None,
+        content: bytes = b"png",
+        file_origin: FileOrigin = FileOrigin.CHAT_IMAGE_GEN,
+        extra_metadata: dict[str, Any] | None = None,
+    ) -> str:
+        """A stored file. `stamp=None` is a legacy generated file."""
+        metadata = {
+            **(chat_image_gen_metadata(stamp.id) if stamp is not None else {}),
+            **(extra_metadata or {}),
+        }
+        return self.store.save_file(
+            content=BytesIO(content),
+            display_name="generated",
+            file_origin=file_origin,
+            file_type="image/png",
+            file_metadata=metadata or None,
         )
-        self._next_source_id += 1
-        src.tool_calls = tool_calls
-        return src
+
+    def _add_message(
+        self,
+        text: str,
+        message_type: MessageType,
+        files: list[FileDescriptor] | None = None,
+        reasoning: str | None = None,
+    ) -> ChatMessage:
+        parent = getattr(self, "_last", None)
+        message = ChatMessage(
+            chat_session_id=self.source.id,
+            parent_message_id=parent.id if parent is not None else None,
+            message=text,
+            token_count=1,
+            message_type=message_type,
+            files=files,
+            reasoning_tokens=reasoning,
+        )
+        self.db.add(message)
+        self._last = message
+        return message
+
+    def user(self, text: str) -> ChatMessage:
+        return self._add_message(text, MessageType.USER)
+
+    def assistant(
+        self,
+        text: str,
+        tool_calls: list[ToolCall] | None = None,
+        files: list[FileDescriptor] | None = None,
+        reasoning: str | None = None,
+    ) -> ChatMessage:
+        message = self._add_message(text, MessageType.ASSISTANT, files, reasoning)
+        for tool_call in tool_calls or []:
+            tool_call.parent_chat_message_id = message.id
+        message.tool_calls = tool_calls or []
+        return message
 
     def tool_call(
         self,
+        tool_id: int,
         response: str,
         generated_images: list[dict] | None = None,
         arguments: dict[str, Any] | None = None,
-        parent_tool_call_id: int | None = None,
+        reasoning: str | None = None,
+        parent: ToolCall | None = None,
     ) -> ToolCall:
         tool_call = ToolCall(
-            id=self._next_source_id,
             chat_session_id=self.source.id,
-            parent_tool_call_id=parent_tool_call_id,
+            parent_tool_call_id=parent.id if parent is not None else None,
             turn_number=0,
             tab_index=0,
-            tool_id=1,
-            tool_call_id=f"call_{self._next_source_id}",
+            tool_id=tool_id,
+            tool_call_id=f"call_{uuid4()}",
+            reasoning_tokens=reasoning,
             tool_call_arguments=arguments or {},
             tool_call_response=response,
             tool_call_tokens=1,
             generated_images=generated_images,
         )
-        self._next_source_id += 1
+        self.db.add(tool_call)
         return tool_call
 
-    def copy(
-        self,
-        path: list[ChatMessage],
-        children_by_parent: dict[int, list[ToolCall]] | None = None,
-    ) -> None:
-        root = ChatMessage(
-            id=999,
-            chat_session_id=self.branch.id,
-            message="",
-            token_count=0,
-            message_type=MessageType.SYSTEM,
+    def image_call(self, file_id: str) -> ToolCall:
+        return self.tool_call(
+            _IMAGE_TOOL,
+            response=json.dumps([{"file_id": file_id, "revised_prompt": "a cat"}]),
+            generated_images=[_image(file_id)],
         )
-        with patch(
-            "onyx.db.chat.get_filerecord_by_file_id_optional",
-            side_effect=lambda file_id, db_session: self.store.records.get(file_id),  # noqa: ARG005
+
+    def python_call(self, file_id: str) -> ToolCall:
+        return self.tool_call(_PYTHON_TOOL, response=_python_response(file_id))
+
+    def fork(
+        self,
+        at: ChatMessage,
+        branch_status: ChatSessionSharedStatus = PRIVATE,
+        summary: ChatMessage | None = None,
+    ) -> ForkResult:
+        with (
+            patch("onyx.db.chat.get_default_file_store", return_value=self.store),
+            patch(
+                "onyx.chat.compression.find_summary_for_branch", return_value=summary
+            ),
         ):
-            _copy_fork_path(
-                db_session=self.db,  # ty: ignore[invalid-argument-type]
-                file_store=self.store,  # ty: ignore[invalid-argument-type]
-                file_map=self.file_map,
-                user=self.owner,  # ty: ignore[invalid-argument-type]
-                path=path,
-                summary=None,
-                new_session_id=self.branch.id,
-                root=root,
-                children_by_parent=children_by_parent or {},
+            result = fork_chat_session(
+                self.db,  # ty: ignore[invalid-argument-type]
+                self.owner,  # ty: ignore[invalid-argument-type]
+                self.source,
+                at.id,
             )
+        result.chat_session.shared_status = branch_status
+        result.chat_session.deleted = False
+        return result
 
-    def branch_messages(self) -> list[ChatMessage]:
+    def messages(self, session: ChatSession) -> list[ChatMessage]:
         return [
-            obj
-            for obj in self.db.added
-            if isinstance(obj, ChatMessage) and obj.chat_session_id == self.branch.id
+            row
+            for row in self.db.rows
+            if isinstance(row, ChatMessage)
+            and row.chat_session_id == session.id
+            and row.message_type != MessageType.SYSTEM
         ]
 
-    def branch_tool_calls(self) -> list[ToolCall]:
+    def tool_calls(self, session: ChatSession) -> list[ToolCall]:
         return [
-            obj
-            for obj in self.db.added
-            if isinstance(obj, ToolCall) and obj.chat_session_id == self.branch.id
+            row
+            for row in self.db.rows
+            if isinstance(row, ToolCall) and row.chat_session_id == session.id
         ]
+
+    def files_of(self, session: ChatSession) -> set[str]:
+        """Ids of the generated files stamped with `session`."""
+        stamp = chat_image_gen_metadata(session.id)
+        return {
+            row.file_id
+            for row in self.db.rows
+            if isinstance(row, FileRecord)
+            and isinstance(row.file_metadata, dict)
+            and stamp.items() <= row.file_metadata.items()
+        }
+
+    def stored(self) -> set[str]:
+        return set(self.store.blobs)
 
     def can_read(self, user: SimpleNamespace, file_id: str) -> bool:
         return _user_can_access_chat_image_gen_file(
-            self.store.records[file_id].file_metadata,
+            self.store.read_file_record(file_id).file_metadata,
             user,  # ty: ignore[invalid-argument-type]
             self.db,  # ty: ignore[invalid-argument-type]
         )
+
+    def hard_delete(self, session: ChatSession) -> None:
+        with (
+            patch("onyx.db.chat.get_default_file_store", return_value=self.store),
+            patch("onyx.db.chat.delete_orphaned_search_docs"),
+        ):
+            delete_messages_and_files_from_chat_session(
+                session.id,
+                self.db,  # ty: ignore[invalid-argument-type]
+            )
+        self.db.rows = [
+            row
+            for row in self.db.rows
+            if row is not session
+            and not (isinstance(row, ToolCall) and row.chat_session_id == session.id)
+        ]
 
 
 def _image(file_id: str) -> dict[str, Any]:
@@ -330,18 +483,6 @@ def _image(file_id: str) -> dict[str, Any]:
         "revised_prompt": "a cat",
         "shape": "square",
     }
-
-
-def _image_message(fork: _Fork, image_id: str) -> ChatMessage:
-    return fork.source_message(
-        message=f"![cat]({build_frontend_file_url(image_id)})",
-        tool_calls=[
-            fork.tool_call(
-                response=json.dumps([{"file_id": image_id, "revised_prompt": "a cat"}]),
-                generated_images=[_image(image_id)],
-            )
-        ],
-    )
 
 
 def _python_response(file_id: str) -> str:
@@ -358,221 +499,345 @@ def _python_response(file_id: str) -> str:
     )
 
 
+def _only(values: set[str]) -> str:
+    (value,) = values
+    return value
+
+
 def test_legacy_unstamped_output_copy_is_stamped_with_the_branch() -> None:
-    fork = _Fork()
-    old_id = fork.store.seed(b"a,b", file_metadata=None)
+    chat = _Chat()
+    old_id = chat.file(stamp=None, content=b"a,b")
     cited: FileDescriptor = {
         "id": old_id,
         "type": ChatFileType.TABULAR,
         "name": "out.csv",
     }
-    src = fork.source_message(
-        message=f"[out.csv]({build_full_frontend_file_url(old_id)})",
-        tool_calls=[fork.tool_call(response=_python_response(old_id))],
+    chat.user("Make a csv")
+    answer = chat.assistant(
+        f"[out.csv]({build_full_frontend_file_url(old_id)})",
+        tool_calls=[chat.python_call(old_id)],
         files=[cited],
     )
 
-    fork.copy([src])
+    branch = chat.fork(answer).chat_session
 
     # One copy, although the tool call and the message both point at the file.
-    assert list(fork.file_map) == [old_id]
-    new_id = fork.file_map[old_id]
-    copy = fork.store.records[new_id]
-    assert copy.file_origin == FileOrigin.CHAT_IMAGE_GEN
-    assert copy.file_metadata == chat_image_gen_metadata(fork.branch.id)
-    assert fork.store.blobs[new_id] == b"a,b"
+    new_id = _only(chat.files_of(branch))
+    assert chat.store.blobs[new_id] == b"a,b"
+    assert chat.store.read_file_record(new_id).file_origin == FileOrigin.CHAT_IMAGE_GEN
     # The source row is not changed.
-    assert fork.store.records[old_id].file_metadata is None
+    assert chat.store.read_file_record(old_id).file_metadata is None
 
-    (message,) = fork.branch_messages()
+    _, message = chat.messages(branch)
     assert message.files == [{**cited, "id": new_id}]
-    assert new_id in message.message and old_id not in message.message
-    (tool_call,) = fork.branch_tool_calls()
+    assert message.message == f"[out.csv]({build_full_frontend_file_url(new_id)})"
+    (tool_call,) = chat.tool_calls(branch)
     assert tool_call.tool_call_response == _python_response(new_id)
 
     # Before the copy was stamped, the legacy rule let every user read it.
-    assert fork.can_read(fork.owner, new_id)
-    assert not fork.can_read(fork.reader, new_id)
-
-
-def test_uncited_code_interpreter_output_is_copied_for_replay() -> None:
-    fork = _Fork()
-    old_id = fork.store.seed(b"a,b", chat_image_gen_metadata(fork.source.id))
-    src = fork.source_message(
-        message="Done.",
-        tool_calls=[fork.tool_call(response=_python_response(old_id))],
-    )
-
-    fork.copy([src])
-
-    new_id = fork.file_map[old_id]
-    assert fork.store.records[new_id].file_metadata == chat_image_gen_metadata(
-        fork.branch.id
-    )
-    (tool_call,) = fork.branch_tool_calls()
-    assert tool_call.tool_call_response == _python_response(new_id)
+    assert chat.can_read(chat.owner, new_id)
+    assert not chat.can_read(chat.reader, new_id)
 
 
 def test_stamped_image_is_copied_once_and_remapped() -> None:
-    fork = _Fork()
-    old_id = fork.store.seed(b"png", chat_image_gen_metadata(fork.source.id))
-    first = _image_message(fork, old_id)
-    # A later edit names the first image as its reference; a nested call
-    # points at the same image.
-    edit = fork.tool_call(
-        response="[]", arguments={"reference_image_file_ids": [old_id]}
+    chat = _Chat()
+    old_id = chat.file(stamp=chat.source)
+    chat.user("Draw a cat")
+    first_call = chat.image_call(old_id)
+    chat.assistant(
+        f"![cat]({build_frontend_file_url(old_id)})", tool_calls=[first_call]
     )
-    nested = fork.tool_call(
-        response="[]",
-        generated_images=[_image(old_id)],
-        parent_tool_call_id=edit.id,
+    chat.user("Now with a hat")
+    edit = chat.tool_call(
+        _IMAGE_TOOL, response="[]", arguments={"reference_image_file_ids": [old_id]}
     )
-    second = fork.source_message(message="Edited.", tool_calls=[edit])
+    chat.tool_call(
+        _IMAGE_TOOL, response="[]", generated_images=[_image(old_id)], parent=edit
+    )
+    last = chat.assistant("Edited.", tool_calls=[edit])
 
-    fork.copy([first, second], children_by_parent={edit.id: [nested]})
+    branch = chat.fork(last).chat_session
 
-    assert list(fork.file_map) == [old_id]
-    new_id = fork.file_map[old_id]
+    new_id = _only(chat.files_of(branch))
     assert new_id != old_id
-    assert fork.store.blobs[new_id] == b"png"
-    assert fork.store.records[new_id].file_metadata == chat_image_gen_metadata(
-        fork.branch.id
-    )
-    assert fork.store.records[old_id].file_metadata == chat_image_gen_metadata(
-        fork.source.id
-    )
+    assert chat.store.blobs[new_id] == b"png"
+    assert chat.files_of(chat.source) == {old_id}
 
-    image_call, edit_call, nested_call = fork.branch_tool_calls()
+    image_call, edit_call, nested_call = chat.tool_calls(branch)
     assert image_call.generated_images == [_image(new_id)]
     assert json.loads(image_call.tool_call_response) == [
         {"file_id": new_id, "revised_prompt": "a cat"}
     ]
     assert edit_call.tool_call_arguments == {"reference_image_file_ids": [new_id]}
     assert nested_call.generated_images == [_image(new_id)]
-    assert fork.branch_messages()[0].message == (
+    assert chat.messages(branch)[1].message == (
         f"![cat]({build_frontend_file_url(new_id)})"
     )
 
     # The source rows still point at the source file.
-    assert [tc.generated_images for tc in first.tool_calls or []] == [
-        [_image(old_id)]
-    ]
+    assert first_call.generated_images == [_image(old_id)]
     assert edit.tool_call_arguments == {"reference_image_file_ids": [old_id]}
 
 
 def test_reader_of_a_public_branch_reads_the_copy_not_the_private_source_file() -> None:
-    fork = _Fork(branch_status=ChatSessionSharedStatus.PUBLIC)
-    old_id = fork.store.seed(b"png", chat_image_gen_metadata(fork.source.id))
+    chat = _Chat()
+    old_id = chat.file(stamp=chat.source)
+    chat.user("Draw a cat")
+    answer = chat.assistant("Done.", tool_calls=[chat.image_call(old_id)])
 
-    fork.copy([_image_message(fork, old_id)])
+    branch = chat.fork(answer, branch_status=PUBLIC).chat_session
 
-    new_id = fork.file_map[old_id]
-    assert fork.can_read(fork.reader, new_id)
-    assert not fork.can_read(fork.reader, old_id)
-    assert fork.can_read(fork.owner, new_id)
+    new_id = _only(chat.files_of(branch))
+    assert chat.can_read(chat.reader, new_id)
+    assert not chat.can_read(chat.reader, old_id)
+    assert chat.can_read(chat.owner, new_id)
 
-    # Hard delete of the source removes the session that authorizes its file.
-    del fork.db.sessions[fork.source.id]
-    assert not fork.can_read(fork.owner, old_id)
-    assert fork.can_read(fork.owner, new_id)
-    assert fork.can_read(fork.reader, new_id)
+    # A deleted branch does not share its copy. The owner still reads it.
+    branch.deleted = True
+    assert not chat.can_read(chat.reader, new_id)
+    assert chat.can_read(chat.owner, new_id)
+    branch.deleted = False
 
 
 def test_non_reader_cannot_read_the_copy_in_a_private_branch() -> None:
     # The source is public: its stamp on the copy would open the private branch.
-    fork = _Fork(source_status=ChatSessionSharedStatus.PUBLIC)
-    old_id = fork.store.seed(b"png", chat_image_gen_metadata(fork.source.id))
+    chat = _Chat(source_status=PUBLIC)
+    old_id = chat.file(stamp=chat.source)
+    chat.user("Draw a cat")
+    answer = chat.assistant("Done.", tool_calls=[chat.image_call(old_id)])
 
-    fork.copy([_image_message(fork, old_id)])
+    branch = chat.fork(answer).chat_session
 
-    new_id = fork.file_map[old_id]
-    assert fork.can_read(fork.reader, old_id)
-    assert not fork.can_read(fork.reader, new_id)
-    assert fork.can_read(fork.owner, new_id)
-
-
-def test_branch_does_not_copy_a_file_its_owner_cannot_read() -> None:
-    """A tool response is free text. An id in it must not turn another user's
-    generated file, or a file of another kind, into a copy the owner can read."""
-    fork = _Fork()
-    foreign_session = fork.db.add_session(fork.reader.id)
-    foreign_id = fork.store.seed(b"secret", chat_image_gen_metadata(foreign_session.id))
-    upload_id = fork.store.seed(b"upload", None, file_origin=FileOrigin.CHAT_UPLOAD)
-    missing_id = str(uuid4())
-    responses = [
-        _python_response(file_id) for file_id in (foreign_id, upload_id, missing_id)
-    ]
-    src = fork.source_message(
-        message="Done.",
-        tool_calls=[fork.tool_call(response=response) for response in responses],
-    )
-
-    fork.copy([src])
-
-    assert fork.file_map == {}
-    assert set(fork.store.records) == {foreign_id, upload_id}
-    assert [tc.tool_call_response for tc in fork.branch_tool_calls()] == responses
+    new_id = _only(chat.files_of(branch))
+    assert chat.can_read(chat.reader, old_id)
+    assert not chat.can_read(chat.reader, new_id)
+    assert chat.can_read(chat.owner, new_id)
 
 
-def test_owner_can_branch_a_file_stamped_with_another_chat_they_own() -> None:
-    """A branch made before copies existed points at its source's image."""
-    fork = _Fork()
-    other_session = fork.db.add_session(fork.owner.id)
-    old_id = fork.store.seed(b"png", chat_image_gen_metadata(other_session.id))
+def test_branch_copies_only_the_generated_files_of_the_source_chat() -> None:
+    """A shared branch gives its readers each copy. A file that the source chat
+    only names must stay behind, also when the same user owns it."""
+    chat = _Chat()
+    own_id = chat.file(stamp=chat.source)
+    other_chat = chat.session(chat.owner.id)
+    other_image = chat.file(stamp=other_chat, content=b"other image")
+    other_output = chat.file(stamp=other_chat, content=b"other output")
+    legacy_id = chat.file(stamp=None, content=b"legacy")
+    own_named_id = chat.file(stamp=chat.source, content=b"named only")
+    upload_id = chat.file(stamp=None, file_origin=FileOrigin.CHAT_UPLOAD)
 
-    fork.copy([_image_message(fork, old_id)])
-
-    assert fork.store.records[fork.file_map[old_id]].file_metadata == (
-        chat_image_gen_metadata(fork.branch.id)
-    )
-
-
-def _delete_session_files(
-    fork: _Fork, session: ChatSession, messages: list[ChatMessage]
-) -> None:
-    db_session = MagicMock()
-    db_session.execute.return_value.tuples.return_value.all.return_value = [
-        (message.id, message.files) for message in messages
-    ]
-    db_session.scalars.return_value.all.return_value = []
-    with (
-        patch("onyx.db.chat.get_default_file_store", return_value=fork.store),
-        patch("onyx.db.chat.delete_orphaned_search_docs"),
-    ):
-        delete_messages_and_files_from_chat_session(session.id, db_session)
-
-
-def _cited_output_fork() -> tuple[_Fork, ChatMessage, str, str]:
-    fork = _Fork()
-    output_id = fork.store.seed(b"a,b", chat_image_gen_metadata(fork.source.id))
-    image_id = fork.store.seed(b"png", chat_image_gen_metadata(fork.source.id))
-    src = fork.source_message(
-        message=f"[out.csv]({build_full_frontend_file_url(output_id)})",
+    report = _python_response(other_output)
+    chat.user("Research, then draw")
+    answer = chat.assistant(
+        "Done.",
         tool_calls=[
-            fork.tool_call(response=_python_response(output_id)),
-            fork.tool_call(response="[]", generated_images=[_image(image_id)]),
+            chat.image_call(own_id),
+            # Free text of another tool, in the shape of a code-interpreter result.
+            chat.tool_call(_TEXT_TOOL, response=report),
+            chat.tool_call(_TEXT_TOOL, response=_python_response(legacy_id)),
+            chat.tool_call(_TEXT_TOOL, response=_python_response(own_named_id)),
+            # Typed fields that point at a file of another chat, or of another kind.
+            chat.python_call(other_output),
+            chat.python_call(upload_id),
+            chat.python_call(str(uuid4())),
+            chat.tool_call(
+                _IMAGE_TOOL,
+                response="[]",
+                arguments={"reference_image_file_ids": [other_image, legacy_id]},
+            ),
         ],
-        files=[{"id": output_id, "type": ChatFileType.TABULAR, "name": "out.csv"}],
     )
-    fork.copy([src])
-    return fork, src, output_id, image_id
+
+    branch = chat.fork(answer, branch_status=PUBLIC).chat_session
+
+    new_id = _only(chat.files_of(branch))
+    assert chat.store.blobs[new_id] == b"png"
+    assert chat.can_read(chat.reader, new_id)
+    assert not chat.can_read(chat.reader, other_image)
+    assert not chat.can_read(chat.reader, other_output)
+
+    image_call, *others = chat.tool_calls(branch)
+    assert image_call.generated_images == [_image(new_id)]
+    source_calls = chat.tool_calls(chat.source)[1:]
+    assert [tc.tool_call_response for tc in others] == [
+        tc.tool_call_response for tc in source_calls
+    ]
+    assert [tc.tool_call_arguments for tc in others] == [
+        tc.tool_call_arguments for tc in source_calls
+    ]
 
 
-def test_deleting_the_branch_keeps_the_source_files() -> None:
-    fork, _, output_id, image_id = _cited_output_fork()
+def test_branch_of_an_older_branch_copies_the_files_of_its_origin() -> None:
+    """A branch made before the fork copied generated files points at the
+    files of the chat it was branched from."""
+    chat = _Chat()
+    origin = chat.session(chat.owner.id)
+    chat.source.forked_from_chat_session_id = origin.id
+    old_id = chat.file(stamp=origin)
+    chat.user("Draw a cat")
+    answer = chat.assistant("Done.", tool_calls=[chat.image_call(old_id)])
 
-    _delete_session_files(fork, fork.branch, fork.branch_messages())
+    branch = chat.fork(answer).chat_session
 
-    assert {output_id, image_id} <= set(fork.store.records)
-    assert fork.file_map[output_id] not in fork.store.records
+    new_id = _only(chat.files_of(branch))
+    assert chat.tool_calls(branch)[0].generated_images == [_image(new_id)]
+
+    # An origin that another user owns does not count.
+    origin.user_id = chat.reader.id
+    second = chat.fork(answer).chat_session
+    assert chat.files_of(second) == set()
+    assert chat.tool_calls(second)[0].generated_images == [_image(old_id)]
 
 
-def test_deleting_the_source_keeps_the_branch_files() -> None:
-    fork, src, output_id, image_id = _cited_output_fork()
+def test_prefill_of_a_fork_at_a_user_message_points_at_the_copy() -> None:
+    chat = _Chat()
+    old_id = chat.file(stamp=chat.source)
+    chat.user("Draw a cat")
+    chat.assistant("Done.", tool_calls=[chat.image_call(old_id)])
+    follow_up = chat.user(f"Edit ![cat]({build_frontend_file_url(old_id)}) please")
 
-    _delete_session_files(fork, fork.source, [src])
+    result = chat.fork(follow_up)
 
-    assert output_id not in fork.store.records
-    assert {fork.file_map[output_id], fork.file_map[image_id]} <= set(
-        fork.store.records
+    new_id = _only(chat.files_of(result.chat_session))
+    assert result.prefill_message == (
+        f"Edit ![cat]({build_frontend_file_url(new_id)}) please"
     )
+
+
+def test_links_are_rewritten_wherever_the_path_keeps_them() -> None:
+    chat = _Chat()
+    old_id = chat.file(stamp=chat.source)
+    old_url = build_frontend_file_url(old_id)
+    # An edited tree can put a link before the message that holds the file.
+    first = chat.user(f"Compare with {old_url}")
+    chat.assistant(f"Thinking of {old_url}", reasoning=f"Reason {old_url}")
+    chat.user("Draw a cat")
+    image_call = chat.image_call(old_id)
+    image_call.reasoning_tokens = f"Plan {old_url}"
+    last = chat.assistant("Done.", tool_calls=[image_call])
+    summary = ChatMessage(
+        chat_session_id=chat.source.id,
+        parent_message_id=last.id,
+        last_summarized_message_id=first.id,
+        message=f"Summary with {old_url}",
+        token_count=1,
+        message_type=MessageType.ASSISTANT,
+    )
+
+    branch = chat.fork(last, summary=summary).chat_session
+
+    new_url = build_frontend_file_url(_only(chat.files_of(branch)))
+    messages = chat.messages(branch)
+    assert [m.message for m in messages] == [
+        f"Compare with {new_url}",
+        f"Thinking of {new_url}",
+        "Draw a cat",
+        "Done.",
+        f"Summary with {new_url}",
+    ]
+    assert messages[1].reasoning_tokens == f"Reason {new_url}"
+    assert chat.tool_calls(branch)[0].reasoning_tokens == f"Plan {new_url}"
+
+
+def test_image_named_only_as_reference_or_in_a_response_is_copied() -> None:
+    chat = _Chat()
+    # Generated on a message outside the copied path, then used as a reference.
+    reference_id = chat.file(stamp=chat.source, content=b"reference")
+    # A row from before the `generated_images` column.
+    response_only_id = chat.file(stamp=chat.source, content=b"response only")
+    chat.user("Edit the cat")
+    answer = chat.assistant(
+        "Done.",
+        tool_calls=[
+            chat.tool_call(
+                _IMAGE_TOOL,
+                response=json.dumps(
+                    [{"file_id": response_only_id, "revised_prompt": "a cat"}]
+                ),
+                arguments={"reference_image_file_ids": [reference_id]},
+            )
+        ],
+    )
+
+    branch = chat.fork(answer).chat_session
+
+    (tool_call,) = chat.tool_calls(branch)
+    arguments: dict[str, Any] = dict(tool_call.tool_call_arguments)
+    (new_reference_id,) = arguments["reference_image_file_ids"]
+    (new_response_only_id,) = [
+        item["file_id"] for item in json.loads(tool_call.tool_call_response)
+    ]
+    assert chat.files_of(branch) == {new_reference_id, new_response_only_id}
+    assert chat.store.blobs[new_reference_id] == b"reference"
+    assert chat.store.blobs[new_response_only_id] == b"response only"
+
+
+def test_only_typed_ids_and_chat_file_urls_are_rewritten() -> None:
+    chat = _Chat()
+    old_id = chat.file(stamp=chat.source)
+    encoded_old_id = old_id.replace("-", "%2D")
+    unrelated = (
+        f"id {old_id}, https://example.com/docs/{old_id}?ref={old_id}, "
+        f'{{"{old_id}": "key"}}, /api/chat/file/{old_id}abc, '
+        f"/api/chat/file/{old_id}.bak"
+    )
+    chat.user("Draw a cat")
+    answer = chat.assistant(
+        f"{unrelated} "
+        f"[a](/api/chat/file/{old_id}?download=1#page=2) "
+        f"[b](https://onyx.example/api/chat/file/{old_id}). "
+        f"[c](/api/chat/file/{encoded_old_id})",
+        tool_calls=[
+            chat.image_call(old_id),
+            chat.tool_call(
+                _PYTHON_TOOL,
+                response=json.dumps({"stdout": unrelated, "generated_files": []}),
+                arguments={"code": f"print('{old_id}')", old_id: "key"},
+            ),
+        ],
+    )
+
+    branch = chat.fork(answer).chat_session
+
+    new_id = _only(chat.files_of(branch))
+    assert chat.messages(branch)[1].message == (
+        f"{unrelated} "
+        f"[a](/api/chat/file/{new_id}?download=1#page=2) "
+        f"[b](https://onyx.example/api/chat/file/{new_id}). "
+        f"[c](/api/chat/file/{new_id})"
+    )
+    _, python_call = chat.tool_calls(branch)
+    assert json.loads(python_call.tool_call_response)["stdout"] == unrelated
+    assert python_call.tool_call_arguments == {
+        "code": f"print('{old_id}')",
+        old_id: "key",
+    }
+
+
+def test_copy_never_carries_the_incognito_stamp() -> None:
+    chat = _Chat()
+    incognito = {INCOGNITO_SESSION_METADATA_KEY: str(uuid4())}
+    cited_id = chat.file(stamp=chat.source, extra_metadata=incognito)
+    tool_only_id = chat.file(stamp=chat.source, extra_metadata=incognito)
+    cited: FileDescriptor = {
+        "id": cited_id,
+        "type": ChatFileType.TABULAR,
+        "name": "out.csv",
+    }
+    chat.user("Make a csv")
+    answer = chat.assistant(
+        "Done.",
+        tool_calls=[chat.python_call(cited_id), chat.image_call(tool_only_id)],
+        files=[cited],
+    )
+
+    branch = chat.fork(answer).chat_session
+
+    # Incognito teardown deletes every file with the stamp, so a file that
+    # only a tool call names is not copied, and the cited copy drops the stamp.
+    new_id = _only(chat.files_of(branch))
+    assert chat.store.read_file_record(new_id).file_metadata == (
+        chat_image_gen_metadata(branch.id)
+    )
+    assert chat.messages(branch)[1].files == [{**cited, "id": new_id}]
+    assert chat.tool_calls(branch)[1].generated_images == [_image(tool_only_id)]

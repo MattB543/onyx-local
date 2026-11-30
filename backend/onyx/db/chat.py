@@ -1,9 +1,11 @@
 import json
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from itertools import pairwise
 from typing import Any, Tuple
+from urllib.parse import unquote
 from uuid import UUID, uuid4
 
 from sqlalchemy import Row, delete, desc, func, nullsfirst, or_, select, update
@@ -26,13 +28,14 @@ from onyx.context.search.models import (
 )
 from onyx.context.search.models import SearchDoc as ServerSearchDoc
 from onyx.db.enums import IncognitoRecordMode, record_mode_persists_content
-from onyx.db.file_record import get_filerecord_by_file_id_optional
 from onyx.db.models import (
     ChatMessage,
     ChatMessage__SearchDoc,
     ChatSession,
     ChatSessionSharedStatus,
+    FileRecord,
     Persona,
+    Tool,
     ToolCall,
     User,
     UserFile,
@@ -41,11 +44,17 @@ from onyx.db.models import SearchDoc as DBSearchDoc
 from onyx.db.persona import get_best_persona_id_for_user, user_can_access_persona
 from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
+from onyx.file_store.constants import INCOGNITO_SESSION_METADATA_KEY
 from onyx.file_store.file_store import FileStore, get_default_file_store
 from onyx.file_store.models import FileDescriptor
-from onyx.file_store.utils import chat_image_gen_metadata, plaintext_file_name_for_id
+from onyx.file_store.utils import (
+    build_frontend_file_url,
+    chat_image_gen_metadata,
+    plaintext_file_name_for_id,
+)
 from onyx.llm.override_models import LLMOverride, PromptOverride
 from onyx.server.query_and_chat.models import ChatMessageDetail
+from onyx.tools.constants import IMAGE_GENERATION_TOOL_ID, PYTHON_TOOL_ID
 from onyx.utils.logger import setup_logger
 from onyx.utils.postgres_sanitization import sanitize_string
 
@@ -1330,22 +1339,118 @@ def _fork_title(description: str | None) -> str:
     return f"Branch of {description or _FORK_UNTITLED_LABEL}"[:_FORK_TITLE_MAX_LEN]
 
 
-def _remap_file_ids(text: str | None, file_map: dict[str, str]) -> str | None:
-    """Point embedded file links (code-interpreter outputs) at the fork's copies.
-    Ids are UUIDs, so a plain substring replace is exact."""
+# Path of `build_frontend_file_url` / `build_full_frontend_file_url`.
+_CHAT_FILE_URL_PATH = build_frontend_file_url("")
+_CHAT_FILE_URL_ID = re.compile(re.escape(_CHAT_FILE_URL_PATH) + r"([^/?#\s]+)")
+# The id segment stops here; a longer segment is a different id.
+_CHAT_FILE_URL_ID_END = r"(?![0-9A-Za-z_%~-]|\.[0-9A-Za-z])"
+
+
+def _file_id_from_chat_file_url(url: str) -> str | None:
+    """The file id of a chat-file URL, without its query string or fragment."""
+    match = _CHAT_FILE_URL_ID.search(url)
+    return unquote(match.group(1)) if match else None
+
+
+def _loads_json(text: str | None) -> Any:
     if not text:
-        return text
-    for old_id, new_id in file_map.items():
-        text = text.replace(old_id, new_id)
-    return text
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
 
 
-def _remap_json_file_ids(value: Any, file_map: dict[str, str]) -> Any:
-    """`_remap_file_ids` for a JSONB value (tool arguments, generated-image
-    metadata): the ids sit in `file_id` fields and inside file URLs."""
-    if not value or not file_map:
+def _reference_image_ids_field() -> str:
+    # Local import: the tool module pulls in the LLM stack.
+    from onyx.tools.tool_implementations.images.image_generation_tool import (
+        REFERENCE_IMAGE_FILE_IDS_FIELD,
+    )
+
+    return REFERENCE_IMAGE_FILE_IDS_FIELD
+
+
+class _ForkFileRemap:
+    """Points the references to copied files at the branch's copies.
+
+    Only two forms are rewritten: a typed id value (a field that holds a file
+    id) and the id segment of a chat-file URL path, relative or absolute. Other
+    text that contains an id, and the query string or fragment of a URL, stay
+    as they are.
+    """
+
+    def __init__(self, file_map: dict[str, str]) -> None:
+        self._file_map = dict(file_map)
+        self._url_pattern: re.Pattern[str] | None = None
+        if file_map:
+            # A URL can also spell the hyphens of a UUID as `%2D`.
+            ids = "|".join(
+                re.escape(old_id).replace(r"\-", "(?:-|%2[dD])") for old_id in file_map
+            )
+            self._url_pattern = re.compile(
+                f"({re.escape(_CHAT_FILE_URL_PATH)})({ids}){_CHAT_FILE_URL_ID_END}"
+            )
+
+    def file_id(self, file_id: str) -> str:
+        return self._file_map.get(file_id, file_id)
+
+    def text(self, text: str | None) -> str | None:
+        """Rewrite the chat-file URLs in free text."""
+        if not text or self._url_pattern is None:
+            return text
+        return self._url_pattern.sub(
+            lambda match: match.group(1) + self.file_id(unquote(match.group(2))), text
+        )
+
+    def json(self, value: Any) -> Any:
+        """Rewrite the chat-file URLs in the strings of a JSON value."""
+        if self._url_pattern is None:
+            return value
+        if isinstance(value, str):
+            return self.text(value)
+        if isinstance(value, list):
+            return [self.json(item) for item in value]
+        if isinstance(value, dict):
+            return {key: self.json(item) for key, item in value.items()}
         return value
-    return json.loads(_remap_file_ids(json.dumps(value), file_map) or "null")
+
+    def generated_images(self, images: list[dict] | None) -> list[dict] | None:
+        if not images or self._url_pattern is None:
+            return images
+        return [self._typed_file_id(self.json(image)) for image in images]
+
+    def tool_arguments(
+        self, arguments: dict[str, Any], tool_kind: str | None
+    ) -> dict[str, Any]:
+        if self._url_pattern is None:
+            return arguments
+        arguments = self.json(arguments)
+        field = _reference_image_ids_field()
+        if tool_kind == IMAGE_GENERATION_TOOL_ID and isinstance(
+            arguments.get(field), list
+        ):
+            arguments[field] = [
+                self.file_id(item) if isinstance(item, str) else item
+                for item in arguments[field]
+            ]
+        return arguments
+
+    def tool_response(self, response: str, tool_kind: str | None) -> str:
+        if self._url_pattern is None:
+            return response
+        if tool_kind == IMAGE_GENERATION_TOOL_ID:
+            # `[{"file_id": ..., "revised_prompt": ...}]`
+            parsed = _loads_json(response)
+            if isinstance(parsed, list):
+                remapped = [self._typed_file_id(item) for item in parsed]
+                if remapped != parsed:
+                    response = json.dumps(remapped)
+        return self.text(response) or ""
+
+    def _typed_file_id(self, item: Any) -> Any:
+        if isinstance(item, dict) and isinstance(item.get("file_id"), str):
+            return {**item, "file_id": self.file_id(item["file_id"])}
+        return item
 
 
 def _copy_raw_file(
@@ -1357,6 +1462,9 @@ def _copy_raw_file(
     file_metadata = (
         dict(record.file_metadata) if isinstance(record.file_metadata, dict) else None
     )
+    if file_metadata is not None:
+        # Incognito teardown deletes every file that carries this key.
+        file_metadata.pop(INCOGNITO_SESSION_METADATA_KEY, None)
     if record.file_origin == FileOrigin.CHAT_IMAGE_GEN:
         # Access to a generated file follows its stamped session. The copy
         # belongs to the branch, and a legacy source without a stamp must not
@@ -1400,82 +1508,187 @@ def _delete_copied_files(file_store: FileStore, file_map: dict[str, str]) -> Non
                 logger.warning("Could not delete fork file copy %s", file_id)
 
 
-def _generated_file_ids(tool_call: ToolCall) -> list[str]:
-    """Ids of the generated files a tool call points at: generated images, and
-    code-interpreter outputs (`generated_files[].file_link` in the response)."""
-    file_ids: list[str] = []
-    for image in tool_call.generated_images or []:
-        file_id = image.get("file_id") if isinstance(image, dict) else None
-        if isinstance(file_id, str) and file_id:
-            file_ids.append(file_id)
-
-    response: Any = None
-    if tool_call.tool_call_response:
-        try:
-            response = json.loads(tool_call.tool_call_response)
-        except ValueError:
-            response = None
-    generated_files = (
-        response.get("generated_files") if isinstance(response, dict) else None
-    )
-    for generated_file in generated_files if isinstance(generated_files, list) else []:
-        file_link = (
-            generated_file.get("file_link")
-            if isinstance(generated_file, dict)
-            else None
+def _tool_kinds(db_session: Session, tool_ids: set[int]) -> dict[int, str | None]:
+    """`in_code_tool_id` by tool id. It tells which tool wrote a tool call, and
+    so which of its fields hold file ids. Other tools return free text."""
+    if not tool_ids:
+        return {}
+    return dict(
+        db_session.execute(
+            select(Tool.id, Tool.in_code_tool_id).where(Tool.id.in_(tool_ids))
         )
-        if isinstance(file_link, str) and file_link:
-            file_ids.append(file_link.rsplit("/", 1)[-1])
-    return file_ids
-
-
-def _may_copy_generated_file(db_session: Session, user: User, file_id: str) -> bool:
-    """A branch gets its own copy only of a generated file that its owner can
-    already read through the stamp. Other tools return free text, so an id in a
-    tool response is not proof that the file belongs to the source chat."""
-    record = get_filerecord_by_file_id_optional(file_id=file_id, db_session=db_session)
-    if record is None or record.file_origin != FileOrigin.CHAT_IMAGE_GEN:
-        return False
-    stamp = (
-        record.file_metadata.get(CHAT_SESSION_ID_FILE_METADATA_KEY)
-        if isinstance(record.file_metadata, dict)
-        else None
+        .tuples()
+        .all()
     )
-    if stamp is None:
-        # Legacy row: every user can read it already.
-        return True
-    try:
-        stamped_session_id = UUID(str(stamp))
-    except ValueError:
-        return False
-    stamped_session = db_session.get(ChatSession, stamped_session_id)
-    return stamped_session is not None and stamped_session.user_id == user.id
 
 
-def _copy_generated_files(
+def _generated_file_refs(
+    tool_kind: str | None,
+    generated_images: list[dict] | None,
+    tool_call_response: str | None,
+    tool_call_arguments: dict[str, Any] | None,
+) -> tuple[list[str], list[str]]:
+    """The generated-file ids in the typed fields of one tool call, as
+    `(outputs, inputs)`. Outputs are the files that the call wrote. Inputs are
+    the reference images that the model gave to the image tool."""
+    outputs: list[str] = []
+    inputs: list[str] = []
+
+    def add_output(item: Any) -> None:
+        file_id = item.get("file_id") if isinstance(item, dict) else None
+        if isinstance(file_id, str) and file_id:
+            outputs.append(file_id)
+
+    # The column is written only from an image generation result.
+    for image in generated_images or []:
+        add_output(image)
+
+    if tool_kind == IMAGE_GENERATION_TOOL_ID:
+        # Rows from before the `generated_images` column: ids in the response.
+        response = _loads_json(tool_call_response)
+        for item in response if isinstance(response, list) else []:
+            add_output(item)
+        references = (tool_call_arguments or {}).get(_reference_image_ids_field())
+        inputs.extend(
+            item
+            for item in (references if isinstance(references, list) else [])
+            if isinstance(item, str) and item
+        )
+    elif tool_kind == PYTHON_TOOL_ID:
+        response = _loads_json(tool_call_response)
+        generated_files = (
+            response.get("generated_files") if isinstance(response, dict) else None
+        )
+        for generated_file in (
+            generated_files if isinstance(generated_files, list) else []
+        ):
+            file_link = (
+                generated_file.get("file_link")
+                if isinstance(generated_file, dict)
+                else None
+            )
+            file_id = (
+                _file_id_from_chat_file_url(file_link)
+                if isinstance(file_link, str)
+                else None
+            )
+            if file_id:
+                outputs.append(file_id)
+    return outputs, inputs
+
+
+def _fork_lineage(db_session: Session, user: User, source: ChatSession) -> set[UUID]:
+    """The source and the chats it was branched from, while `user` owns them.
+    A branch made before the fork copied generated files still points at the
+    files of its origin."""
+    lineage = {source.id}
+    current = source
+    while current.forked_from_chat_session_id is not None:
+        origin = db_session.get(ChatSession, current.forked_from_chat_session_id)
+        if origin is None or origin.user_id != user.id or origin.id in lineage:
+            break
+        lineage.add(origin.id)
+        current = origin
+    return lineage
+
+
+def _generated_files_to_copy(
+    db_session: Session,
+    user: User,
+    source: ChatSession,
+    outputs: list[str],
+    inputs: list[str],
+) -> list[str]:
+    """The generated files that the branch gets its own copy of.
+
+    A reader of a shared branch can read each copy, so a copy must be a file of
+    the source chat:
+
+    - an output stamped with the source, or with a chat in its lineage;
+    - an output without a stamp (legacy row, every user can read it already);
+    - an input stamped with the source.
+
+    Any other reference stays as it is. That includes a file from another chat
+    of the same user, which the source only names.
+    """
+    candidates = list(dict.fromkeys([*outputs, *inputs]))
+    if not candidates:
+        return []
+    records = {
+        record.file_id: record
+        for record in db_session.scalars(
+            select(FileRecord).where(FileRecord.file_id.in_(candidates))
+        ).all()
+    }
+    lineage = _fork_lineage(db_session, user, source)
+    output_ids = set(outputs)
+
+    to_copy: list[str] = []
+    for file_id in candidates:
+        record = records.get(file_id)
+        if record is None or record.file_origin != FileOrigin.CHAT_IMAGE_GEN:
+            continue
+        metadata = (
+            record.file_metadata if isinstance(record.file_metadata, dict) else {}
+        )
+        if INCOGNITO_SESSION_METADATA_KEY in metadata:
+            continue
+        stamp = metadata.get(CHAT_SESSION_ID_FILE_METADATA_KEY)
+        if stamp is None:
+            if file_id in output_ids:
+                to_copy.append(file_id)
+            continue
+        try:
+            stamped_session_id = UUID(str(stamp))
+        except ValueError:
+            continue
+        if stamped_session_id == source.id or (
+            file_id in output_ids and stamped_session_id in lineage
+        ):
+            to_copy.append(file_id)
+    return to_copy
+
+
+def _copy_fork_files(
     db_session: Session,
     file_store: FileStore,
     user: User,
+    source: ChatSession,
+    path: list[ChatMessage],
     tool_calls: list[ToolCall],
-    children_by_parent: dict[int, list[ToolCall]],
+    tool_kinds: dict[int, str | None],
     new_session_id: UUID,
     file_map: dict[str, str],
-) -> None:
-    """Copy the generated files of these tool calls and their descendants, once
-    per fork. Access to such a file follows its session, so a shared reference
-    would not load for a reader of the branch or after the source is deleted."""
-    pending = list(tool_calls)
-    while pending:
-        tool_call = pending.pop()
-        pending.extend(children_by_parent.get(tool_call.id, []))
-        for old_id in _generated_file_ids(tool_call):
-            if old_id in file_map or not _may_copy_generated_file(
-                db_session, user, old_id
-            ):
-                continue
+) -> dict[int, list[FileDescriptor] | None]:
+    """First pass of a fork: copy every file of the copied path, once per fork,
+    and fill `file_map`. Returns the branch descriptors by source message id.
+
+    The pass is complete before a row is written, because a reference to a
+    file can come before the message that holds the file."""
+    outputs: list[str] = []
+    inputs: list[str] = []
+    for tool_call in tool_calls:
+        call_outputs, call_inputs = _generated_file_refs(
+            tool_kind=tool_kinds.get(tool_call.tool_id),
+            generated_images=tool_call.generated_images,
+            tool_call_response=tool_call.tool_call_response,
+            tool_call_arguments=tool_call.tool_call_arguments,
+        )
+        outputs.extend(call_outputs)
+        inputs.extend(call_inputs)
+
+    for old_id in _generated_files_to_copy(db_session, user, source, outputs, inputs):
+        if old_id not in file_map:
             # Register before writing so a failed copy is still cleaned up.
             file_map[old_id] = str(uuid4())
             _copy_raw_file(file_store, old_id, file_map[old_id], new_session_id)
+
+    return {
+        message.id: _copied_descriptors(
+            message.files, file_map, file_store, new_session_id
+        )
+        for message in path
+    }
 
 
 def _copied_descriptors(
@@ -1522,10 +1735,12 @@ def _clone_tool_call(
     new_parent_tool_call_id: int | None,
     children_by_parent: dict[int, list[ToolCall]],
     doc_map: dict[int, int],
-    file_map: dict[str, str],
+    remap: _ForkFileRemap,
+    tool_kinds: dict[int, str | None],
 ) -> list[int]:
     """Clone one tool call and its descendants. Returns every cloned search doc
     id linked under it so the caller can also link them to the message."""
+    tool_kind = tool_kinds.get(tool_call.tool_id)
     new_tool_call = ToolCall(
         chat_session_id=new_session_id,
         parent_chat_message_id=new_message_id,
@@ -1534,15 +1749,15 @@ def _clone_tool_call(
         tab_index=tool_call.tab_index,
         tool_id=tool_call.tool_id,
         tool_call_id=tool_call.tool_call_id,
-        reasoning_tokens=tool_call.reasoning_tokens,
-        tool_call_arguments=_remap_json_file_ids(
-            tool_call.tool_call_arguments, file_map
+        reasoning_tokens=remap.text(tool_call.reasoning_tokens),
+        tool_call_arguments=remap.tool_arguments(
+            tool_call.tool_call_arguments, tool_kind
         ),
         # Replay reads generated-file ids out of the response text.
-        tool_call_response=_remap_file_ids(tool_call.tool_call_response, file_map),
+        tool_call_response=remap.tool_response(tool_call.tool_call_response, tool_kind),
         tool_call_tokens=tool_call.tool_call_tokens,
         # Points at the branch's copies: both `file_id` and `url` carry the id.
-        generated_images=_remap_json_file_ids(tool_call.generated_images, file_map),
+        generated_images=remap.generated_images(tool_call.generated_images),
     )
     db_session.add(new_tool_call)
     db_session.flush()
@@ -1567,7 +1782,8 @@ def _clone_tool_call(
                 new_parent_tool_call_id=new_tool_call.id,
                 children_by_parent=children_by_parent,
                 doc_map=doc_map,
-                file_map=file_map,
+                remap=remap,
+                tool_kinds=tool_kinds,
             )
         )
     return doc_ids
@@ -1733,6 +1949,7 @@ def fork_chat_session(
             file_store=file_store,
             file_map=file_map,
             user=user,
+            source=source,
             path=path,
             summary=summary,
             new_session_id=new_session.id,
@@ -1749,7 +1966,9 @@ def fork_chat_session(
     prefill_files: list[FileDescriptor] = []
     prefill_skipped_file_count = 0
     if prefill_source is not None:
-        prefill_message = prefill_source.message
+        # The client sends this text into the branch, so its links must point
+        # at the branch's copies too.
+        prefill_message = _ForkFileRemap(file_map).text(prefill_source.message)
         # Only UserFile-backed attachments can be re-attached by the client.
         # A raw copy would have no message to hang its access check on.
         source_files = prefill_source.files or []
@@ -1769,6 +1988,7 @@ def _copy_fork_path(
     file_store: FileStore,
     file_map: dict[str, str],
     user: User,
+    source: ChatSession,
     path: list[ChatMessage],
     summary: ChatMessage | None,
     new_session_id: UUID,
@@ -1777,32 +1997,41 @@ def _copy_fork_path(
 ) -> None:
     """Copy the path messages (docs, tool calls, files) and the summary into
     the new session. Flushes only; the caller commits."""
+    path_tool_calls: list[ToolCall] = []
+    pending = [tool_call for src in path for tool_call in src.tool_calls or []]
+    while pending:
+        tool_call = pending.pop()
+        path_tool_calls.append(tool_call)
+        pending.extend(children_by_parent.get(tool_call.id, []))
+    tool_kinds = _tool_kinds(db_session, {tc.tool_id for tc in path_tool_calls})
+
+    # Copy every file first: text anywhere on the path may link to it.
+    copied_files_by_message = _copy_fork_files(
+        db_session=db_session,
+        file_store=file_store,
+        user=user,
+        source=source,
+        path=path,
+        tool_calls=path_tool_calls,
+        tool_kinds=tool_kinds,
+        new_session_id=new_session_id,
+        file_map=file_map,
+    )
+    remap = _ForkFileRemap(file_map)
+
     doc_map: dict[int, int] = {}
     msg_map: dict[int, ChatMessage] = {}
     previous_new = root
     for src in path:
-        # Copy files first: the message text may link to them by id.
-        _copy_generated_files(
-            db_session=db_session,
-            file_store=file_store,
-            user=user,
-            tool_calls=list(src.tool_calls or []),
-            children_by_parent=children_by_parent,
-            new_session_id=new_session_id,
-            file_map=file_map,
-        )
-        copied_files = _copied_descriptors(
-            src.files, file_map, file_store, new_session_id
-        )
         new_msg = create_new_chat_message(
             chat_session_id=new_session_id,
             parent_message=previous_new,
-            message=_remap_file_ids(src.message, file_map) or "",
+            message=remap.text(src.message) or "",
             token_count=src.token_count,
             message_type=src.message_type,
-            files=copied_files,
+            files=copied_files_by_message[src.id],
             error=src.error,
-            reasoning_tokens=src.reasoning_tokens,
+            reasoning_tokens=remap.text(src.reasoning_tokens),
             db_session=db_session,
             commit=False,
         )
@@ -1833,7 +2062,8 @@ def _copy_fork_path(
                     new_parent_tool_call_id=None,
                     children_by_parent=children_by_parent,
                     doc_map=doc_map,
-                    file_map=file_map,
+                    remap=remap,
+                    tool_kinds=tool_kinds,
                 )
             )
         # Tool-call docs are also linked to the message: orphan cleanup only
@@ -1868,7 +2098,7 @@ def _copy_fork_path(
                     summary.last_summarized_message_id
                 ].id,
                 message_type=MessageType.ASSISTANT,
-                message=_remap_file_ids(summary.message, file_map) or "",
+                message=remap.text(summary.message) or "",
                 token_count=summary.token_count,
                 time_sent=summary.time_sent,
             )
