@@ -124,7 +124,7 @@
       // scoped to a region. Drop an entry here if its fork feature is ever
       // removed or translated.
       "files": [
-        "**/pages/gcalendar/**",
+        "**/form/gcalendar/**",
         "src/app/app/message/messageComponents/timeline/renderers/crm/**",
         "src/app/app/crm/**",
         "src/views/Crm*.tsx",

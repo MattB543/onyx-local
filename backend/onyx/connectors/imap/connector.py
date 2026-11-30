@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from onyx.access.models import ExternalAccess
 from onyx.configs.constants import DocumentSource
+from onyx.connectors.imap.config import DEFAULT_IMAP_PORT_NUMBER
 from onyx.connectors.imap.models import EmailHeaders
 from onyx.connectors.interfaces import (
     CheckpointedConnectorWithPermSync,
@@ -50,7 +51,6 @@ _add_imap_retries = retry_builder(
     ),
 )
 
-_DEFAULT_IMAP_PORT_NUMBER = int(os.environ.get("IMAP_PORT", 993))
 # Without a socket timeout, imaplib blocks forever if the server goes silent
 # mid-connection (observed with AWS WorkMail: an ESTABLISHED socket that never
 # delivers bytes hung docfetching for 11 days). A timeout turns that into a
@@ -111,7 +111,7 @@ class ImapConnector(
     def __init__(
         self,
         host: str,
-        port: int = _DEFAULT_IMAP_PORT_NUMBER,
+        port: int = DEFAULT_IMAP_PORT_NUMBER,
         mailboxes: list[str] | None = None,
         lookback_days: int | None = None,
     ) -> None:

@@ -11,7 +11,7 @@ import {
   SvgEyeOff,
   SvgX,
 } from "@opal/icons";
-import { getModelIcon } from "@/lib/languageModels";
+import { getModelIcon } from "@/lib/languageModels/utils";
 import AgentMessage, {
   AgentMessageProps,
 } from "@/app/app/message/messageComponents/AgentMessage";
