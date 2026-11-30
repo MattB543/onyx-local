@@ -564,7 +564,9 @@ export default function AddConnector({
               title={displayName}
               description={t("header.description", {
                 source: displayName,
-                appName: settings.appName,
+                // Whitelabel override (fork): name the brand that the `Logo`
+                // mark beside this text shows.
+                appName: settings.whitelabel_name || settings.appName,
               })}
               divider
               actions={[
