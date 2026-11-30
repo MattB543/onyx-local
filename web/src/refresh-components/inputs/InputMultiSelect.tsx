@@ -2,7 +2,7 @@
 
 import { useMemo } from "react";
 
-import { InputSingleSelect } from "@opal/components";
+import { InputSingleComboBox, type SelectOption } from "@opal/components";
 import { SvgX } from "@opal/icons";
 
 export interface InputMultiSelectOption {
@@ -108,9 +108,17 @@ export default function InputMultiSelect({
     [selectedValues]
   );
 
-  const availableOptions = useMemo(
+  // Opal options carry `title`; this component's public option shape keeps
+  // `label`.
+  const availableOptions = useMemo<SelectOption[]>(
     () =>
-      options.filter((option) => !selectedSet.has(option.value.toLowerCase())),
+      options
+        .filter((option) => !selectedSet.has(option.value.toLowerCase()))
+        .map((option) => ({
+          value: option.value,
+          title: option.label,
+          disabled: option.disabled,
+        })),
     [options, selectedSet]
   );
 
@@ -178,7 +186,7 @@ export default function InputMultiSelect({
             empty (value="") like upstream's GenericMultiSelect, so typing is
             transient filter text. With allowCustom, mode="open" adds a create
             row that commits the typed text through onValueChange. */}
-        <InputSingleSelect
+        <InputSingleComboBox
           value=""
           onValueChange={(selectedValue) => {
             appendValue(selectedValue);

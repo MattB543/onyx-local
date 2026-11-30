@@ -21,7 +21,7 @@ import { useUser } from "@/providers/UserProvider";
 import {
   Button,
   EmptyMessageCard,
-  InputSingleSelect,
+  InputSingleComboBox,
   InputTypeIn,
   Popover,
   type SelectOption,
@@ -153,7 +153,7 @@ export default function CrmContactsPage() {
     [orgLookup]
   );
   const orgOptions = useMemo<SelectOption[]>(
-    () => orgLookup.map((o) => ({ value: o.id, label: o.name })),
+    () => orgLookup.map((o) => ({ value: o.id, title: o.name })),
     [orgLookup]
   );
 
@@ -364,7 +364,7 @@ export default function CrmContactsPage() {
                 searchIcon
               />
 
-              <InputSingleSelect
+              <InputSingleComboBox
                 value={orgFilterId ?? ""}
                 onChange={(e) => {
                   // Emptying the text clears the filter; re-picking the
@@ -385,7 +385,7 @@ export default function CrmContactsPage() {
                 disabled={!!organizationIdFilter}
               />
 
-              <InputSingleSelect
+              <InputSingleComboBox
                 value={principalFilter ?? ""}
                 onChange={(e) => {
                   // Emptying the text clears the filter; re-picking the

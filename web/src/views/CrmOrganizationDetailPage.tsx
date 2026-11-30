@@ -171,8 +171,9 @@ export default function CrmOrganizationDetailPage({
           icon={SvgOrganization}
           title="CRM"
           description="Organization Details"
-          rightChildren={
+          actions={[
             <Button
+              key="back"
               variant="action"
               prominence="tertiary"
               size="md"
@@ -180,8 +181,8 @@ export default function CrmOrganizationDetailPage({
               onClick={() => router.back()}
             >
               Back
-            </Button>
-          }
+            </Button>,
+          ]}
         >
           <CrmNav
             rightContent={

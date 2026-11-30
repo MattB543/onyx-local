@@ -14,13 +14,13 @@ jest.mock("@/lib/hooks/useCrmContactPrincipals", () => ({
     principalOptions: [
       {
         value: "Sen. Jane Smith",
-        label: "Sen. Jane Smith",
+        title: "Sen. Jane Smith",
         description: "3 contacts",
       },
       // Other contacts name the edited contact as their principal.
       {
         value: "Self Person",
-        label: "Self Person",
+        title: "Self Person",
         description: "2 contacts",
       },
     ],

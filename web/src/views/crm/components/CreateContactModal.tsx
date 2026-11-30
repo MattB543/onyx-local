@@ -117,7 +117,7 @@ export default function CreateContactModal({
         : DEFAULT_CRM_CATEGORY_SUGGESTIONS
       ).map((category) => ({
         value: category,
-        label: category,
+        title: category,
       })),
     [crmSettings]
   );

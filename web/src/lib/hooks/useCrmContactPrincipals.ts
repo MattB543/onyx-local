@@ -21,7 +21,7 @@ export function useCrmContactPrincipals(organizationId?: string) {
     () =>
       (data ?? []).map((p) => ({
         value: p.name,
-        label: p.name,
+        title: p.name,
         description: `${p.contact_count} ${
           p.contact_count === 1 ? "contact" : "contacts"
         }`,

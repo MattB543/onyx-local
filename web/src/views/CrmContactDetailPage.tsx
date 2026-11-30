@@ -132,7 +132,7 @@ export default function CrmContactDetailPage({
         : DEFAULT_CRM_CATEGORY_SUGGESTIONS
       ).map((category) => ({
         value: category,
-        label: category,
+        title: category,
       })),
     [crmSettings]
   );
@@ -275,8 +275,9 @@ export default function CrmContactDetailPage({
           icon={SvgUser}
           title="CRM"
           description="Contact Details"
-          rightChildren={
+          actions={[
             <Button
+              key="back"
               variant="action"
               prominence="tertiary"
               size="md"
@@ -284,8 +285,8 @@ export default function CrmContactDetailPage({
               onClick={() => router.back()}
             >
               Back
-            </Button>
-          }
+            </Button>,
+          ]}
         >
           <CrmNav
             rightContent={

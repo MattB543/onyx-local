@@ -17,7 +17,7 @@ import { useUser } from "@/providers/UserProvider";
 import {
   Button,
   EmptyMessageCard,
-  InputSingleSelect,
+  InputSingleComboBox,
   Popover,
 } from "@opal/components";
 import Card from "@/refresh-components/cards/Card";
@@ -182,7 +182,7 @@ export default function CrmInteractionsPage() {
               wrong gauge. */}
           <div className="@container/crmfilters">
             <div className="grid grid-cols-1 gap-2 @xl/crmfilters:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] @xl/crmfilters:items-center @3xl/crmfilters:grid-cols-[minmax(0,1fr)_220px_220px_auto]">
-              <InputSingleSelect
+              <InputSingleComboBox
                 value={principalFilter ?? ""}
                 onChange={(e) => {
                   // Emptying the text clears the filter; re-picking the

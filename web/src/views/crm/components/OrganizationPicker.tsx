@@ -4,7 +4,7 @@ import { useDeferredValue, useMemo, useState } from "react";
 
 import { useCrmOrganization } from "@/lib/hooks/useCrmOrganization";
 import { useCrmOrganizations } from "@/lib/hooks/useCrmOrganizations";
-import { InputSingleSelect, type SelectOption } from "@opal/components";
+import { InputSingleComboBox, type SelectOption } from "@opal/components";
 import Text from "@/refresh-components/texts/Text";
 
 interface OrganizationPickerProps {
@@ -115,7 +115,7 @@ export default function OrganizationPicker({
     () =>
       Array.from(optionMetadataByValue.values()).map((metadata) => ({
         value: metadata.displayValue,
-        label: metadata.displayValue,
+        title: metadata.displayValue,
       })),
     [optionMetadataByValue]
   );
@@ -130,7 +130,7 @@ export default function OrganizationPicker({
 
   return (
     <div className="flex w-full flex-col gap-1">
-      <InputSingleSelect
+      <InputSingleComboBox
         value={resolvedValue}
         onChange={(event) => {
           const text = event.target.value;

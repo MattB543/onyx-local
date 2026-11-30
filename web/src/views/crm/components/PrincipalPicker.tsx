@@ -5,7 +5,12 @@ import type React from "react";
 
 import { useCrmContactPrincipals } from "@/lib/hooks/useCrmContactPrincipals";
 import { useCrmContacts } from "@/lib/hooks/useCrmContacts";
-import { InputSingleSelect, Text, type SelectOption } from "@opal/components";
+import {
+  InputSingleComboBox,
+  Text,
+  type SelectOption,
+} from "@opal/components";
+import { releaseTabFromOpenList } from "@/views/crm/components/comboBoxTabLeave";
 
 // Contact options carry this prefix, so they never collide with principal text.
 const CONTACT_OPTION_PREFIX = "contact:";
@@ -28,7 +33,7 @@ interface PrincipalPickerProps {
 /** Principal field that suggests both contact records (to link the official)
  * and the principal names other contacts already use.
  *
- * An open-set `InputSingleSelect`. As in `OrganizationPicker`, typed text only
+ * An open-set `InputSingleComboBox`. As in `OrganizationPicker`, typed text only
  * drives the contact search; as in `CrmCategoryField`, it is a local draft and
  * never the select's `value` (Enter on a matching option would otherwise
  * toggle it off):
@@ -51,6 +56,9 @@ export default function PrincipalPicker({
   const [typedText, setTypedText] = useState("");
   // Bumped to remount the select, which resets its visible text.
   const [resyncKey, setResyncKey] = useState(0);
+  // Set when Tab leaves an open list (see `releaseTabFromOpenList`): the blur
+  // then also closes the list, which the dropdown does not do on its own.
+  const closeOnLeaveRef = useRef(false);
 
   // Search by what is being typed, or else by the current principal, so an
   // unlinked name already offers its matching contact records.
@@ -71,7 +79,7 @@ export default function PrincipalPicker({
       : [];
     const options = candidates.map((contact) => ({
       value: `${CONTACT_OPTION_PREFIX}${contact.id}`,
-      label: contact.full_name,
+      title: contact.full_name,
       description: ["Contact record", contact.title, contact.organization_name]
         .filter(Boolean)
         .join(" · "),
@@ -83,7 +91,7 @@ export default function PrincipalPicker({
     ) {
       options.unshift({
         value: `${CONTACT_OPTION_PREFIX}${principalContactId}`,
-        label: principal,
+        title: principal,
         description: "Contact record",
       });
     }
@@ -136,7 +144,13 @@ export default function PrincipalPicker({
       next instanceof Node &&
       (event.currentTarget.contains(next) || listbox?.contains(next))
     ) {
+      closeOnLeaveRef.current = false;
       return;
+    }
+
+    if (closeOnLeaveRef.current) {
+      closeOnLeaveRef.current = false;
+      setResyncKey((key) => key + 1);
     }
 
     const draft = draftRef.current;
@@ -164,6 +178,7 @@ export default function PrincipalPicker({
         onBlur={handleBlur}
         onKeyDownCapture={(event) => {
           if (event.key === "Escape") discardDraft();
+          if (releaseTabFromOpenList(event)) closeOnLeaveRef.current = true;
         }}
         onClickCapture={(event) => {
           const target = event.target;
@@ -172,7 +187,7 @@ export default function PrincipalPicker({
           if (button && event.currentTarget.contains(button)) discardDraft();
         }}
       >
-        <InputSingleSelect
+        <InputSingleComboBox
           key={resyncKey}
           mode="open"
           value={value}
@@ -189,7 +204,7 @@ export default function PrincipalPicker({
                 (item) => item.value === picked
               );
               onChange(
-                option?.label ?? principal,
+                option?.title ?? principal,
                 picked.slice(CONTACT_OPTION_PREFIX.length)
               );
               return;

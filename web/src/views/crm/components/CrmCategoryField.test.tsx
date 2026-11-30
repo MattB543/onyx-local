@@ -18,7 +18,7 @@ Element.prototype.scrollIntoView = jest.fn();
 
 const OPTIONS = ["Policy Maker", "Journalist", "Academic"].map((category) => ({
   value: category,
-  label: category,
+  title: category,
 }));
 
 function renderField(initialCategory = "") {

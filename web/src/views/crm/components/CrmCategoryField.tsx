@@ -4,7 +4,8 @@ import { useField, useFormikContext } from "formik";
 import { useEffect, useRef, useState } from "react";
 import type React from "react";
 
-import { InputSingleSelect, type SelectOption } from "@opal/components";
+import { InputSingleComboBox, type SelectOption } from "@opal/components";
+import { releaseTabFromOpenList } from "@/views/crm/components/comboBoxTabLeave";
 
 /**
  * FORK-LOCAL (onyx-local): Formik binding for the CRM contact "category"
@@ -12,7 +13,7 @@ import { InputSingleSelect, type SelectOption } from "@opal/components";
  *
  * Upstream's `InputComboBoxField` writes every keystroke into Formik, which
  * makes the typed text the select's `value`; pressing Enter on the matching
- * option (or the create row) then hits `InputSingleSelect`'s "re-pick the
+ * option (or the create row) then hits `InputSingleComboBox`'s "re-pick the
  * selected option unselects it" branch and commits "". This wrapper keeps
  * the typed text as a local draft instead:
  *
@@ -50,6 +51,9 @@ export default function CrmCategoryField({
   const ownCommitRef = useRef<string | null>(null);
   // Bumped to remount the select, which resets its visible text.
   const [resyncKey, setResyncKey] = useState(0);
+  // Set when Tab leaves an open list (see `releaseTabFromOpenList`): the blur
+  // then also closes the list, which the dropdown does not do on its own.
+  const closeOnLeaveRef = useRef(false);
 
   const seenRef = useRef({ committed, initialValues });
   useEffect(() => {
@@ -90,7 +94,13 @@ export default function CrmCategoryField({
       next instanceof Node &&
       (event.currentTarget.contains(next) || listbox?.contains(next))
     ) {
+      closeOnLeaveRef.current = false;
       return;
+    }
+
+    if (closeOnLeaveRef.current) {
+      closeOnLeaveRef.current = false;
+      setResyncKey((key) => key + 1);
     }
 
     const draft = draftRef.current;
@@ -103,7 +113,7 @@ export default function CrmCategoryField({
       ? options.find(
           (option) =>
             option.value.toLowerCase() === lowered ||
-            option.label.toLowerCase() === lowered
+            option.title.toLowerCase() === lowered
         )
       : undefined;
     const nextValue = matched?.value ?? trimmed;
@@ -117,6 +127,7 @@ export default function CrmCategoryField({
       onBlur={handleBlur}
       onKeyDownCapture={(event) => {
         if (event.key === "Escape") draftRef.current = null;
+        if (releaseTabFromOpenList(event)) closeOnLeaveRef.current = true;
       }}
       onClickCapture={(event) => {
         const target = event.target;
@@ -127,7 +138,7 @@ export default function CrmCategoryField({
         }
       }}
     >
-      <InputSingleSelect
+      <InputSingleComboBox
         key={resyncKey}
         name={name}
         mode="open"
