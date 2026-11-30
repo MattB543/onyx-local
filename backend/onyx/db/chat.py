@@ -1354,17 +1354,30 @@ _CHAT_FILE_URL_ID_IN_TEXT = re.compile(
 )
 
 
+# A decoded id goes to a database lookup, so it has to be a plain token: the
+# driver raises on a NUL byte, and message text is free to spell `%00`.
+_CHAT_FILE_ID_TOKEN = re.compile(r"[0-9A-Za-z_.~-]+")
+
+
+def _decoded_chat_file_id(url_segment: str) -> str | None:
+    """The file id a URL segment spells, or None when it is not a usable id."""
+    file_id = unquote(url_segment)
+    return file_id if _CHAT_FILE_ID_TOKEN.fullmatch(file_id) else None
+
+
 def _file_id_from_chat_file_url(url: str) -> str | None:
     """The file id of a chat-file URL, without its query string or fragment."""
     match = _CHAT_FILE_URL_ID.search(url)
-    return unquote(match.group(1)) if match else None
+    return _decoded_chat_file_id(match.group(1)) if match else None
 
 
 def _chat_file_ids_in_text(text: str | None) -> list[str]:
     """The file ids of the chat-file URLs in free text."""
-    return [
-        unquote(file_id) for file_id in _CHAT_FILE_URL_ID_IN_TEXT.findall(text or "")
-    ]
+    file_ids = (
+        _decoded_chat_file_id(segment)
+        for segment in _CHAT_FILE_URL_ID_IN_TEXT.findall(text or "")
+    )
+    return [file_id for file_id in file_ids if file_id is not None]
 
 
 def _loads_json(text: str | None) -> Any:
@@ -1405,30 +1418,27 @@ class _ForkFileRemap:
 
     def __init__(self, file_map: dict[str, str]) -> None:
         self._file_map = dict(file_map)
-        self._url_pattern: re.Pattern[str] | None = None
-        if file_map:
-            # A URL can also spell the hyphens of a UUID as `%2D`.
-            ids = "|".join(
-                re.escape(old_id).replace(r"\-", "(?:-|%2[dD])") for old_id in file_map
-            )
-            self._url_pattern = re.compile(
-                f"({re.escape(_CHAT_FILE_URL_PATH)})({ids}){_CHAT_FILE_URL_ID_END}"
-            )
 
     def file_id(self, file_id: str) -> str:
         return self._file_map.get(file_id, file_id)
 
+    def _url(self, match: re.Match[str]) -> str:
+        # Decoded the same way discovery decodes it, so a link that got a copy
+        # is always the link that is rewritten (any percent-encoded spelling).
+        file_id = _decoded_chat_file_id(match.group(1))
+        if file_id is None or file_id not in self._file_map:
+            return match.group(0)
+        return _CHAT_FILE_URL_PATH + self._file_map[file_id]
+
     def text(self, text: str | None) -> str | None:
         """Rewrite the chat-file URLs in free text."""
-        if not text or self._url_pattern is None:
+        if not text or not self._file_map:
             return text
-        return self._url_pattern.sub(
-            lambda match: match.group(1) + self.file_id(unquote(match.group(2))), text
-        )
+        return _CHAT_FILE_URL_ID_IN_TEXT.sub(self._url, text)
 
     def json(self, value: Any) -> Any:
         """Rewrite the chat-file URLs in the strings of a JSON value."""
-        if self._url_pattern is None:
+        if not self._file_map:
             return value
         if isinstance(value, str):
             return self.text(value)
@@ -1439,14 +1449,14 @@ class _ForkFileRemap:
         return value
 
     def generated_images(self, images: list[dict] | None) -> list[dict] | None:
-        if not images or self._url_pattern is None:
+        if not images or not self._file_map:
             return images
         return [self._typed_file_id(self.json(image)) for image in images]
 
     def tool_arguments(
         self, arguments: dict[str, Any], tool_kind: str | None
     ) -> dict[str, Any]:
-        if self._url_pattern is None:
+        if not self._file_map:
             return arguments
         arguments = self.json(arguments)
         field = _reference_image_ids_field()
@@ -1466,7 +1476,7 @@ class _ForkFileRemap:
         return arguments
 
     def tool_response(self, response: str, tool_kind: str | None) -> str:
-        if self._url_pattern is None:
+        if not self._file_map:
             return response
         if tool_kind == IMAGE_GENERATION_TOOL_ID:
             # `[{"file_id": ..., "revised_prompt": ...}]`

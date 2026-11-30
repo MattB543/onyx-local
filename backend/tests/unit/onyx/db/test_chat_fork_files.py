@@ -29,6 +29,7 @@ from sqlalchemy.orm import class_mapper, evaluator
 
 from onyx.access.access import _user_can_access_chat_image_gen_file
 from onyx.configs.constants import FileOrigin, MessageType
+from onyx.db import chat as chat_db
 from onyx.db.chat import (
     ForkResult,
     _copied_descriptors,
@@ -935,6 +936,50 @@ def test_link_in_the_prefill_to_a_file_of_a_sibling_response_gets_a_copy() -> No
     new_id = _only(chat.files_of(result.chat_session))
     assert chat.store.blobs[new_id] == b"sibling"
     assert result.prefill_message == f"Edit ![cat]({build_frontend_file_url(new_id)})"
+
+
+def test_percent_encoded_link_that_gets_a_copy_is_rewritten() -> None:
+    """Discovery and rewriting decode a link the same way: any percent-encoded
+    spelling of the id that earns a copy also ends up pointing at the copy."""
+    chat = _Chat()
+    sibling_id = chat.file(stamp=chat.source, content=b"sibling")
+    encoded_id = f"%{ord(sibling_id[0]):02X}{sibling_id[1:]}".replace("-", "%2d")
+    chat.user("Draw a cat")
+    chat.assistant("Done.")
+    follow_up = chat.user(f"Edit ![cat]({build_frontend_file_url(encoded_id)})")
+
+    result = chat.fork(follow_up)
+
+    new_id = _only(chat.files_of(result.chat_session))
+    assert chat.store.blobs[new_id] == b"sibling"
+    assert result.prefill_message == f"Edit ![cat]({build_frontend_file_url(new_id)})"
+
+
+def test_malformed_link_never_reaches_the_file_lookup() -> None:
+    """Message text can spell anything after the chat-file path. An encoded NUL
+    makes the database driver raise, so such a link must be ignored, not looked
+    up, and the fork must go through with the text unchanged."""
+    malformed = [
+        build_frontend_file_url("abc%00def"),
+        build_frontend_file_url("%00"),
+        build_frontend_file_url("abc%0Adef"),
+        build_frontend_file_url("abc%FFdef"),
+        build_frontend_file_url("abc%2Fdef"),
+    ]
+    for url in malformed:
+        assert chat_db._chat_file_ids_in_text(f"see {url} here") == []
+        assert chat_db._file_id_from_chat_file_url(url) is None
+
+    chat = _Chat()
+    chat.user("Draw a cat")
+    chat.assistant("Done.")
+    text = "Edit " + " and ".join(f"![x]({url})" for url in malformed)
+    follow_up = chat.user(text)
+
+    result = chat.fork(follow_up)
+
+    assert not chat.files_of(result.chat_session)
+    assert result.prefill_message == text
 
 
 def test_reference_image_id_with_whitespace_gets_a_copy() -> None:
