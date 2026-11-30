@@ -892,6 +892,85 @@ def test_file_reader_call_points_at_the_copy_of_the_file_it_read() -> None:
     assert other.tool_call_arguments == {"file_id": old_id}
 
 
+def test_link_to_a_file_of_a_sibling_response_gets_a_copy() -> None:
+    """A message on the path can link to a generated file of the same chat that
+    no tool call on the path names. Only a file with the source stamp counts."""
+    chat = _Chat()
+    sibling_id = chat.file(stamp=chat.source, content=b"sibling")
+    other_chat = chat.session(chat.owner.id)
+    other_id = chat.file(stamp=other_chat)
+    legacy_id = chat.file(stamp=None)
+    upload_id = chat.file(stamp=None, file_origin=FileOrigin.CHAT_UPLOAD)
+
+    def text(file_id: str) -> str:
+        return (
+            f"Compare ![a]({build_frontend_file_url(file_id)}), "
+            f"![b]({build_frontend_file_url(other_id)}), "
+            f"![c]({build_frontend_file_url(legacy_id)}) and "
+            f"![d]({build_frontend_file_url(upload_id)})."
+        )
+
+    chat.user(text(sibling_id))
+    answer = chat.assistant("Done.")
+
+    branch = chat.fork(answer, branch_status=PUBLIC).chat_session
+
+    new_id = _only(chat.files_of(branch))
+    assert chat.store.blobs[new_id] == b"sibling"
+    assert chat.messages(branch)[0].message == text(new_id)
+    assert chat.can_read(chat.reader, new_id)
+    assert not chat.can_read(chat.reader, sibling_id)
+    assert not chat.can_read(chat.reader, other_id)
+
+
+def test_link_in_the_prefill_to_a_file_of_a_sibling_response_gets_a_copy() -> None:
+    chat = _Chat()
+    sibling_id = chat.file(stamp=chat.source, content=b"sibling")
+    chat.user("Draw a cat")
+    chat.assistant("Done.")
+    follow_up = chat.user(f"Edit ![cat]({build_frontend_file_url(sibling_id)})")
+
+    result = chat.fork(follow_up)
+
+    new_id = _only(chat.files_of(result.chat_session))
+    assert chat.store.blobs[new_id] == b"sibling"
+    assert result.prefill_message == f"Edit ![cat]({build_frontend_file_url(new_id)})"
+
+
+def test_reference_image_id_with_whitespace_gets_a_copy() -> None:
+    """The image tool strips each reference id before it loads the file, and
+    the saved argument keeps the spelling of the model."""
+    chat = _Chat()
+    reference_id = chat.file(stamp=chat.source, content=b"reference")
+    other_chat = chat.session(chat.owner.id)
+    other_id = chat.file(stamp=other_chat)
+    chat.user("Edit the cat")
+    answer = chat.assistant(
+        "Done.",
+        tool_calls=[
+            chat.tool_call(
+                _IMAGE_TOOL,
+                response="[]",
+                arguments={
+                    "reference_image_file_ids": [
+                        f" {reference_id}\n",
+                        f" {other_id} ",
+                    ]
+                },
+            )
+        ],
+    )
+
+    branch = chat.fork(answer).chat_session
+
+    new_id = _only(chat.files_of(branch))
+    assert chat.store.blobs[new_id] == b"reference"
+    (tool_call,) = chat.tool_calls(branch)
+    assert tool_call.tool_call_arguments == {
+        "reference_image_file_ids": [new_id, f" {other_id} "]
+    }
+
+
 def test_copy_never_carries_the_incognito_stamp() -> None:
     chat = _Chat()
     incognito = {INCOGNITO_SESSION_METADATA_KEY: str(uuid4())}

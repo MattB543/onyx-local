@@ -1348,12 +1348,23 @@ _CHAT_FILE_URL_PATH = build_frontend_file_url("")
 _CHAT_FILE_URL_ID = re.compile(re.escape(_CHAT_FILE_URL_PATH) + r"([^/?#\s]+)")
 # The id segment stops here; a longer segment is a different id.
 _CHAT_FILE_URL_ID_END = r"(?![0-9A-Za-z_%~-]|\.[0-9A-Za-z])"
+# A chat-file URL inside free text. Markdown and punctuation can follow the id.
+_CHAT_FILE_URL_ID_IN_TEXT = re.compile(
+    re.escape(_CHAT_FILE_URL_PATH) + r"([0-9A-Za-z_%~-]+)" + _CHAT_FILE_URL_ID_END
+)
 
 
 def _file_id_from_chat_file_url(url: str) -> str | None:
     """The file id of a chat-file URL, without its query string or fragment."""
     match = _CHAT_FILE_URL_ID.search(url)
     return unquote(match.group(1)) if match else None
+
+
+def _chat_file_ids_in_text(text: str | None) -> list[str]:
+    """The file ids of the chat-file URLs in free text."""
+    return [
+        unquote(file_id) for file_id in _CHAT_FILE_URL_ID_IN_TEXT.findall(text or "")
+    ]
 
 
 def _loads_json(text: str | None) -> Any:
@@ -1442,8 +1453,11 @@ class _ForkFileRemap:
         if tool_kind == IMAGE_GENERATION_TOOL_ID and isinstance(
             arguments.get(field), list
         ):
+            # The image tool strips each id before it loads the file.
             arguments[field] = [
-                self.file_id(item) if isinstance(item, str) else item
+                self._file_map.get(item.strip(), item)
+                if isinstance(item, str)
+                else item
                 for item in arguments[field]
             ]
         field = _file_reader_id_field()
@@ -1579,9 +1593,10 @@ def _generated_file_refs(
             add_output(item)
         references = (tool_call_arguments or {}).get(_reference_image_ids_field())
         inputs.extend(
-            item
+            # The image tool strips each id before it loads the file.
+            item.strip()
             for item in (references if isinstance(references, list) else [])
-            if isinstance(item, str) and item
+            if isinstance(item, str) and item.strip()
         )
     elif tool_kind == PYTHON_TOOL_ID:
         response = _loads_json(tool_call_response)
@@ -1686,6 +1701,7 @@ def _copy_fork_files(
     path: list[ChatMessage],
     tool_calls: list[ToolCall],
     tool_kinds: dict[int, str | None],
+    prefill_text: str | None,
     new_session_id: UUID,
     file_map: dict[str, str],
 ) -> dict[int, list[FileDescriptor] | None]:
@@ -1695,7 +1711,14 @@ def _copy_fork_files(
     The pass is complete before a row is written, because a reference to a
     file can come before the message that holds the file."""
     outputs: list[str] = []
-    inputs: list[str] = []
+    # A link in a message, or in the prefill, can name a generated file of a
+    # sibling response, which is not on the copied path. It is an input: the
+    # branch gets a copy only if the file carries the stamp of the source.
+    inputs: list[str] = [
+        file_id
+        for text in (*(message.message for message in path), prefill_text)
+        for file_id in _chat_file_ids_in_text(text)
+    ]
     for tool_call in tool_calls:
         call_outputs, call_inputs = _generated_file_refs(
             tool_kind=tool_kinds.get(tool_call.tool_id),
@@ -1981,6 +2004,7 @@ def fork_chat_session(
             source=source,
             path=path,
             summary=summary,
+            prefill_text=prefill_source.message if prefill_source else None,
             new_session_id=new_session.id,
             root=root,
             children_by_parent=children_by_parent,
@@ -2020,12 +2044,14 @@ def _copy_fork_path(
     source: ChatSession,
     path: list[ChatMessage],
     summary: ChatMessage | None,
+    prefill_text: str | None,
     new_session_id: UUID,
     root: ChatMessage,
     children_by_parent: dict[int, list[ToolCall]],
 ) -> None:
     """Copy the path messages (docs, tool calls, files) and the summary into
-    the new session. Flushes only; the caller commits."""
+    the new session. Flushes only; the caller commits. `prefill_text` is the
+    message that the client will send into the branch; its links get copies."""
     path_tool_calls: list[ToolCall] = []
     pending = [tool_call for src in path for tool_call in src.tool_calls or []]
     while pending:
@@ -2043,6 +2069,7 @@ def _copy_fork_path(
         path=path,
         tool_calls=path_tool_calls,
         tool_kinds=tool_kinds,
+        prefill_text=prefill_text,
         new_session_id=new_session_id,
         file_map=file_map,
     )
