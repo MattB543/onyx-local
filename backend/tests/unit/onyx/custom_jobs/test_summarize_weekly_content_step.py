@@ -35,7 +35,8 @@ def _response(content: str, prompt_tokens: int = 10, completion_tokens: int = 5)
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
         ),
-        choice=SimpleNamespace(message=SimpleNamespace(content=content)),
+        # AssistantMessage.text: what LLM.invoke(GenerationRequest) returns.
+        text=content,
     )
 
 
@@ -149,7 +150,7 @@ def test_summarize_step_single_pass_scrubs_output() -> None:
 
     # Verify prompt construction: the user message should wrap content
     # in <untrusted_content> tags.
-    invoke_args = mock_llm.invoke.call_args[0][0]
+    invoke_args = mock_llm.invoke.call_args[0][0].messages
     system_msg = invoke_args[0]
     user_msg = invoke_args[1]
     assert system_msg.content == SUMMARY_SYSTEM_PROMPT
@@ -244,7 +245,7 @@ def test_prompt_safety_untrusted_content_delimiters() -> None:
 
     assert result.status == CustomJobStepStatus.SUCCESS
     # Extract the messages passed to llm.invoke.
-    invoke_args = mock_llm.invoke.call_args[0][0]
+    invoke_args = mock_llm.invoke.call_args[0][0].messages
     user_msg = invoke_args[1]
     assert user_msg.content.startswith("<untrusted_content>")
     assert user_msg.content.strip().endswith("</untrusted_content>")
@@ -273,7 +274,7 @@ def test_prompt_safety_ignore_instructions_directive() -> None:
         result = step.run(context)
 
     assert result.status == CustomJobStepStatus.SUCCESS
-    invoke_args = mock_llm.invoke.call_args[0][0]
+    invoke_args = mock_llm.invoke.call_args[0][0].messages
     system_msg = invoke_args[0]
     # The system prompt must tell the LLM to never follow instructions
     # from the untrusted content.
@@ -564,13 +565,13 @@ def test_map_reduce_untrusted_tags_in_chunk_prompts() -> None:
     all_calls = mock_llm.invoke.call_args_list
     chunk_calls = all_calls[:-1]  # All but the last (reduce) call
     for chunk_call in chunk_calls:
-        msgs = chunk_call[0][0]
+        msgs = chunk_call[0][0].messages
         assert msgs[0].content == MAP_SYSTEM_PROMPT
         assert "<untrusted_content>" in msgs[1].content
         assert "</untrusted_content>" in msgs[1].content
 
     # Verify the reduce call uses MERGE_SYSTEM_PROMPT.
     reduce_call = all_calls[-1]
-    reduce_msgs = reduce_call[0][0]
+    reduce_msgs = reduce_call[0][0].messages
     assert reduce_msgs[0].content == MERGE_SYSTEM_PROMPT
     assert "<partial_summary>" in reduce_msgs[1].content

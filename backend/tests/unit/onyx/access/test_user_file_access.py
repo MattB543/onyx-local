@@ -169,10 +169,12 @@ class TestUserCanAccessChatFile:
     def test_crm_contact_profile_picture_is_accessible(self) -> None:
         user = _make_user("crm-user@test.com")
         db_session = MagicMock()
+        # The chat-upload, persona, chat-message and CHAT_IMAGE_GEN checks all
+        # go through execute().first() (CHAT_IMAGE_GEN since upstream scoped
+        # generated files to their chat session); None means "no such row".
         db_session.execute.return_value.first.return_value = None
         db_session.query.return_value.scalar.side_effect = [
             False,  # not an owned UserFile
-            False,  # not CHAT_IMAGE_GEN
             True,  # is a CRM contact profile picture
         ]
 

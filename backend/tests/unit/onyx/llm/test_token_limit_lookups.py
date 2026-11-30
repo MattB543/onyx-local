@@ -221,11 +221,12 @@ class TestGetLlmMaxOutputTokens:
             model_provider="ollama_chat",
         ) == int(GEN_AI_MODEL_FALLBACK_MAX_TOKENS)
 
-    def test_claude_opus_5_resolves_via_override(self) -> None:
-        # Claude Opus 5 is absent from the pinned LiteLLM registry; without the
-        # CUSTOM_LITELLM_MODEL_OVERRIDES entry this fell back to
-        # GEN_AI_MODEL_FALLBACK_MAX_TOKENS and requests were capped at
-        # LiteLLM/Bedrock's 4096-token Anthropic default.
+    def test_claude_opus_5_resolves_from_catalog(self) -> None:
+        # Regression guard: when Claude Opus 5 was missing from the model
+        # registry this fell back to GEN_AI_MODEL_FALLBACK_MAX_TOKENS and
+        # requests were capped at LiteLLM/Bedrock's 4096-token Anthropic
+        # default. The vendored model catalog now carries the entry (the fork's
+        # own override was retired in the 2026-11 sync).
         from onyx.llm.model_capabilities import get_model_map
 
         assert (
@@ -237,7 +238,7 @@ class TestGetLlmMaxOutputTokens:
             == 128_000
         )
 
-    def test_claude_opus_5_5_resolves_via_override(self) -> None:
+    def test_claude_opus_5_5_resolves_from_catalog(self) -> None:
         # Same gap as Opus 5: the 32K fallback left Opus 5.5 chats failing with
         # "Not enough tokens to include the last user message".
         from onyx.llm.model_capabilities import get_bedrock_token_limit, get_model_map

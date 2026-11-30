@@ -1,8 +1,9 @@
 from unittest.mock import MagicMock, patch
+from uuid import uuid4
 
 import pytest
 
-from onyx.configs.constants import FileOrigin
+from onyx.configs.constants import CHAT_SESSION_ID_FILE_METADATA_KEY, FileOrigin
 from onyx.file_store.utils import save_file_from_url
 
 
@@ -47,7 +48,41 @@ def test_save_file_from_url_downloads_via_ssrf_safe_get_and_persists_content() -
     assert save_kwargs["file_origin"] == FileOrigin.CRM_UPLOAD
     assert save_kwargs["file_type"] == "image/png"
     assert save_kwargs["content"].read() == b"abc123"
+    # Non-chat origins carry no chat-session stamp.
+    assert save_kwargs["file_metadata"] is None
     response.close.assert_called_once()
+
+
+def test_save_file_from_url_stamps_chat_session_on_generated_images() -> None:
+    response = _make_response(headers={"Content-Type": "image/png"})
+    file_store = MagicMock()
+    file_store.save_file.return_value = "file-456"
+    chat_session_id = uuid4()
+
+    with (
+        patch("onyx.file_store.utils.ssrf_safe_get", return_value=response),
+        patch("onyx.file_store.utils.get_default_file_store", return_value=file_store),
+    ):
+        file_id = save_file_from_url(
+            "https://example.com/generated.png", chat_session_id=chat_session_id
+        )
+
+    assert file_id == "file-456"
+    save_kwargs = file_store.save_file.call_args.kwargs
+    assert save_kwargs["file_origin"] == FileOrigin.CHAT_IMAGE_GEN
+    assert save_kwargs["file_metadata"] == {
+        CHAT_SESSION_ID_FILE_METADATA_KEY: str(chat_session_id)
+    }
+
+
+def test_save_file_from_url_refuses_unstamped_generated_image() -> None:
+    # An unstamped CHAT_IMAGE_GEN row is readable by every user, so the
+    # download must not even start without a chat session.
+    with patch("onyx.file_store.utils.ssrf_safe_get") as mock_get:
+        with pytest.raises(ValueError, match="chat_session_id is required"):
+            save_file_from_url("https://example.com/generated.png")
+
+    mock_get.assert_not_called()
 
 
 def test_save_file_from_url_require_image_rejects_missing_content_type() -> None:
@@ -57,6 +92,7 @@ def test_save_file_from_url_require_image_rejects_missing_content_type() -> None
         with pytest.raises(ValueError, match="Content-Type header"):
             save_file_from_url(
                 "https://example.com/avatar",
+                file_origin=FileOrigin.CRM_UPLOAD,
                 require_image=True,
             )
 
@@ -70,6 +106,7 @@ def test_save_file_from_url_require_image_rejects_non_image_response() -> None:
         with pytest.raises(ValueError, match="did not return an image Content-Type"):
             save_file_from_url(
                 "https://example.com/avatar",
+                file_origin=FileOrigin.CRM_UPLOAD,
                 require_image=True,
             )
 
@@ -90,6 +127,7 @@ def test_save_file_from_url_enforces_max_bytes_before_saving() -> None:
         with pytest.raises(ValueError, match="maximum allowed size"):
             save_file_from_url(
                 "https://example.com/avatar.png",
+                file_origin=FileOrigin.CRM_UPLOAD,
                 max_bytes=5,
             )
 

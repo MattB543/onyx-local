@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from typing import Any
 
 from onyx.configs.model_configs import GEN_AI_NUM_RESERVED_OUTPUT_TOKENS
 from onyx.custom_jobs.types import BaseStep, StepContext, StepResult
 from onyx.llm.factory import get_default_llm, get_llm_token_counter
-from onyx.llm.models import SystemMessage, UserMessage
+from onyx.llm.interfaces import LLM
+from onyx.llm.models import GenerationRequest, Message, SystemMessage, UserMessage
 
 SUMMARY_SYSTEM_PROMPT = """
 You are a weekly digest summarizer for team conversations.
@@ -52,14 +54,16 @@ def _format_message_entry(message: dict[str, Any]) -> str:
 
 def _summarize(
     *,
-    llm_messages: list[Any],
-    llm: Any,
+    llm_messages: Sequence[Message],
+    llm: LLM,
 ) -> tuple[str, int, int]:
-    response = llm.invoke(llm_messages)
+    # LLM.invoke takes a GenerationRequest and returns the AssistantMessage
+    # (upstream #15159); typed so an API change fails the type gate, not a run.
+    response = llm.invoke(GenerationRequest(messages=list(llm_messages)))
     usage = response.usage
     input_tokens = usage.prompt_tokens if usage else 0
     output_tokens = usage.completion_tokens if usage else 0
-    return response.choice.message.content or "", input_tokens, output_tokens
+    return response.text, input_tokens, output_tokens
 
 
 def _scrub_summary_output(raw_summary: str) -> str:

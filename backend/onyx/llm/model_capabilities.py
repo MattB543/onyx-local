@@ -51,40 +51,6 @@ CUSTOM_MODEL_OVERRIDES: dict[str, dict[str, Any]] = {
     for model_name in _TWELVE_LABS_PEGASUS_MODEL_NAMES
 }
 
-# Claude Opus 5 and 5.5 are missing from the pinned LiteLLM's model registry, so
-# token limit lookups fall through to GEN_AI_MODEL_FALLBACK_MAX_TOKENS: a 32K
-# context window, and no explicit max_tokens (Bedrock's 4096 default). Mirror
-# the claude-opus-4-8 registry entry (1M context, 128K output) until a LiteLLM
-# bump includes them — get_model_map() prefers the real registry entry once it
-# exists.
-_CLAUDE_OPUS_5_MODEL_NAMES = [
-    f"{prefix}claude-opus-{version}"
-    for version in ("5", "5-5")
-    for prefix in (
-        "",
-        "anthropic.",
-        "us.anthropic.",
-        "eu.anthropic.",
-        "au.anthropic.",
-        "jp.anthropic.",
-        "global.anthropic.",
-    )
-]
-CUSTOM_LITELLM_MODEL_OVERRIDES.update(
-    {
-        model_name: {
-            "max_input_tokens": 1_000_000,
-            "max_output_tokens": 128_000,
-            "max_tokens": 128_000,
-            "supports_reasoning": True,
-            "supports_vision": True,
-            "supports_function_calling": True,
-            "supports_prompt_caching": True,
-        }
-        for model_name in _CLAUDE_OPUS_5_MODEL_NAMES
-    }
-)
-
 
 @lru_cache(maxsize=1)  # the copy.deepcopy is expensive, so we cache the result
 def get_model_map() -> dict:

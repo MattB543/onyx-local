@@ -30,6 +30,7 @@ from onyx.llm.multi_llm import (
     LitellmLLM,
     LLMRateLimitError,
     LLMTimeoutError,
+    ProviderOperation,
     _consume_stream_until_deadline,
     temporary_env_and_lock,
 )
@@ -505,7 +506,6 @@ class TestClaudeDefaultMaxTokens:
     def _llm(self, model_name: str, deployment_name: str | None = None) -> LitellmLLM:
         return LitellmLLM(
             api_key="test_key",
-            timeout=30,
             model_provider=LlmProviderNames.LITELLM_PROXY,
             model_name=model_name,
             deployment_name=deployment_name,
@@ -517,12 +517,12 @@ class TestClaudeDefaultMaxTokens:
     ) -> int | None:
         with patch("litellm.completion") as mock_completion:
             mock_completion.return_value = []
-            messages: LanguageModelInput = [UserMessage(content="Hi")]
-            list(llm.stream(messages, max_tokens=max_tokens))
+            messages: list[ChatCompletionMessage] = [UserMessage(content="Hi")]
+            list(llm.stream_raw(messages, max_tokens=max_tokens))
             return mock_completion.call_args.kwargs["max_tokens"]
 
     def test_opus_5_defaults_to_capped_limit(self) -> None:
-        # 128K registry limit (via CUSTOM_LITELLM_MODEL_OVERRIDES) capped by
+        # 128K registry limit (vendored model catalog) capped by
         # ANTHROPIC_MAX_OUTPUT_TOKENS (100k default).
         assert self._sent_max_tokens(self._llm("claude-opus-5")) == 100_000
 
@@ -553,9 +553,28 @@ class TestClaudeDefaultMaxTokens:
         # the provider's own default instead.
         assert self._sent_max_tokens(self._llm("my-claude-deployment")) is None
 
-    def test_legacy_model_clamps_to_registry_limit(self) -> None:
-        # claude-3-haiku has a 4096 output cap in the litellm registry.
+    def test_legacy_model_clamps_to_registry_limit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A legacy Claude with a 4096 output cap in the registry: the default
+        # must never exceed it. The registry entry is injected, so the test
+        # does not depend on which legacy models the model catalog lists.
+        monkeypatch.setattr(
+            "onyx.llm.multi_llm.get_model_map",
+            lambda: {
+                "claude-3-haiku-20240307": {
+                    "max_input_tokens": 200_000,
+                    "max_output_tokens": 4096,
+                }
+            },
+        )
         assert self._sent_max_tokens(self._llm("claude-3-haiku-20240307")) == 4096
+
+    def test_legacy_model_absent_from_catalog_keeps_provider_default(self) -> None:
+        # The vendored catalog dropped the Claude 3 line; an unlisted legacy
+        # model must keep the provider default rather than get a large value
+        # that would 400.
+        assert self._sent_max_tokens(self._llm("claude-3-haiku-20240307")) is None
 
     def test_non_claude_model_is_untouched(self) -> None:
         assert self._sent_max_tokens(self._llm("gpt-4o")) is None
@@ -567,8 +586,8 @@ class TestClaudeDefaultMaxTokens:
         llm = self._llm("claude-sonnet-4-5")
         with patch("litellm.completion") as mock_completion:
             mock_completion.return_value = []
-            messages: LanguageModelInput = [UserMessage(content="Hi")]
-            list(llm.stream(messages, reasoning_effort=ReasoningEffort.MEDIUM))
+            messages: list[ChatCompletionMessage] = [UserMessage(content="Hi")]
+            list(llm.stream_raw(messages, reasoning_effort=ReasoningEffort.MEDIUM))
             kwargs = mock_completion.call_args.kwargs
             sent = kwargs["max_tokens"]
             assert sent is not None and sent >= 8192
@@ -576,7 +595,10 @@ class TestClaudeDefaultMaxTokens:
             assert kwargs["thinking"]["budget_tokens"] < sent
 
     def _complete_with_max_tokens_rejection(
-        self, llm: LitellmLLM, max_tokens: int | None = None
+        self,
+        llm: LitellmLLM,
+        max_tokens: int | None = None,
+        operation: ProviderOperation | None = None,
     ) -> list[int | None]:
         """Run _completion against a provider that 400s any explicit
         max_tokens; return the max_tokens each attempt sent."""
@@ -605,6 +627,7 @@ class TestClaudeDefaultMaxTokens:
                     stream=False,
                     parallel_tool_calls=False,
                     max_tokens=max_tokens,
+                    operation=operation,
                 )
                 == "ok"
             )
@@ -613,12 +636,13 @@ class TestClaudeDefaultMaxTokens:
     def test_rejected_auto_max_tokens_degrades_to_provider_default(self) -> None:
         # One retry with max_tokens=None, and the recorded request params
         # describe the call that succeeded (not the rejected one).
-        from onyx.llm.request_context import get_llm_request_params
-
-        sent = self._complete_with_max_tokens_rejection(self._llm("claude-opus-5"))
+        operation = ProviderOperation()
+        sent = self._complete_with_max_tokens_rejection(
+            self._llm("claude-opus-5"), operation=operation
+        )
         assert sent == [100_000, None]
-        params = get_llm_request_params()
-        assert params is not None and params["max_tokens"] is None
+        params = operation.request_params
+        assert params is not None and params.max_tokens is None
 
     def test_rejected_caller_max_tokens_is_not_degraded(self) -> None:
         from litellm.exceptions import BadRequestError
