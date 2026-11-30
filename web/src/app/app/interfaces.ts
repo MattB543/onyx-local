@@ -212,7 +212,7 @@ export interface BackendChatSession {
   owner_name: string | null;
   packets: Packet[][];
   // Set while a run is in flight and resumable via the resume-stream endpoint
-  current_run?: { run_id: number } | null;
+  current_stream?: { stream_id: number } | null;
   // True for sessions pinned to an incognito record mode.
   incognito?: boolean;
   // Set only for the owner, and only while the chat this one was branched

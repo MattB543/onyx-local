@@ -11,10 +11,7 @@ from typing import TYPE_CHECKING, Any, Union, cast
 from pydantic import BaseModel
 from readerwriterlock import rwlock
 
-from onyx.configs.app_configs import (
-    MOCK_LLM_RESPONSE,
-    SEND_USER_METADATA_TO_LLM_PROVIDER,
-)
+from onyx.configs.app_configs import SEND_USER_METADATA_TO_LLM_PROVIDER
 from onyx.configs.chat_configs import (
     LLM_FIRST_CHUNK_MAX_RETRIES,
     LLM_INVOKE_TIMEOUT_S,
@@ -40,6 +37,11 @@ from onyx.llm.cost import compute_cost_cents
 from onyx.llm.custom_config_mapping import (
     UI_ONLY_CONFIG_KEYS,
     map_custom_config_to_model_kwargs,
+)
+from onyx.llm.exceptions import (
+    LLMRateLimitError,
+    LLMTimeoutError,
+    find_access_denial,
 )
 from onyx.llm.interfaces import LLM, GenerationContext, LLMConfig, LLMUserIdentity
 from onyx.llm.model_capabilities import (
@@ -91,8 +93,7 @@ from onyx.llm.models import (
     resolve_reasoning_effort,
 )
 from onyx.llm.prompt_cache.processor import process_with_prompt_cache
-from onyx.llm.request_context import get_llm_mock_response
-from onyx.llm.utils import build_litellm_passthrough_kwargs, find_access_denial
+from onyx.llm.utils import build_litellm_passthrough_kwargs, collect_credential_values
 from onyx.llm.well_known_providers.constants import VERTEX_LOCATION_KWARG
 from onyx.tracing.flows import LLMFlow
 from onyx.tracing.llm_utils import (
@@ -101,8 +102,9 @@ from onyx.tracing.llm_utils import (
     record_llm_response,
     record_llm_span_output,
 )
-from onyx.utils.encryption import mask_env_value_for_logging, mask_string
+from onyx.utils.encryption import mask_env_value_for_logging
 from onyx.utils.logger import setup_logger
+from onyx.utils.redaction import scrub_sensitive_values
 
 # OpenAI reasoning effort mapping
 # Note: OpenAI API does not support "auto" - valid values are: none, minimal, low, medium, high, xhigh
@@ -242,18 +244,6 @@ def _retry_attempts(
         if len(stripped) < len(attempts[-1]):
             attempts.append(stripped)
     return attempts
-
-
-class LLMTimeoutError(Exception):
-    """
-    Exception raised when an LLM call times out.
-    """
-
-
-class LLMRateLimitError(Exception):
-    """
-    Exception raised when an LLM call is rate limited.
-    """
 
 
 class ProviderOperation(BaseModel):
@@ -714,18 +704,6 @@ class LitellmLLM(LLM):
             )
 
         self._model_kwargs = model_kwargs
-
-    def _safe_model_config(self) -> dict:
-        dump = self.config.model_dump()
-        dump["api_key"] = mask_string(dump.get("api_key") or "")
-        custom_config = dump.get("custom_config")
-        if isinstance(custom_config, dict):
-            # Mask sensitive values in custom_config
-            masked_config = {}
-            for k, v in custom_config.items():
-                masked_config[k] = mask_string(v) if v else v
-            dump["custom_config"] = masked_config
-        return dump
 
     def _track_llm_cost(self, usage: Usage) -> None:
         """
@@ -1277,7 +1255,6 @@ class LitellmLLM(LLM):
                 )
                 with env_ctx:
                     return litellm.completion(
-                        mock_response=get_llm_mock_response() or MOCK_LLM_RESPONSE,
                         model=model,
                         base_url=self._api_base or None,
                         api_version=api_version,
@@ -1377,6 +1354,16 @@ class LitellmLLM(LLM):
                 return _run_attempts(None)
         except Exception as e:
             raise _as_onyx_llm_error(e)
+
+    def redact_error(self, text: str) -> str:
+        config = self.config
+        credentials = collect_credential_values(config.api_key, config.custom_config)
+        # custom_config can map a key to model_kwargs["api_key"] under a name
+        # that is_sensitive_custom_config_key does not match.
+        effective_key = self._model_kwargs.get("api_key")
+        if isinstance(effective_key, str):
+            credentials.append(effective_key)
+        return scrub_sensitive_values(text, credentials)
 
     @property
     def config(self) -> LLMConfig:
@@ -1743,7 +1730,10 @@ class LitellmLLM(LLM):
                 )
             except Exception as exc:
                 span.set_error(
-                    {"message": f"{type(exc).__name__}: {exc}", "data": None}
+                    {
+                        "message": self.redact_error(f"{type(exc).__name__}: {exc}"),
+                        "data": None,
+                    }
                 )
                 raise
             record_llm_response(span, response)
@@ -1818,7 +1808,10 @@ class LitellmLLM(LLM):
                     )
             except Exception as exc:
                 span.set_error(
-                    {"message": f"{type(exc).__name__}: {exc}", "data": None}
+                    {
+                        "message": self.redact_error(f"{type(exc).__name__}: {exc}"),
+                        "data": None,
+                    }
                 )
                 accumulator.message.stop_reason = "error"
                 accumulator.message.error_message = "Generation failed"
