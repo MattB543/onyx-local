@@ -1144,3 +1144,97 @@ conflict density is low (144 conflicted files over the whole range).
   review rounds in a fork feature that had NO conflict in the file where the damage was
   (`db/chat.py` conflicted on imports only). When upstream changes an access rule, list
   every fork feature that copies/shares the governed objects and review those first.
+
+## Batch 2 — 23faf7ccb5 (2026-11-30, 120 commits, 1915→1795 behind; ~32 min merge)
+
+- Merge commit 3c051d7b2b; follow-ups f262d205f0, 5b0ba2323f, b5e072ba3f.
+- **DEPLOY BLOCKER — upstream REMOVED VESPA (#15336).** The API server now needs OpenSearch
+  (`opensearchproject/opensearch:3.6.0`, 2 GB heap) or `DISABLE_VECTOR_DB=true`. The fork's
+  `docker-compose.prod-tunnel.yml` still runs `vespaengine/vespa` with
+  `ONYX_DISABLE_VESPA=false`, and `scripts/run_infra.ps1` starts a compose service `index`
+  that no longer exists. The Vespa→OpenSearch migration task is removed in the same range,
+  so prod boxes must EITHER run the migration on a build that still has it (batch 1 tip
+  `6742ff8272` or earlier) BEFORE upgrading, OR re-index from scratch after. Neither file
+  was changed during the sync — decide the migration path first.
+- Conflicts: 25 (as probed). New (not in the recurring table): `llm/utils.py` (TAKE THEIRS —
+  upstream #15498 moved error classification to `llm/exceptions.py`; the whole fork delta —
+  access-denial detection, 503/timeout texts — was ported there), `web/src/lib/types.ts`
+  (TAKE THEIRS — `ValidSources` moved to `lib/connectors/types/source.ts`, `GoogleCalendar`
+  re-added there), `lib/connectors/credentials.ts` + `types/credentialJson.ts` +
+  `components/admin/connectors/CredentialForm.tsx` (ACCEPT DELETE — Calendar spec and types
+  ported to `web/src/lib/credentials/{constants.ts,types/credentialJson.ts}`),
+  `ChatPreferencesPage.tsx` (fork CRM settings onto Opal `Collapsible`), `google_kv.py`
+  (upstream credential families + fork `get_calendar_service`), `googleConnector.ts`,
+  `app_base.py`, `beat_schedule.py` (custom-jobs block kept; Vespa migration task dropped),
+  `app_configs.py` (WHITELABEL_NAME kept; VESPA_* gone), `settings/store.py`,
+  `chat_backend.py` (`CurrentStreamInfo` + fork chat-fork models), `process_message.py`
+  (fork try/except + upstream `llm.redact_error`), `useChatSessionController.ts` (fork
+  `!ownedByLocalSend` guard on upstream `current_stream`), `FileCard.tsx` (fork "Index for
+  later" + upstream `IconLoader`/`isFilePending`), `AddConnector.tsx`, `CreateCredential.tsx`.
+- Out-of-marker fixes: `session_loading.py` — upstream #15099 removed `turn_tool_packets`;
+  7 fork CRM/Calendar replay branches still used it (NameError → every saved CRM/Calendar
+  tool call would vanish from reloaded chats; found by ruff F821, no conflict). Fork
+  chat-fork route `get_processing_run_id` → `get_processing_stream_id`. `GOOGLE_FAMILY_SCOPES`
+  names Gmail + Drive only (otherwise shared family credentials would request the fork's
+  Calendar scope) + 1 test. Integration `test_chat_fork.py` moved from removed
+  `mock_llm_response` to the mock LLM server. Alembic merge `8430ebb88b2d`
+  (b3e7c1d9a4f2 + ce05f5c5ee6a). ruff I001 ignore for two upstream tests (fork root
+  `scripts/` flips `from scripts import x` to first-party).
+- New upstream patterns:
+  - Upstream MOVES fork-modified code to new files; the conflict shows as "ours vs empty".
+    Port the delta, then compare `git diff --numstat` of the fork delta before/after.
+  - Run `ruff check backend/` BEFORE reading auto-merges: F821 finds removed-name breaks in
+    fork branches of upstream files.
+  - Every fork `ValidSources` member needs a `CREDENTIAL_SPECS` entry
+    (`web/src/lib/credentials/constants.ts`) or the create form skips the credential step.
+  - Chat processing is tracked per STREAM (`current_stream`, `get_processing_stream_id`),
+    not per run; stop is scoped per stream (#15497).
+  - Credential families (#15204-#15208): Gmail/Drive share credentials; Calendar is outside
+    every family by design.
+  - cc-pair access filter / data-access table / connector manage roles / SYNC_RESTRICTED
+    (#15280, #15292-#15295) — flag `ENABLE_CC_PAIR_ACCESS_FILTER` off by default; Calendar
+    search still scopes by cc-pair creator.
+  - Knowledge-graph code and `MOCK_LLM_RESPONSE` removed; chat send waits for file processing.
+- Verification (agent): ruff clean; ty gate PASS (69/121, none new, no baseline update);
+  fork suites 553 passed; blended areas 1888 passed / 1 failed (`test_save_chat.py::test_csv_file_type`,
+  known Windows); connector framework/credentials/celery 466 passed; `test_chat_fork_files.py`
+  21/21; `get_application()` + `check_router_auth` 569 routes (579 with custom jobs on);
+  alembic single head `8430ebb88b2d`; tsc 0 (TS 7.1.0-dev.20260916.1); jest 50 suites 534
+  passed; oxlint 2 errors (existing fork a11y). NOT RUN: `tests/external_dependency_unit` +
+  integration (Docker down — the migrated `test_chat_fork.py` is unexecuted), next build,
+  oxfmt, full unit suite, browser check of the Calendar credential page.
+- DEPLOY FLAGS (besides Vespa): migrations b7c2e4f1a9d3, 3067343245d1 (drops OpenSearch
+  migration tables), 38720c9e7f8f, 2adc6821bab2, b3e7c1d9a4f2, merge 8430ebb88b2d. Python:
+  litellm 1.93.2, pypdf 6.19.0, authlib 1.8.0 (+joserfc 1.7.5), sentence-transformers 5.6.0.
+  Web: next 16.3.8, sharp 0.35.5. Env removed: all `VESPA_*`, `ONYX_DISABLE_VESPA`,
+  `ENABLE_OPENSEARCH_*`, `KG_*`, `MOCK_LLM_RESPONSE`; new optional `S3_LEGACY_ENDPOINT_URL`,
+  `CONNECTOR_CHECKS_ENABLED`, `ENABLE_CC_PAIR_ACCESS_FILTER`. Images: code-interpreter 0.4.9;
+  new optional SeaweedFS `object-store` (MinIO stays the default).
+- Codex review (astra high): verdict ISSUES, but after triage NOTHING was fixed in the sync
+  (Matt, 2026-11-30: Astra findings are advisory — skip edge cases, intended behaviour and
+  "technically true but who cares"; no re-review loops). Verified OK by Codex: 271 targeted
+  tests incl. 21 chat-fork file tests; batch-1 link fix 2c98055269 closes both problems; all
+  7 CRM/Calendar replay branches build the same packets as before; LLM port keeps
+  access-denial, quota vs throttling, 503 backoff, timeout and Claude max_tokens handling;
+  Calendar credential spec/forms/types intact and Gmail/Drive family consent excludes the
+  Calendar scope; fork route conflict-during-generation guard; alembic single head, 493
+  revisions reachable; 579 routes pass auth check; 9 locales × 5,786 keys; no markers.
+  Findings logged as follow-ups (all only bite with features the fork does not use today):
+  1. Calendar search (`db/calendar.py:198`) scopes by `creator_id` only and ignores the new
+     cc-pair data-access rule — matters only with `ENABLE_CC_PAIR_ACCESS_FILTER=true`.
+  2. A `SYNC_RESTRICTED` Gmail pair feeding the email→CRM job would expose subjects/addresses
+     in the CRM email queue to curators outside its groups — don't point email→CRM at a
+     restricted pair until the queue carries access rules.
+  3. Google Docs custom-job step + job validation require credential source GOOGLE_DRIVE and
+     reject a Gmail-origin shared "family" credential (`google_doc_output.py:43`,
+     `custom_jobs/api.py:287`) → use `is_credential_usable_for_source` +
+     `to_source_credential_json`. Drive-origin credentials still work.
+  4. An attached INDEXING file deleted in another tab blocks Send (upstream guard).
+  5. Onyx's own total-deadline `LLMTimeoutError` shows the fork's "provider did not respond"
+     text (`llm/exceptions.py:410`) — wording only.
+  6. `scripts/run_api_server.ps1` / `run_bg_jobs.ps1` still set the dead
+     `ENABLE_OPENSEARCH_INDEXING_FOR_ONYX` — clean up with the Vespa→OpenSearch dev-infra work.
+  7. (pre-existing) overlapping streams in one chat: A's cleanup deletes B's processing
+     marker, so the chat-fork guard can miss an active stream.
+  8. (pre-existing) two raw files with the same basename dropped together: one stays
+     UPLOADING (client matches temp ids by filename, `providers.tsx:344`).
