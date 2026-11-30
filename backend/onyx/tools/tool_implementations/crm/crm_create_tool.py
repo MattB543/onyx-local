@@ -22,6 +22,7 @@ from onyx.db.crm import (
 from onyx.db.enums import CrmContactSource, CrmOrganizationType
 from onyx.db.models import CrmTag
 from onyx.file_store.utils import save_file_from_url
+from onyx.llm.models import ToolDefinition
 from onyx.server.query_and_chat.placement import Placement
 from onyx.server.query_and_chat.streaming_models import (
     CrmCreateToolDelta,
@@ -149,7 +150,7 @@ class CrmCreateTool(Tool[None]):
     def is_available(cls, db_session: Session) -> bool:
         return is_crm_schema_available(db_session)
 
-    def tool_definition(self) -> dict:
+    def tool_definition(self) -> ToolDefinition:
         category_schema: dict[str, Any] = (
             {
                 "type": "string",
@@ -164,195 +165,192 @@ class CrmCreateTool(Tool[None]):
                 "description": "Optional contact category label.",
             }
         )
-        return {
-            "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description,
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "entity_type": {
-                            "type": "string",
-                            "enum": sorted(CRM_CREATE_ENTITY_TYPES),
-                            "description": "Which CRM entity to create.",
-                        },
-                        "contact": {
-                            "type": "object",
-                            "description": "Contact payload when entity_type is 'contact'. Provide at least one of first_name or last_name.",
-                            "properties": {
-                                "first_name": {
-                                    "type": "string",
-                                    "description": "First name. Optional, but provide at least one of first_name or last_name.",
-                                },
-                                "last_name": {
-                                    "type": "string",
-                                    "description": "Last name. Optional, but provide at least one of first_name or last_name.",
-                                },
-                                "email": {
-                                    "type": "string",
-                                    "description": "Email address. If a contact with this email exists, it is returned instead.",
-                                },
-                                "phone": {
-                                    "type": "string",
-                                    "description": "Phone number.",
-                                },
-                                "title": {
-                                    "type": "string",
-                                    "description": "Job title (e.g. 'Lead Dev', 'CEO', 'Account Manager').",
-                                },
-                                "organization_id": {
-                                    "type": "string",
-                                    "description": "UUID of an existing organization to link this contact to.",
-                                },
-                                "owner_ids": {
-                                    "type": "array",
-                                    "items": {"type": "string"},
-                                    "description": (
-                                        "Owners: each entry is a teammate's user UUID "
-                                        "or exact email. Omit to make the current user "
-                                        "the owner; [] sets no owners."
-                                    ),
-                                },
-                                "source": {
-                                    "type": "string",
-                                    "enum": [
-                                        "manual",
-                                        "import",
-                                        "referral",
-                                        "inbound",
-                                        "other",
-                                    ],
-                                    "description": "How this contact entered the system.",
-                                },
-                                "status": {
-                                    "type": "string",
-                                    "enum": self._stage_options,
-                                    "description": "Contact lifecycle stage.",
-                                },
-                                "category": category_schema,
-                                "party_affiliation": {
-                                    "type": "string",
-                                    "description": (
-                                        "Political party affiliation, e.g. 'Democrat', "
-                                        "'Republican', 'Social Democrat'."
-                                    ),
-                                },
-                                "us_state": {
-                                    "type": "string",
-                                    "description": (
-                                        "2-letter US state abbreviation (e.g. 'CA'). "
-                                        "Use for members of the US House/Senate and "
-                                        "state-level policy makers."
-                                    ),
-                                },
-                                "principal": {
-                                    "type": "string",
-                                    "description": (
-                                        "For staffers: the name of the principal they "
-                                        "work for, e.g. the Senator or Representative. "
-                                        "Reuse the exact spelling other contacts "
-                                        "already use for the same official."
-                                    ),
-                                },
-                                "principal_contact_id": {
-                                    "type": "string",
-                                    "description": (
-                                        "For staffers: UUID of the official's own "
-                                        "contact. Sets principal to the official's "
-                                        "name."
-                                    ),
-                                },
-                                "notes": {
-                                    "type": "string",
-                                    "description": "Free-text notes about this contact.",
-                                },
-                                "linkedin_url": {
-                                    "type": "string",
-                                    "description": "LinkedIn profile URL.",
-                                },
-                                "location": {
-                                    "type": "string",
-                                    "description": "Location (e.g. 'San Francisco, CA').",
-                                },
-                                "profile_picture_url": {
-                                    "type": "string",
-                                    "description": "Remote image URL to download and attach as the contact's profile picture.",
-                                },
-                                "tag_ids": {
-                                    "type": "array",
-                                    "items": {"type": "string"},
-                                    "description": "UUIDs of existing tags to apply.",
-                                },
+        return ToolDefinition(
+            name=self.name,
+            description=self.description,
+            parameters={
+                "type": "object",
+                "properties": {
+                    "entity_type": {
+                        "type": "string",
+                        "enum": sorted(CRM_CREATE_ENTITY_TYPES),
+                        "description": "Which CRM entity to create.",
+                    },
+                    "contact": {
+                        "type": "object",
+                        "description": "Contact payload when entity_type is 'contact'. Provide at least one of first_name or last_name.",
+                        "properties": {
+                            "first_name": {
+                                "type": "string",
+                                "description": "First name. Optional, but provide at least one of first_name or last_name.",
                             },
-                        },
-                        "organization": {
-                            "type": "object",
-                            "description": "Organization payload when entity_type is 'organization'. Required field: name.",
-                            "properties": {
-                                "name": {
-                                    "type": "string",
-                                    "description": "Organization name (required).",
-                                },
-                                "website": {
-                                    "type": "string",
-                                    "description": "Website URL.",
-                                },
-                                "type": {
-                                    "type": "string",
-                                    "enum": [
-                                        "customer",
-                                        "prospect",
-                                        "partner",
-                                        "vendor",
-                                        "other",
-                                    ],
-                                    "description": "Relationship type.",
-                                },
-                                "sector": {
-                                    "type": "string",
-                                    "description": "Industry sector (e.g. 'Technology', 'Healthcare').",
-                                },
-                                "location": {
-                                    "type": "string",
-                                    "description": "Location (e.g. 'New York, NY').",
-                                },
-                                "size": {
-                                    "type": "string",
-                                    "description": "Company size (e.g. '50-100', '1000+').",
-                                },
-                                "notes": {
-                                    "type": "string",
-                                    "description": "Free-text notes about this organization.",
-                                },
-                                "tag_ids": {
-                                    "type": "array",
-                                    "items": {"type": "string"},
-                                    "description": "UUIDs of existing tags to apply.",
-                                },
+                            "last_name": {
+                                "type": "string",
+                                "description": "Last name. Optional, but provide at least one of first_name or last_name.",
                             },
-                            "required": ["name"],
-                        },
-                        "tag": {
-                            "type": "object",
-                            "description": "Tag payload when entity_type is 'tag'. Required field: name.",
-                            "properties": {
-                                "name": {
-                                    "type": "string",
-                                    "description": "Tag name (required).",
-                                },
-                                "color": {
-                                    "type": "string",
-                                    "description": "Tag color (e.g. 'blue', '#FF5733').",
-                                },
+                            "email": {
+                                "type": "string",
+                                "description": "Email address. If a contact with this email exists, it is returned instead.",
                             },
-                            "required": ["name"],
+                            "phone": {
+                                "type": "string",
+                                "description": "Phone number.",
+                            },
+                            "title": {
+                                "type": "string",
+                                "description": "Job title (e.g. 'Lead Dev', 'CEO', 'Account Manager').",
+                            },
+                            "organization_id": {
+                                "type": "string",
+                                "description": "UUID of an existing organization to link this contact to.",
+                            },
+                            "owner_ids": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": (
+                                    "Owners: each entry is a teammate's user UUID "
+                                    "or exact email. Omit to make the current user "
+                                    "the owner; [] sets no owners."
+                                ),
+                            },
+                            "source": {
+                                "type": "string",
+                                "enum": [
+                                    "manual",
+                                    "import",
+                                    "referral",
+                                    "inbound",
+                                    "other",
+                                ],
+                                "description": "How this contact entered the system.",
+                            },
+                            "status": {
+                                "type": "string",
+                                "enum": self._stage_options,
+                                "description": "Contact lifecycle stage.",
+                            },
+                            "category": category_schema,
+                            "party_affiliation": {
+                                "type": "string",
+                                "description": (
+                                    "Political party affiliation, e.g. 'Democrat', "
+                                    "'Republican', 'Social Democrat'."
+                                ),
+                            },
+                            "us_state": {
+                                "type": "string",
+                                "description": (
+                                    "2-letter US state abbreviation (e.g. 'CA'). "
+                                    "Use for members of the US House/Senate and "
+                                    "state-level policy makers."
+                                ),
+                            },
+                            "principal": {
+                                "type": "string",
+                                "description": (
+                                    "For staffers: the name of the principal they "
+                                    "work for, e.g. the Senator or Representative. "
+                                    "Reuse the exact spelling other contacts "
+                                    "already use for the same official."
+                                ),
+                            },
+                            "principal_contact_id": {
+                                "type": "string",
+                                "description": (
+                                    "For staffers: UUID of the official's own "
+                                    "contact. Sets principal to the official's "
+                                    "name."
+                                ),
+                            },
+                            "notes": {
+                                "type": "string",
+                                "description": "Free-text notes about this contact.",
+                            },
+                            "linkedin_url": {
+                                "type": "string",
+                                "description": "LinkedIn profile URL.",
+                            },
+                            "location": {
+                                "type": "string",
+                                "description": "Location (e.g. 'San Francisco, CA').",
+                            },
+                            "profile_picture_url": {
+                                "type": "string",
+                                "description": "Remote image URL to download and attach as the contact's profile picture.",
+                            },
+                            "tag_ids": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "UUIDs of existing tags to apply.",
+                            },
                         },
                     },
-                    "required": ["entity_type"],
+                    "organization": {
+                        "type": "object",
+                        "description": "Organization payload when entity_type is 'organization'. Required field: name.",
+                        "properties": {
+                            "name": {
+                                "type": "string",
+                                "description": "Organization name (required).",
+                            },
+                            "website": {
+                                "type": "string",
+                                "description": "Website URL.",
+                            },
+                            "type": {
+                                "type": "string",
+                                "enum": [
+                                    "customer",
+                                    "prospect",
+                                    "partner",
+                                    "vendor",
+                                    "other",
+                                ],
+                                "description": "Relationship type.",
+                            },
+                            "sector": {
+                                "type": "string",
+                                "description": "Industry sector (e.g. 'Technology', 'Healthcare').",
+                            },
+                            "location": {
+                                "type": "string",
+                                "description": "Location (e.g. 'New York, NY').",
+                            },
+                            "size": {
+                                "type": "string",
+                                "description": "Company size (e.g. '50-100', '1000+').",
+                            },
+                            "notes": {
+                                "type": "string",
+                                "description": "Free-text notes about this organization.",
+                            },
+                            "tag_ids": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "UUIDs of existing tags to apply.",
+                            },
+                        },
+                        "required": ["name"],
+                    },
+                    "tag": {
+                        "type": "object",
+                        "description": "Tag payload when entity_type is 'tag'. Required field: name.",
+                        "properties": {
+                            "name": {
+                                "type": "string",
+                                "description": "Tag name (required).",
+                            },
+                            "color": {
+                                "type": "string",
+                                "description": "Tag color (e.g. 'blue', '#FF5733').",
+                            },
+                        },
+                        "required": ["name"],
+                    },
                 },
+                "required": ["entity_type"],
             },
-        }
+        )
 
     def emit_start(self, placement: Placement) -> None:
         self.emitter.emit(Packet(placement=placement, obj=CrmCreateToolStart()))

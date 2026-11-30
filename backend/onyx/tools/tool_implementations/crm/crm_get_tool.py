@@ -17,6 +17,7 @@ from onyx.db.crm import (
     list_contacts,
     list_interactions,
 )
+from onyx.llm.models import ToolDefinition
 from onyx.server.query_and_chat.placement import Placement
 from onyx.server.query_and_chat.streaming_models import (
     CrmGetToolDelta,
@@ -104,42 +105,39 @@ class CrmGetTool(Tool[None]):
     def is_available(cls, db_session: Session) -> bool:
         return is_crm_schema_available(db_session)
 
-    def tool_definition(self) -> dict:
-        return {
-            "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description,
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "entity_type": {
-                            "type": "string",
-                            "enum": sorted(CRM_GET_ENTITY_TYPES),
-                        },
-                        "entity_id": {
-                            "type": "string",
-                            "description": "UUID of the record.",
-                        },
-                        "include": {
-                            "type": "array",
-                            "items": {
-                                "type": "string",
-                                "enum": CRM_GET_INCLUDE_OPTIONS,
-                            },
-                            "description": (
-                                "Contact: 'organization', 'interactions' (including "
-                                "ones it attended), 'staff' (contacts whose "
-                                "principal_contact_id is this contact). "
-                                "Organization: 'contacts', 'interactions' (linked "
-                                "to the org itself)."
-                            ),
-                        },
+    def tool_definition(self) -> ToolDefinition:
+        return ToolDefinition(
+            name=self.name,
+            description=self.description,
+            parameters={
+                "type": "object",
+                "properties": {
+                    "entity_type": {
+                        "type": "string",
+                        "enum": sorted(CRM_GET_ENTITY_TYPES),
                     },
-                    "required": ["entity_type", "entity_id"],
+                    "entity_id": {
+                        "type": "string",
+                        "description": "UUID of the record.",
+                    },
+                    "include": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": CRM_GET_INCLUDE_OPTIONS,
+                        },
+                        "description": (
+                            "Contact: 'organization', 'interactions' (including "
+                            "ones it attended), 'staff' (contacts whose "
+                            "principal_contact_id is this contact). "
+                            "Organization: 'contacts', 'interactions' (linked "
+                            "to the org itself)."
+                        ),
+                    },
                 },
+                "required": ["entity_type", "entity_id"],
             },
-        }
+        )
 
     def emit_start(self, placement: Placement) -> None:
         self.emitter.emit(Packet(placement=placement, obj=CrmGetToolStart()))

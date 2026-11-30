@@ -14,6 +14,7 @@ from onyx.db.crm import (
     get_contact_affiliations,
     search_crm_entities,
 )
+from onyx.llm.models import ToolDefinition
 from onyx.server.query_and_chat.placement import Placement
 from onyx.server.query_and_chat.streaming_models import (
     CrmSearchToolDelta,
@@ -115,43 +116,40 @@ class CrmSearchTool(Tool[None]):
     def is_available(cls, db_session: Session) -> bool:
         return is_crm_schema_available(db_session)
 
-    def tool_definition(self) -> dict:
-        return {
-            "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description,
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": "Text query to search in CRM records.",
-                        },
-                        "entity_types": {
-                            "type": "array",
-                            "items": {
-                                "type": "string",
-                                "enum": sorted(CRM_SEARCH_ENTITY_TYPES),
-                            },
-                            "description": "Entity types to search. Default: all.",
-                        },
-                        "page_num": {
-                            "type": "integer",
-                            "minimum": 0,
-                            "description": "Page number (0-indexed).",
-                        },
-                        "page_size": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": MAX_PAGE_SIZE,
-                            "description": f"Default and max {MAX_PAGE_SIZE}.",
-                        },
+    def tool_definition(self) -> ToolDefinition:
+        return ToolDefinition(
+            name=self.name,
+            description=self.description,
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Text query to search in CRM records.",
                     },
-                    "required": ["query"],
+                    "entity_types": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": sorted(CRM_SEARCH_ENTITY_TYPES),
+                        },
+                        "description": "Entity types to search. Default: all.",
+                    },
+                    "page_num": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Page number (0-indexed).",
+                    },
+                    "page_size": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_PAGE_SIZE,
+                        "description": f"Default and max {MAX_PAGE_SIZE}.",
+                    },
                 },
+                "required": ["query"],
             },
-        }
+        )
 
     def emit_start(self, placement: Placement) -> None:
         self.emitter.emit(Packet(placement=placement, obj=CrmSearchToolStart()))

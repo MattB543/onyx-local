@@ -15,6 +15,7 @@ from onyx.chat.emitter import Emitter
 from onyx.configs.constants import DocumentSource
 from onyx.db.calendar import search_calendar_events
 from onyx.db.models import Connector
+from onyx.llm.models import ToolDefinition
 from onyx.server.query_and_chat.placement import Placement
 from onyx.server.query_and_chat.streaming_models import (
     CalendarSearchToolDelta,
@@ -115,97 +116,94 @@ class SearchCalendarTool(Tool[None]):
             )
             return False
 
-    def tool_definition(self) -> dict:
-        return {
-            "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description,
-                "parameters": {
-                    "type": "object",
-                    "minProperties": 1,
-                    "properties": {
-                        "query": {
+    def tool_definition(self) -> ToolDefinition:
+        return ToolDefinition(
+            name=self.name,
+            description=self.description,
+            parameters={
+                "type": "object",
+                "minProperties": 1,
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Optional text query over event titles, attendees, organizer, or location.",
+                    },
+                    "start_time": {
+                        "type": "string",
+                        "description": (
+                            "Lower bound (inclusive) for event start times as ISO datetime. "
+                            "Use local time without timezone suffix when timezone parameter is provided "
+                            "(e.g. '2026-02-19T00:00:00'). Use UTC with Z suffix otherwise "
+                            "(e.g. '2026-02-19T00:00:00Z')."
+                        ),
+                    },
+                    "end_time": {
+                        "type": "string",
+                        "description": (
+                            "Upper bound (inclusive) for event end times as ISO datetime. "
+                            "Use local time without timezone suffix when timezone parameter is provided "
+                            "(e.g. '2026-02-20T00:00:00'). Use UTC with Z suffix otherwise "
+                            "(e.g. '2026-02-20T00:00:00Z')."
+                        ),
+                    },
+                    "timezone": {
+                        "type": "string",
+                        "description": (
+                            "IANA timezone of the user (e.g. 'America/New_York', 'Europe/London'). "
+                            "When provided, start_time and end_time are interpreted as local times "
+                            "in this timezone. Always include this parameter when the user's timezone is known."
+                        ),
+                    },
+                    "organizer_email": {
+                        "type": "string",
+                        "description": "Filter by organizer email.",
+                    },
+                    "attendee_emails": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Filter to events containing one or more attendee emails.",
+                    },
+                    "calendar_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Optional list of calendar IDs to include.",
+                    },
+                    "event_statuses": {
+                        "type": "array",
+                        "items": {
                             "type": "string",
-                            "description": "Optional text query over event titles, attendees, organizer, or location.",
+                            "enum": sorted(CALENDAR_EVENT_STATUSES),
                         },
-                        "start_time": {
-                            "type": "string",
-                            "description": (
-                                "Lower bound (inclusive) for event start times as ISO datetime. "
-                                "Use local time without timezone suffix when timezone parameter is provided "
-                                "(e.g. '2026-02-19T00:00:00'). Use UTC with Z suffix otherwise "
-                                "(e.g. '2026-02-19T00:00:00Z')."
-                            ),
-                        },
-                        "end_time": {
-                            "type": "string",
-                            "description": (
-                                "Upper bound (inclusive) for event end times as ISO datetime. "
-                                "Use local time without timezone suffix when timezone parameter is provided "
-                                "(e.g. '2026-02-20T00:00:00'). Use UTC with Z suffix otherwise "
-                                "(e.g. '2026-02-20T00:00:00Z')."
-                            ),
-                        },
-                        "timezone": {
-                            "type": "string",
-                            "description": (
-                                "IANA timezone of the user (e.g. 'America/New_York', 'Europe/London'). "
-                                "When provided, start_time and end_time are interpreted as local times "
-                                "in this timezone. Always include this parameter when the user's timezone is known."
-                            ),
-                        },
-                        "organizer_email": {
-                            "type": "string",
-                            "description": "Filter by organizer email.",
-                        },
-                        "attendee_emails": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                            "description": "Filter to events containing one or more attendee emails.",
-                        },
-                        "calendar_ids": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                            "description": "Optional list of calendar IDs to include.",
-                        },
-                        "event_statuses": {
-                            "type": "array",
-                            "items": {
-                                "type": "string",
-                                "enum": sorted(CALENDAR_EVENT_STATUSES),
-                            },
-                            "description": "Optional event statuses to include.",
-                        },
-                        "include_all_day": {
-                            "type": "boolean",
-                            "description": "If set, only return all-day events when true, or only timed events when false.",
-                        },
-                        "sort_by": {
-                            "type": "string",
-                            "enum": sorted(SORT_BY_OPTIONS),
-                            "description": "Primary sort field.",
-                        },
-                        "sort_order": {
-                            "type": "string",
-                            "enum": sorted(SORT_ORDER_OPTIONS),
-                            "description": "Sort order.",
-                        },
-                        "page_num": {
-                            "type": "integer",
-                            "minimum": 0,
-                            "description": "Page number (0-indexed).",
-                        },
-                        "page_size": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": 50,
-                            "description": "Page size.",
-                        },
+                        "description": "Optional event statuses to include.",
+                    },
+                    "include_all_day": {
+                        "type": "boolean",
+                        "description": "If set, only return all-day events when true, or only timed events when false.",
+                    },
+                    "sort_by": {
+                        "type": "string",
+                        "enum": sorted(SORT_BY_OPTIONS),
+                        "description": "Primary sort field.",
+                    },
+                    "sort_order": {
+                        "type": "string",
+                        "enum": sorted(SORT_ORDER_OPTIONS),
+                        "description": "Sort order.",
+                    },
+                    "page_num": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Page number (0-indexed).",
+                    },
+                    "page_size": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 50,
+                        "description": "Page size.",
                     },
                 },
             },
-        }
+        )
 
     def emit_start(self, placement: Placement) -> None:
         self.emitter.emit(Packet(placement=placement, obj=CalendarSearchToolStart()))

@@ -1,7 +1,7 @@
 """Tests for CRM tool streaming packet emissions and session replay helpers."""
 
 from queue import Queue
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
@@ -37,7 +37,8 @@ from onyx.server.query_and_chat.streaming_models import (
     CrmUpdateToolStart,
     SectionEnd,
 )
-from onyx.tools.built_in_tools import CITEABLE_TOOLS_NAMES
+from onyx.tools.constants import CITEABLE_TOOLS_NAMES
+from onyx.tools.interface import Tool
 from onyx.tools.models import ToolCallException
 from onyx.tools.tool_implementations.crm.crm_create_tool import CrmCreateTool
 from onyx.tools.tool_implementations.crm.crm_log_interaction_tool import (
@@ -46,6 +47,11 @@ from onyx.tools.tool_implementations.crm.crm_log_interaction_tool import (
 from onyx.tools.tool_implementations.crm.crm_search_tool import CrmSearchTool
 from onyx.tools.tool_implementations.crm.crm_update_tool import CrmUpdateTool
 from onyx.tools.tool_implementations.crm.models import serialize_contact
+
+
+def _parameters(tool: Tool[Any]) -> dict[str, Any]:
+    """The tool's JSON-schema parameters, loosely typed for indexing."""
+    return cast(dict[str, Any], tool.tool_definition().parameters)
 
 
 class _TestBus:
@@ -246,10 +252,7 @@ class TestCrmToolRun:
             user_id=str(uuid4()),
         )
 
-        definition = tool.tool_definition()
-        contact_properties = definition["function"]["parameters"]["properties"][
-            "contact"
-        ]["properties"]
+        contact_properties = _parameters(tool)["properties"]["contact"]["properties"]
 
         assert "profile_picture_url" in contact_properties
 
@@ -263,9 +266,7 @@ class TestCrmToolRun:
             user_id=str(uuid4()),
         )
 
-        contact_properties = tool.tool_definition()["function"]["parameters"][
-            "properties"
-        ]["contact"]["properties"]
+        contact_properties = _parameters(tool)["properties"]["contact"]["properties"]
 
         assert contact_properties["category"]["enum"] == DEFAULT_CATEGORY_OPTIONS
         assert "party_affiliation" in contact_properties
@@ -286,9 +287,9 @@ class TestCrmToolRun:
             user_id=str(uuid4()),
         )
 
-        category_schema = tool.tool_definition()["function"]["parameters"][
-            "properties"
-        ]["contact"]["properties"]["category"]
+        category_schema = _parameters(tool)["properties"]["contact"]["properties"][
+            "category"
+        ]
 
         assert "enum" not in category_schema
         assert category_schema["type"] == "string"
@@ -377,8 +378,7 @@ class TestCrmToolRun:
             user_id=str(uuid4()),
         )
 
-        definition = tool.tool_definition()
-        contact_schema = definition["function"]["parameters"]["properties"]["contact"]
+        contact_schema = _parameters(tool)["properties"]["contact"]
 
         assert "first_name" not in contact_schema.get("required", [])
 

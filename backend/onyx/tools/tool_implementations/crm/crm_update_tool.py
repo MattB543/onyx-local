@@ -33,6 +33,7 @@ from onyx.db.enums import (
 )
 from onyx.db.models import CrmContact, CrmOrganization, CrmTag
 from onyx.file_store.utils import save_file_from_url
+from onyx.llm.models import ToolDefinition
 from onyx.server.query_and_chat.placement import Placement
 from onyx.server.query_and_chat.streaming_models import (
     CrmUpdateToolDelta,
@@ -166,7 +167,7 @@ class CrmUpdateTool(Tool[None]):
     def is_available(cls, db_session: Session) -> bool:
         return is_crm_schema_available(db_session)
 
-    def tool_definition(self) -> dict:
+    def tool_definition(self) -> ToolDefinition:
         tag_ids_schema = {"type": "array", "items": {"type": "string"}}
         category_schema: dict[str, Any] = {
             "type": "string",
@@ -174,157 +175,154 @@ class CrmUpdateTool(Tool[None]):
         }
         if self._category_options:
             category_schema["enum"] = self._category_options
-        return {
-            "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description,
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "entity_type": {
-                            "type": "string",
-                            "enum": sorted(CRM_UPDATE_ENTITY_TYPES),
-                        },
-                        "entity_id": {
-                            "type": "string",
-                            "description": "UUID of the record to change.",
-                        },
-                        "updates": {
-                            "type": "object",
-                            "description": (
-                                "Only the fields to change; null clears an "
-                                "optional field. "
-                                + " ".join(
-                                    f"{entity_type.capitalize()} fields: "
-                                    f"{', '.join(fields)}."
-                                    for entity_type, fields in UPDATE_FIELDS_BY_ENTITY_TYPE.items()
-                                )
-                            ),
-                            "properties": {
-                                "first_name": {"type": "string"},
-                                "last_name": {
-                                    "type": "string",
-                                    "description": (
-                                        "A contact must keep a first_name or a last_name."
-                                    ),
-                                },
-                                "email": {"type": "string"},
-                                "phone": {"type": "string"},
-                                "title": {
-                                    "type": "string",
-                                    "description": (
-                                        "Contact: job title. Interaction: title "
-                                        "(cannot be empty)."
-                                    ),
-                                },
-                                "organization_id": {
-                                    "type": "string",
-                                    "description": "UUID of the linked organization.",
-                                },
-                                "owner_ids": {
-                                    "type": "array",
-                                    "items": {"type": "string"},
-                                    "description": (
-                                        "Replaces the whole owner list. Each entry is "
-                                        "a teammate's user UUID or exact email. [] "
-                                        "removes all owners."
-                                    ),
-                                },
-                                "source": {
-                                    "type": "string",
-                                    "enum": [m.value for m in CrmContactSource],
-                                },
-                                "status": {
-                                    "type": "string",
-                                    "enum": self._stage_options,
-                                    "description": "Contact stage.",
-                                },
-                                "category": category_schema,
-                                "party_affiliation": {"type": "string"},
-                                "us_state": {
-                                    "type": "string",
-                                    "description": "2-letter US state code.",
-                                },
-                                "principal": {
-                                    "type": "string",
-                                    "description": (
-                                        "For staffers, the official they work "
-                                        "for. Reuse the exact spelling other "
-                                        "contacts already use for that official. "
-                                        "A different name removes the link to "
-                                        "the official's contact."
-                                    ),
-                                },
-                                "principal_contact_id": {
-                                    "type": "string",
-                                    "description": (
-                                        "For staffers: UUID of the official's own "
-                                        "contact. Sets principal to the official's "
-                                        "name. null removes the link and keeps "
-                                        "the principal text."
-                                    ),
-                                },
-                                "notes": {"type": "string"},
-                                "linkedin_url": {"type": "string"},
-                                "location": {"type": "string"},
-                                "profile_picture_url": {
-                                    "type": "string",
-                                    "description": "Image URL to download; null clears.",
-                                },
-                                "add_tag_ids": {
-                                    **tag_ids_schema,
-                                    "description": (
-                                        "Contact/organization: existing tag UUIDs to "
-                                        "add. Other tags stay."
-                                    ),
-                                },
-                                "remove_tag_ids": {
-                                    **tag_ids_schema,
-                                    "description": (
-                                        "Contact/organization: tag UUIDs to remove."
-                                    ),
-                                },
-                                "name": {"type": "string"},
-                                "website": {"type": "string"},
-                                "type": {
-                                    "type": "string",
-                                    "description": (
-                                        "Organization: "
-                                        f"{'|'.join(m.value for m in CrmOrganizationType)}. "
-                                        "Interaction: "
-                                        f"{'|'.join(m.value for m in CrmInteractionType)}."
-                                    ),
-                                },
-                                "sector": {"type": "string"},
-                                "size": {"type": "string"},
-                                "summary": {"type": "string"},
-                                "occurred_at": {
-                                    "type": "string",
-                                    "description": "ISO datetime.",
-                                },
-                                "contact_id": {
-                                    "type": "string",
-                                    "description": (
-                                        "Interaction: UUID of the primary contact."
-                                    ),
-                                },
-                                "attendees": {
-                                    "type": "array",
-                                    "items": {"type": "object"},
-                                    "description": (
-                                        "Interaction: replaces all attendees. Items "
-                                        "are {email|name|contact_id|user_id, role}. "
-                                        "Omit to keep attendees; [] removes all."
-                                    ),
-                                },
+        return ToolDefinition(
+            name=self.name,
+            description=self.description,
+            parameters={
+                "type": "object",
+                "properties": {
+                    "entity_type": {
+                        "type": "string",
+                        "enum": sorted(CRM_UPDATE_ENTITY_TYPES),
+                    },
+                    "entity_id": {
+                        "type": "string",
+                        "description": "UUID of the record to change.",
+                    },
+                    "updates": {
+                        "type": "object",
+                        "description": (
+                            "Only the fields to change; null clears an "
+                            "optional field. "
+                            + " ".join(
+                                f"{entity_type.capitalize()} fields: "
+                                f"{', '.join(fields)}."
+                                for entity_type, fields in UPDATE_FIELDS_BY_ENTITY_TYPE.items()
+                            )
+                        ),
+                        "properties": {
+                            "first_name": {"type": "string"},
+                            "last_name": {
+                                "type": "string",
+                                "description": (
+                                    "A contact must keep a first_name or a last_name."
+                                ),
+                            },
+                            "email": {"type": "string"},
+                            "phone": {"type": "string"},
+                            "title": {
+                                "type": "string",
+                                "description": (
+                                    "Contact: job title. Interaction: title "
+                                    "(cannot be empty)."
+                                ),
+                            },
+                            "organization_id": {
+                                "type": "string",
+                                "description": "UUID of the linked organization.",
+                            },
+                            "owner_ids": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": (
+                                    "Replaces the whole owner list. Each entry is "
+                                    "a teammate's user UUID or exact email. [] "
+                                    "removes all owners."
+                                ),
+                            },
+                            "source": {
+                                "type": "string",
+                                "enum": [m.value for m in CrmContactSource],
+                            },
+                            "status": {
+                                "type": "string",
+                                "enum": self._stage_options,
+                                "description": "Contact stage.",
+                            },
+                            "category": category_schema,
+                            "party_affiliation": {"type": "string"},
+                            "us_state": {
+                                "type": "string",
+                                "description": "2-letter US state code.",
+                            },
+                            "principal": {
+                                "type": "string",
+                                "description": (
+                                    "For staffers, the official they work "
+                                    "for. Reuse the exact spelling other "
+                                    "contacts already use for that official. "
+                                    "A different name removes the link to "
+                                    "the official's contact."
+                                ),
+                            },
+                            "principal_contact_id": {
+                                "type": "string",
+                                "description": (
+                                    "For staffers: UUID of the official's own "
+                                    "contact. Sets principal to the official's "
+                                    "name. null removes the link and keeps "
+                                    "the principal text."
+                                ),
+                            },
+                            "notes": {"type": "string"},
+                            "linkedin_url": {"type": "string"},
+                            "location": {"type": "string"},
+                            "profile_picture_url": {
+                                "type": "string",
+                                "description": "Image URL to download; null clears.",
+                            },
+                            "add_tag_ids": {
+                                **tag_ids_schema,
+                                "description": (
+                                    "Contact/organization: existing tag UUIDs to "
+                                    "add. Other tags stay."
+                                ),
+                            },
+                            "remove_tag_ids": {
+                                **tag_ids_schema,
+                                "description": (
+                                    "Contact/organization: tag UUIDs to remove."
+                                ),
+                            },
+                            "name": {"type": "string"},
+                            "website": {"type": "string"},
+                            "type": {
+                                "type": "string",
+                                "description": (
+                                    "Organization: "
+                                    f"{'|'.join(m.value for m in CrmOrganizationType)}. "
+                                    "Interaction: "
+                                    f"{'|'.join(m.value for m in CrmInteractionType)}."
+                                ),
+                            },
+                            "sector": {"type": "string"},
+                            "size": {"type": "string"},
+                            "summary": {"type": "string"},
+                            "occurred_at": {
+                                "type": "string",
+                                "description": "ISO datetime.",
+                            },
+                            "contact_id": {
+                                "type": "string",
+                                "description": (
+                                    "Interaction: UUID of the primary contact."
+                                ),
+                            },
+                            "attendees": {
+                                "type": "array",
+                                "items": {"type": "object"},
+                                "description": (
+                                    "Interaction: replaces all attendees. Items "
+                                    "are {email|name|contact_id|user_id, role}. "
+                                    "Omit to keep attendees; [] removes all."
+                                ),
                             },
                         },
                     },
-                    "required": ["entity_type", "entity_id", "updates"],
                 },
+                "required": ["entity_type", "entity_id", "updates"],
             },
-        }
+        )
 
     def emit_start(self, placement: Placement) -> None:
         self.emitter.emit(Packet(placement=placement, obj=CrmUpdateToolStart()))

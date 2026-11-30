@@ -19,6 +19,7 @@ from onyx.db.crm import (
     list_tags,
 )
 from onyx.db.enums import CrmInteractionType
+from onyx.llm.models import ToolDefinition
 from onyx.server.features.crm.csv_utils import is_date_only
 from onyx.server.query_and_chat.placement import Placement
 from onyx.server.query_and_chat.streaming_models import (
@@ -132,7 +133,7 @@ class CrmListTool(Tool[None]):
     def is_available(cls, db_session: Session) -> bool:
         return is_crm_schema_available(db_session)
 
-    def tool_definition(self) -> dict:
+    def tool_definition(self) -> ToolDefinition:
         category_filter_schema: dict[str, Any] = {
             "type": "string",
             "description": f"Contact category. {_applies_to('category')}",
@@ -140,121 +141,118 @@ class CrmListTool(Tool[None]):
         if self._category_options:
             category_filter_schema["enum"] = self._category_options
         timestamp_note = _applies_to("created_after")
-        return {
-            "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description,
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "entity_type": {
-                            "type": "string",
-                            "enum": sorted(CRM_LIST_ENTITY_TYPES),
-                        },
-                        "status": {
-                            "type": "string",
-                            "enum": self._stage_options,
-                            "description": (f"Contact stage. {_applies_to('status')}"),
-                        },
-                        "category": category_filter_schema,
-                        "organization_id": {
-                            "type": "string",
-                            "description": (
-                                "Organization UUID. Contacts: members of the "
-                                "organization. Interactions: linked directly to "
-                                "it (not its contacts' interactions)."
-                            ),
-                        },
-                        "principal": {
-                            "type": "string",
-                            "description": (
-                                "One official's office, matched on the principal "
-                                "(case-insensitive, exact spelling). Contacts: "
-                                "the official's staffers. Interactions: with any "
-                                "of those staffers or with the official's linked "
-                                "contact. With no results, the result lists "
-                                "similar existing spellings. "
-                                f"{_applies_to('principal')}"
-                            ),
-                        },
-                        "contact_id": {
-                            "type": "string",
-                            "description": (
-                                "Contact UUID: interactions where the contact is "
-                                "the primary contact or an attendee. "
-                                f"{_applies_to('contact_id')}"
-                            ),
-                        },
-                        "interaction_type": {
-                            "type": "string",
-                            "enum": [member.value for member in CrmInteractionType],
-                            "description": _applies_to("interaction_type"),
-                        },
-                        "tag_ids": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                            "minItems": 1,
-                            "description": (
-                                "Records that have ALL of these tag UUIDs. "
-                                f"{_applies_to('tag_ids')}"
-                            ),
-                        },
-                        "sort_by": {
-                            "type": "string",
-                            "enum": ["created_at", "updated_at"],
-                            "description": f"Default 'updated_at'. {timestamp_note}",
-                        },
-                        "sort_dir": {
-                            "type": "string",
-                            "enum": ["asc", "desc"],
-                            "description": (
-                                f"Default 'desc' (newest first). {timestamp_note}"
-                            ),
-                        },
-                        "created_after": {
-                            "type": "string",
-                            "description": (
-                                "ISO date or datetime, inclusive, e.g. "
-                                f"'2026-01-01'. {timestamp_note}"
-                            ),
-                        },
-                        "created_before": {
-                            "type": "string",
-                            "description": (
-                                "ISO date or datetime, inclusive; a bare date "
-                                f"includes the whole day. {timestamp_note}"
-                            ),
-                        },
-                        "updated_after": {
-                            "type": "string",
-                            "description": (
-                                f"ISO date or datetime, inclusive. {timestamp_note}"
-                            ),
-                        },
-                        "updated_before": {
-                            "type": "string",
-                            "description": (
-                                "ISO date or datetime, inclusive; a bare date "
-                                f"includes the whole day. {timestamp_note}"
-                            ),
-                        },
-                        "page_num": {
-                            "type": "integer",
-                            "minimum": 0,
-                            "description": "0-indexed. Default 0.",
-                        },
-                        "page_size": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": MAX_PAGE_SIZE,
-                            "description": f"Default and max {MAX_PAGE_SIZE}.",
-                        },
+        return ToolDefinition(
+            name=self.name,
+            description=self.description,
+            parameters={
+                "type": "object",
+                "properties": {
+                    "entity_type": {
+                        "type": "string",
+                        "enum": sorted(CRM_LIST_ENTITY_TYPES),
                     },
-                    "required": ["entity_type"],
+                    "status": {
+                        "type": "string",
+                        "enum": self._stage_options,
+                        "description": (f"Contact stage. {_applies_to('status')}"),
+                    },
+                    "category": category_filter_schema,
+                    "organization_id": {
+                        "type": "string",
+                        "description": (
+                            "Organization UUID. Contacts: members of the "
+                            "organization. Interactions: linked directly to "
+                            "it (not its contacts' interactions)."
+                        ),
+                    },
+                    "principal": {
+                        "type": "string",
+                        "description": (
+                            "One official's office, matched on the principal "
+                            "(case-insensitive, exact spelling). Contacts: "
+                            "the official's staffers. Interactions: with any "
+                            "of those staffers or with the official's linked "
+                            "contact. With no results, the result lists "
+                            "similar existing spellings. "
+                            f"{_applies_to('principal')}"
+                        ),
+                    },
+                    "contact_id": {
+                        "type": "string",
+                        "description": (
+                            "Contact UUID: interactions where the contact is "
+                            "the primary contact or an attendee. "
+                            f"{_applies_to('contact_id')}"
+                        ),
+                    },
+                    "interaction_type": {
+                        "type": "string",
+                        "enum": [member.value for member in CrmInteractionType],
+                        "description": _applies_to("interaction_type"),
+                    },
+                    "tag_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "minItems": 1,
+                        "description": (
+                            "Records that have ALL of these tag UUIDs. "
+                            f"{_applies_to('tag_ids')}"
+                        ),
+                    },
+                    "sort_by": {
+                        "type": "string",
+                        "enum": ["created_at", "updated_at"],
+                        "description": f"Default 'updated_at'. {timestamp_note}",
+                    },
+                    "sort_dir": {
+                        "type": "string",
+                        "enum": ["asc", "desc"],
+                        "description": (
+                            f"Default 'desc' (newest first). {timestamp_note}"
+                        ),
+                    },
+                    "created_after": {
+                        "type": "string",
+                        "description": (
+                            "ISO date or datetime, inclusive, e.g. "
+                            f"'2026-01-01'. {timestamp_note}"
+                        ),
+                    },
+                    "created_before": {
+                        "type": "string",
+                        "description": (
+                            "ISO date or datetime, inclusive; a bare date "
+                            f"includes the whole day. {timestamp_note}"
+                        ),
+                    },
+                    "updated_after": {
+                        "type": "string",
+                        "description": (
+                            f"ISO date or datetime, inclusive. {timestamp_note}"
+                        ),
+                    },
+                    "updated_before": {
+                        "type": "string",
+                        "description": (
+                            "ISO date or datetime, inclusive; a bare date "
+                            f"includes the whole day. {timestamp_note}"
+                        ),
+                    },
+                    "page_num": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "0-indexed. Default 0.",
+                    },
+                    "page_size": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_PAGE_SIZE,
+                        "description": f"Default and max {MAX_PAGE_SIZE}.",
+                    },
                 },
+                "required": ["entity_type"],
             },
-        }
+        )
 
     def emit_start(self, placement: Placement) -> None:
         self.emitter.emit(Packet(placement=placement, obj=CrmListToolStart()))

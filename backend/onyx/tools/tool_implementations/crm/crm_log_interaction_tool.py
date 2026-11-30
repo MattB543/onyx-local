@@ -15,6 +15,7 @@ from onyx.db.crm import (
     replace_interaction_attendees,
 )
 from onyx.db.enums import CrmAttendeeRole, CrmInteractionType
+from onyx.llm.models import ToolDefinition
 from onyx.server.query_and_chat.placement import Placement
 from onyx.server.query_and_chat.streaming_models import (
     CrmLogInteractionToolDelta,
@@ -110,81 +111,78 @@ class CrmLogInteractionTool(Tool[None]):
     def is_available(cls, db_session: Session) -> bool:
         return is_crm_schema_available(db_session)
 
-    def tool_definition(self) -> dict:
-        return {
-            "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description,
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "title": {
-                            "type": "string",
-                            "description": "Short title for the interaction (e.g. 'Discovery call with Acme Corp').",
-                        },
-                        "interaction_type": {
-                            "type": "string",
-                            "enum": [member.value for member in CrmInteractionType],
-                            "description": "Type of interaction. Defaults to 'note' if omitted.",
-                        },
-                        "summary": {
-                            "type": "string",
-                            "description": "Summary of what happened — key discussion points, decisions, and action items.",
-                        },
-                        "occurred_at": {
-                            "type": "string",
-                            "description": "When this interaction happened, as an ISO datetime string. Omit for 'right now'.",
-                        },
-                        "contact_id": {
-                            "type": "string",
-                            "description": "UUID of the primary contact for this interaction.",
-                        },
-                        "organization_id": {
-                            "type": "string",
-                            "description": "UUID of the organization this interaction relates to.",
-                        },
-                        "attendees": {
-                            "type": "array",
-                            "description": (
-                                "People who attended, matched to existing contacts or "
-                                "teammates. Omit to use the current user plus contact_id; "
-                                "[] means no attendees."
-                            ),
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "email": {
-                                        "type": "string",
-                                        "description": "Email address — best way to match an attendee to an existing contact or user.",
-                                    },
-                                    "name": {
-                                        "type": "string",
-                                        "description": "Full name — used for fuzzy matching if email is not provided.",
-                                    },
-                                    "contact_id": {
-                                        "type": "string",
-                                        "description": "UUID of a known CRM contact. Use if you already have the ID.",
-                                    },
-                                    "user_id": {
-                                        "type": "string",
-                                        "description": "UUID of a known team member. Use if you already have the ID.",
-                                    },
-                                    "role": {
-                                        "type": "string",
-                                        "enum": [
-                                            member.value for member in CrmAttendeeRole
-                                        ],
-                                        "description": "Role in the interaction. Defaults to 'attendee'.",
-                                    },
+    def tool_definition(self) -> ToolDefinition:
+        return ToolDefinition(
+            name=self.name,
+            description=self.description,
+            parameters={
+                "type": "object",
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "description": "Short title for the interaction (e.g. 'Discovery call with Acme Corp').",
+                    },
+                    "interaction_type": {
+                        "type": "string",
+                        "enum": [member.value for member in CrmInteractionType],
+                        "description": "Type of interaction. Defaults to 'note' if omitted.",
+                    },
+                    "summary": {
+                        "type": "string",
+                        "description": "Summary of what happened — key discussion points, decisions, and action items.",
+                    },
+                    "occurred_at": {
+                        "type": "string",
+                        "description": "When this interaction happened, as an ISO datetime string. Omit for 'right now'.",
+                    },
+                    "contact_id": {
+                        "type": "string",
+                        "description": "UUID of the primary contact for this interaction.",
+                    },
+                    "organization_id": {
+                        "type": "string",
+                        "description": "UUID of the organization this interaction relates to.",
+                    },
+                    "attendees": {
+                        "type": "array",
+                        "description": (
+                            "People who attended, matched to existing contacts or "
+                            "teammates. Omit to use the current user plus contact_id; "
+                            "[] means no attendees."
+                        ),
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "email": {
+                                    "type": "string",
+                                    "description": "Email address — best way to match an attendee to an existing contact or user.",
+                                },
+                                "name": {
+                                    "type": "string",
+                                    "description": "Full name — used for fuzzy matching if email is not provided.",
+                                },
+                                "contact_id": {
+                                    "type": "string",
+                                    "description": "UUID of a known CRM contact. Use if you already have the ID.",
+                                },
+                                "user_id": {
+                                    "type": "string",
+                                    "description": "UUID of a known team member. Use if you already have the ID.",
+                                },
+                                "role": {
+                                    "type": "string",
+                                    "enum": [
+                                        member.value for member in CrmAttendeeRole
+                                    ],
+                                    "description": "Role in the interaction. Defaults to 'attendee'.",
                                 },
                             },
                         },
                     },
-                    "required": ["title"],
                 },
+                "required": ["title"],
             },
-        }
+        )
 
     def emit_start(self, placement: Placement) -> None:
         self.emitter.emit(Packet(placement=placement, obj=CrmLogInteractionToolStart()))

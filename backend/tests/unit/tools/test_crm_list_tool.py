@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 from queue import Queue
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
@@ -11,8 +11,14 @@ from sqlalchemy.orm import sessionmaker
 
 from onyx.chat.emitter import Emitter
 from onyx.server.query_and_chat.placement import Placement
+from onyx.tools.interface import Tool
 from onyx.tools.models import ToolCallException
 from onyx.tools.tool_implementations.crm.crm_list_tool import CrmListTool
+
+
+def _parameters(tool: Tool[Any]) -> dict[str, Any]:
+    """The tool's JSON-schema parameters, loosely typed for indexing."""
+    return cast(dict[str, Any], tool.tool_definition().parameters)
 
 
 class _TestBus:
@@ -73,7 +79,7 @@ def test_crm_list_tool_definition_exposes_date_and_sort_params(
     db_session, emitter: Emitter
 ) -> None:
     tool = _make_tool(db_session, emitter)
-    props = tool.tool_definition()["function"]["parameters"]["properties"]
+    props = _parameters(tool)["properties"]
     for key in (
         "sort_by",
         "sort_dir",
@@ -83,16 +89,14 @@ def test_crm_list_tool_definition_exposes_date_and_sort_params(
         "updated_before",
     ):
         assert key in props
-    assert tool.tool_definition()["function"]["parameters"]["required"] == [
-        "entity_type"
-    ]
+    assert _parameters(tool)["required"] == ["entity_type"]
 
 
 def test_crm_list_tool_definition_exposes_category_filter_enum(
     db_session, emitter: Emitter
 ) -> None:
     tool = _make_tool(db_session, emitter)
-    props = tool.tool_definition()["function"]["parameters"]["properties"]
+    props = _parameters(tool)["properties"]
     assert "category" in props
     assert props["category"]["enum"] == ["Donor", "Staffer", "Policymaker", "Press"]
 
@@ -156,9 +160,7 @@ def test_crm_list_organizations_passes_parsed_filters(
         )
 
     kwargs = mock_list_organizations.call_args.kwargs
-    assert kwargs["updated_before"] == datetime(
-        2026, 3, 1, 8, 0, tzinfo=timezone.utc
-    )
+    assert kwargs["updated_before"] == datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     assert kwargs["sort_by"] == "created_at"
     assert kwargs["sort_dir"] == "desc"
 
