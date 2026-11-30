@@ -732,10 +732,10 @@ def test_links_are_rewritten_wherever_the_path_keeps_them() -> None:
     summary = ChatMessage(
         chat_session_id=chat.source.id,
         parent_message_id=last.id,
-        last_summarized_message_id=first.id,
+        last_summarized_message_id=f"chat:{first.id}",
         message=f"Summary with {old_url}",
         token_count=1,
-        message_type=MessageType.ASSISTANT,
+        message_type=MessageType.SUMMARY,
     )
 
     branch = chat.fork(last, summary=summary).chat_session
@@ -749,6 +749,13 @@ def test_links_are_rewritten_wherever_the_path_keeps_them() -> None:
         "Done.",
         f"Summary with {new_url}",
     ]
+    # The summary stays a hidden SUMMARY row that covers the branch's own copy
+    # of the cutoff message, hanging off the copy of its parent.
+    copied_summary = messages[4]
+    assert copied_summary.message_type == MessageType.SUMMARY
+    assert copied_summary.last_summarized_message_id == f"chat:{messages[0].id}"
+    assert copied_summary.parent_message_id == messages[3].id
+    assert messages[0].id != first.id
     assert messages[1].reasoning_tokens == f"Reason {new_url}"
     assert chat.tool_calls(branch)[0].reasoning_tokens == f"Plan {new_url}"
 

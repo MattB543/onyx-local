@@ -2091,15 +2091,21 @@ def fork_chat_session(
         if nested.parent_tool_call_id is not None:
             children_by_parent.setdefault(nested.parent_tool_call_id, []).append(nested)
 
-    # Local import: compression pulls in the LLM stack.
-    from onyx.chat.compression import find_summary_for_branch
+    # Local import: compression pulls in the LLM stack (and imports this module).
+    from onyx.chat.compression import load_branch_summary
 
-    summary = find_summary_for_branch(db_session, path) if path else None
-    if summary is not None and (
-        summary.parent_message_id not in path_ids
-        or summary.last_summarized_message_id not in path_ids
+    # Summaries are SUMMARY rows whose cutoff is `chat:<message id>`. A summary
+    # is carried only when its parent and its cutoff message are both copied
+    # (`load_branch_summary` drops one whose cutoff is not on the path).
+    branch_summary = load_branch_summary(db_session, path) if path else None
+    summary: ChatMessage | None = None
+    summary_cutoff_id: int | None = None
+    if (
+        branch_summary is not None
+        and branch_summary.message.parent_message_id in path_ids
     ):
-        summary = None
+        summary = branch_summary.message
+        summary_cutoff_id = branch_summary.cutoff_id
 
     persona_id = DEFAULT_PERSONA_ID
     if source.persona_id is not None and user_can_access_persona(
@@ -2147,6 +2153,7 @@ def fork_chat_session(
             source=source,
             path=path,
             summary=summary,
+            summary_cutoff_id=summary_cutoff_id,
             prefill_text=prefill_source.message if prefill_source else None,
             new_session_id=new_session.id,
             root=root,
@@ -2187,6 +2194,7 @@ def _copy_fork_path(
     source: ChatSession,
     path: list[ChatMessage],
     summary: ChatMessage | None,
+    summary_cutoff_id: int | None,
     prefill_text: str | None,
     new_session_id: UUID,
     root: ChatMessage,
@@ -2194,7 +2202,8 @@ def _copy_fork_path(
 ) -> None:
     """Copy the path messages (docs, tool calls, files) and the summary into
     the new session. Flushes only; the caller commits. `prefill_text` is the
-    message that the client will send into the branch; its links get copies."""
+    message that the client will send into the branch; its links get copies.
+    `summary_cutoff_id` is the path message that `summary` covers up to."""
     path_tool_calls: list[ToolCall] = []
     pending = [tool_call for src in path for tool_call in src.tool_calls or []]
     while pending:
@@ -2286,17 +2295,20 @@ def _copy_fork_path(
     if (
         summary is not None
         and summary.parent_message_id is not None
-        and summary.last_summarized_message_id is not None
+        and summary_cutoff_id is not None
     ):
+        # Local import: compression imports this module.
+        from onyx.chat.compression import chat_message_cutoff
+
         # Summaries live off the latest_child chain by design.
         db_session.add(
             ChatMessage(
                 chat_session_id=new_session_id,
                 parent_message_id=msg_map[summary.parent_message_id].id,
-                last_summarized_message_id=msg_map[
-                    summary.last_summarized_message_id
-                ].id,
-                message_type=MessageType.ASSISTANT,
+                last_summarized_message_id=chat_message_cutoff(
+                    msg_map[summary_cutoff_id].id
+                ),
+                message_type=MessageType.SUMMARY,
                 message=remap.text(summary.message) or "",
                 token_count=summary.token_count,
                 time_sent=summary.time_sent,

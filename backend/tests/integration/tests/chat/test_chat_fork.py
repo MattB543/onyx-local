@@ -532,8 +532,8 @@ def _seed_summary(session_id: UUID, parent_id: int, last_summarized_id: int) -> 
         summary = ChatMessage(
             chat_session_id=session_id,
             parent_message_id=parent_id,
-            last_summarized_message_id=last_summarized_id,
-            message_type=MessageType.ASSISTANT,
+            last_summarized_message_id=f"chat:{last_summarized_id}",
+            message_type=MessageType.SUMMARY,
             message="Summary of the first turn",
             token_count=5,
         )
@@ -574,7 +574,11 @@ def test_summary_is_carried(
     summaries = _summaries(branch.id)
     assert len(summaries) == 1
     assert summaries[0].parent_message_id == branch_messages[Q2]["message_id"]
-    assert summaries[0].last_summarized_message_id == branch_messages[A1]["message_id"]
+    assert summaries[0].message_type == MessageType.SUMMARY
+    assert (
+        summaries[0].last_summarized_message_id
+        == f"chat:{branch_messages[A1]['message_id']}"
+    )
     # The chain itself does not include the summary.
     assert [m["message"] for m in _messages(branch, basic_user)] == [Q1, A1, Q2, A2]
 
