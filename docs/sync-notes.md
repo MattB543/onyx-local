@@ -1019,3 +1019,128 @@ Windows scripts; oxlint fork globs match existing files.
 4. (NIT, PRE-EXISTING) CRM models omit 6 migration-created indexes (lower(name)/lower(email),
    attendee interaction_id, 3 `search_tsv` GIN) — metadata-created DBs differ; migrated DBs
    fine. Follow-up.
+
+# 2026-11-30 sync (2,065 commits behind at start; safety branch `pre-sync-backup-2026-11-30`)
+
+Process this time: no human decision point. One Fable agent per batch does analysis +
+implementation in a worktree; Codex (gpt-6.2-astra, high) reviews each batch BEFORE the next
+one starts (blocking, not concurrent); MUST-FIX findings are fixed and re-checked first.
+Batches are sized by conflict budget (~20-25 conflicted files), not commit count — total
+conflict density is low (144 conflicted files over the whole range).
+
+## Batch 1 — f1fc2cdde2 (2026-11-30, 150 commits, 2065→1915 behind; ~45 min merge + review/fix loop)
+
+- Merge commit 290436ca5d; follow-ups a78f20f4b0, e0f5acf34d, d87abb1724, 51a13b82d5.
+- Conflicts: 21. New (not in the recurring table): `backend/onyx/access/access.py`
+  (upstream session-scoped CHAT_IMAGE_GEN check + fork chat-upload owner check + CRM
+  profile-picture branch), `web/src/lib/app/components.tsx` + `WelcomeMessage.tsx`
+  (whitelabel re-applied to upstream's `Logo`/`FoldableLogo` split), `web/src/lib/constants.ts`
+  (fork cookie names), `CreateCredential.tsx` (`GoogleCalendarMain` import),
+  `test_multi_llm_stream_retry.py` (both test sets), `imap/connector.py` (upstream port
+  constant + fork socket timeout). Accepted deletes: `[ccPairId]/lib.ts`, `FormContext.tsx`,
+  `pages/utils/hooks.ts` (Calendar helpers moved to fork-owned `web/src/lib/googleCalendar.ts`).
+- Deviations from playbook defaults: KEPT `web/src/refresh-components/inputs/InputSelect.tsx`
+  (+ restored `InputSelectField.tsx`) although upstream deleted it — ten CRM files use it;
+  breaks if upstream deletes `LineItem` or `inputs/styles`. Follow-up: migrate CRM off it.
+  RETIRED the fork Opus 5/5.5 token-limit override in `model_capabilities.py` — the vendored
+  catalog (`backend/onyx/llm/price_table/`) has all 14 names with the same limits (Codex
+  verified 1,000,000 in / 128,000 out; the Opus 5.5 always-thinking rule is still there).
+- Out-of-marker fixes: typed connector configs (`google_calendar/config.py` new, registry,
+  `ImapConnectorConfig.lookback_days`); `custom_jobs/steps/summarize_weekly_content.py` moved
+  from removed `llm.invoke(messages)`/`response.choice` to `GenerationRequest`; alembic merge
+  `ce05f5c5ee6a` (890a8be0ea88 + f2f750c267ba); CRM UI `InputSingleSelect` →
+  `InputSingleComboBox`, option `label` → `title`, `SettingsLayouts.Header` `rightChildren` →
+  `actions`, new `comboBoxTabLeave.ts`; `.oxlintrc.json` fork glob → `**/form/gcalendar/**`.
+- New upstream patterns:
+  - Admin connector pages moved to `web/src/views/admin/connectors/` (single-form creation);
+    connector types to `web/src/lib/connectors/types/{form,connectorConfig,credentialJson}.ts`;
+    fork `pages/gcalendar/` now `views/admin/connectors/AddConnectorPage/form/gcalendar/`.
+  - Every connector needs a typed `config_class` (`<connector>/config.py`); every fork
+    connector kwarg must be mirrored there (`test_connector_config_models.py` enforces it).
+  - LLM API: `invoke`/`stream` take `GenerationRequest`; old chunk APIs are
+    `invoke_raw`/`stream_raw`; `LitellmLLM(timeout=)` and the request-params context variable
+    are gone; terminal errors go through `_as_onyx_llm_error`. Any-typed fork callers hide this.
+  - Generated chat files (`FileOrigin.CHAT_IMAGE_GEN`) are session-scoped: stamped with
+    `chat_session_id`, readable only by readers of that chat. ANY fork feature that copies or
+    re-references chat content across sessions (chat fork) must copy + re-stamp — see Codex below.
+  - Splitting a merge commit from follow-ups: `git merge-tree --write-tree` gives the
+    machine-merged tree to reset follow-up paths in the index.
+- Verification (agent): ruff clean; ty gate PASS (69 production / 121 tests, no baseline
+  update, ty 0.0.63); fork + blended suites 1563 passed; wider sweep 1040 passed / 2 failed
+  (`test_save_chat.py::test_csv_file_type` known Windows; NEW
+  `open_url/test_onyx_web_crawler_body_bounds.py::test_stalled_body_hits_configured_deadline_before_read_timeout`
+  — upstream-only code, 8.0s vs <4s, not confirmed on Linux); `get_application()` +
+  `check_router_auth` 575 routes; alembic single head `ce05f5c5ee6a`; tsc 0 (TS 7); jest 46
+  suites 500/500. NOT RUN: `tests/external_dependency_unit`, next build, oxfmt, full unit suite.
+- DEPLOY FLAGS: migrations df879de08494, ac05f4a21dbd, 25053020dd5a (strips credential keys
+  from ClickUp/HubSpot/Document360/Guru connector configs), 890a8be0ea88 (drops
+  `search_settings.embedding_precision`; Vespa schema hard-codes `tensor<float>` — check no
+  prod row uses BFLOAT16 first), merge ce05f5c5ee6a. Python: msal 1.37.0, urllib3 2.8.0,
+  cryptography 50.0.0, nltk removed ⇒ venv rebuild. Web: dompurify 3.4.15, sharp 0.35.4 ⇒
+  bun install. Env: `NEXT_PUBLIC_DO_NOT_USE_TOGGLE_OFF_DANSWER_POWERED` removed (replaced by
+  EE-only `HIDE_ONYX_BRANDING`); new optional `OPEN_URL_MAX_HTML_SIZE_BYTES`,
+  `OPEN_URL_MAX_PDF_SIZE_BYTES`, `OPEN_URL_BODY_DEADLINE_SECONDS`,
+  `OPEN_URLS_MAX_URLS_PER_REQUEST`. Images: code-interpreter 0.4.8 (tunnel compose uses
+  `:latest`). User-visible: connector creation is one form; connector configs strictly
+  validated; generated images readable only by chat readers; `Logo` shows the whitelabel
+  initial in every icon slot (incl. Craft).
+- Codex review (astra high), round 1 on the merge — ISSUES, 2 MUST-FIX sync-introduced, both
+  from upstream's session-scoped generated files meeting the fork's chat fork:
+  1. a branch copied a generated file's metadata unchanged → legacy unstamped copy readable
+     by any authenticated user with the id; stamped copy still tied to the source chat.
+  2. a branch kept the source's generated-image id/URL → readers of a shared branch got 404,
+     and deleting the source broke the branch.
+  Plus NIT (sync-introduced): add-connector header icon used the whitelabel name, the
+  description said "Onyx" → fixed 981f070399.
+  Round 2 on fix 93b085ba19 — 1 and 7 closed; still open: a tool response merely NAMING a
+  generated file from another private chat got copied into the branch (branch readers gained
+  access); source URLs survived in `prefill_message` and reasoning; reference-only /
+  response-only image ids unmapped; hard delete left tool-only copies; blanket id string
+  replacement. → fixed e3d4ca7f3f + 78bdf06646: only typed fields of the producing tool are
+  read; an output is copied only if stamped with the source (or caller-owned fork lineage, or
+  legacy unstamped), an input only if stamped with the source; two-pass copy-then-write with
+  the id map applied to typed fields, tool responses, message text, reasoning, summary and
+  `prefill_message`; ids rewritten only as typed values and in `/api/chat/file/<id>` paths;
+  hard delete removes the session's own stamped tool-written files (keeps other-stamped,
+  legacy, promoted-to-UserFile and incognito-stamped). 16 tests in `test_chat_fork_files.py`
+  (real predicates via SQLAlchemy's criteria evaluator).
+  Accepted gaps: bare ids in prose not rewritten; custom-tool CHAT_UPLOAD `file_ids` still
+  shared by reference; branches created before the fix are not migrated; each branch now
+  duplicates generated blobs. Integration `test_chat_fork.py` + external-dependency access
+  tests NOT RUN (Docker down) — run them before deploying.
+  PRE-EXISTING follow-ups from the same review (not fixed in the sync):
+  - Calendar offers Auto Sync on Business tier but `connector_credential_pair.py:777` rejects
+    it with 400 → drop Calendar from `validAutoSyncSources` (`web/src/lib/types.ts`).
+  - Calendar admin OAuth success redirects to `/user/connectors` (no such page); the
+    admin-flow cookie is never set by the OAuth starter.
+  - Claude degrade retry keys on the literal text `max_tokens`; Bedrock's
+    `ContextWindowExceededError("Input is too long")` returns CONTEXT_TOO_LONG after one call
+    with the automatic 100,000 allowance.
+  - A timeout during stream SETUP bypasses the first-chunk retry budget (`_completion` maps
+    it to `LLMTimeoutError`; the retry tuple only accepts the raw litellm timeout).
+  - S3 can retain an object when the file-record commit fails after upload
+    (`file_store.py:394/508`); now also applies to branch copies.
+  Round 3 on e3d4ca7f3f + 78bdf06646 — cross-chat leak closed; still MUST-FIX: the new
+  hard-delete cleanup destroyed image bytes a pre-fix branch still referenced and widened
+  the partial-erase window on a storage error; File Reader replay kept the source `file_id`;
+  discovery missed chat-file links in retained text/prefill (sibling-response images) and
+  whitespace-padded `reference_image_file_ids`. → 5167b2895c takes the hard-delete cleanup
+  back OUT (delete functions byte-identical to 981f070399; orphaned branch copies cost
+  storage only, like upstream's originals — follow-up), 744fbcb1e6 remaps File Reader
+  `file_id` (arguments + saved JSON), eb49862d05 treats `/api/chat/file/<id>` links in path
+  texts and prefill as input candidates (copied only when CHAT_IMAGE_GEN stamped with the
+  source) and strips reference ids.
+  Round 4 (bounded gate) on eb49862d05 — A/B/C verified closed, 34/34 tests; 1 MUST-FIX:
+  a link spelling `%00` reached the DB lookup (psycopg2 raises → fork aborts); 1 SHOULD-FIX:
+  a percent-encoded id digit earned a copy but the link was not rewritten. → fixed by the
+  orchestrator (decoded ids must be plain tokens; rewriting decodes like discovery; 2 tests
+  that fail on eb49862d05). Not re-reviewed on its own — included in batch 2's Codex scope.
+  More follow-ups logged by rounds 3-4 (not fixed): upstream's image-edit tool loads a
+  reference image from storage without checking the caller's read access
+  (`image_generation_tool.py:272`, pre-existing upstream — worth reporting upstream); a
+  cited legacy CSV is deleted via its raw message descriptor regardless of stamp
+  (pre-existing); URL matcher can touch a path-shaped query value / JSON key (nit).
+- LESSON: one upstream access-model change (session-scoped generated files) cost four
+  review rounds in a fork feature that had NO conflict in the file where the damage was
+  (`db/chat.py` conflicted on imports only). When upstream changes an access rule, list
+  every fork feature that copies/shares the governed objects and review those first.
