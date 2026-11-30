@@ -2,6 +2,7 @@ import functools
 import importlib
 import importlib.util
 import inspect
+import os
 from importlib.machinery import ModuleSpec
 from typing import Any, TypeVar
 
@@ -34,10 +35,22 @@ class OnyxVersion:
 
 global_version = OnyxVersion()
 
+# Fork: MIT-only deployments set LICENSE_ENFORCEMENT_ENABLED=false so that no
+# Enterprise Edition code path loads (docs/EC2_SETUP_GUIDE.md,
+# env.ec2.cloudflare.template, scripts/run_*.ps1). Upstream #15640 removed that
+# switch and loads the EE code whenever the build ships it. The opt-out is kept:
+# with it set, this build reports the EE code as unavailable, which is the state
+# upstream supports for its MIT-only mirror. Unset (the default) follows upstream.
+_EE_CODE_OPTED_OUT = (
+    os.environ.get("LICENSE_ENFORCEMENT_ENABLED", "true").lower() == "false"
+)
+
 
 def is_ee_available() -> bool:
     """Whether this build ships the Enterprise Edition code. The MIT-only mirror
     strips `ee.onyx` and keeps a bare `ee` package."""
+    if _EE_CODE_OPTED_OUT:
+        return False
     try:
         spec: ModuleSpec | None = importlib.util.find_spec("ee.onyx")
     except ModuleNotFoundError:
