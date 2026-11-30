@@ -276,49 +276,6 @@ def delete_orphaned_search_docs(db_session: Session) -> None:
     db_session.commit()
 
 
-def _session_generated_file_ids(db_session: Session, chat_session_id: UUID) -> set[str]:
-    """Generated files (images, code-interpreter outputs) that the tool calls
-    of a session wrote and that carry the stamp of that session.
-
-    Access to such a file follows the stamped session, so no user can read it
-    after the session row is gone. A file with another stamp belongs to another
-    chat (a branch made before the fork copied generated files points at the
-    files of its origin). A legacy file has no stamp and no known owner.
-    Incognito teardown deletes its own files. All of these stay.
-    """
-    tool_calls = db_session.execute(
-        select(
-            ToolCall.tool_id, ToolCall.generated_images, ToolCall.tool_call_response
-        ).where(ToolCall.chat_session_id == chat_session_id)
-    ).all()
-    tool_kinds = _tool_kinds(db_session, {tool_id for tool_id, _, _ in tool_calls})
-    output_ids: set[str] = set()
-    for tool_id, generated_images, tool_call_response in tool_calls:
-        outputs, _ = _generated_file_refs(
-            tool_kind=tool_kinds.get(tool_id),
-            generated_images=generated_images,
-            tool_call_response=tool_call_response,
-            tool_call_arguments=None,
-        )
-        output_ids.update(outputs)
-    if not output_ids:
-        return set()
-
-    records = db_session.execute(
-        select(FileRecord.file_id, FileRecord.file_metadata).where(
-            FileRecord.file_id.in_(output_ids),
-            FileRecord.file_origin == FileOrigin.CHAT_IMAGE_GEN,
-        )
-    ).all()
-    return {
-        file_id
-        for file_id, file_metadata in records
-        if isinstance(file_metadata, dict)
-        and file_metadata.get(CHAT_SESSION_ID_FILE_METADATA_KEY) == str(chat_session_id)
-        and INCOGNITO_SESSION_METADATA_KEY not in file_metadata
-    }
-
-
 def delete_messages_and_files_from_chat_session(
     chat_session_id: UUID, db_session: Session
 ) -> None:
@@ -342,7 +299,6 @@ def delete_messages_and_files_from_chat_session(
             file_id = file_info.get("id")
             if file_id:
                 raw_file_ids_to_consider.add(file_id)
-    raw_file_ids_to_consider |= _session_generated_file_ids(db_session, chat_session_id)
 
     protected_raw_file_ids = set(
         db_session.scalars(

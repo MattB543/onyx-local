@@ -44,7 +44,6 @@ from onyx.db.models import (
     FileRecord,
     Tool,
     ToolCall,
-    UserFile,
 )
 from onyx.file_store.constants import INCOGNITO_SESSION_METADATA_KEY
 from onyx.file_store.models import ChatFileType, FileDescriptor
@@ -599,9 +598,10 @@ def test_reader_of_a_public_branch_reads_the_copy_not_the_private_source_file() 
     assert chat.can_read(chat.owner, new_id)
     branch.deleted = False
 
-    # Hard delete of the source removes its files. The branch keeps its copy.
+    # Hard delete of the source removes the session that authorizes its file.
+    # The branch keeps its copy.
     chat.hard_delete(chat.source)
-    assert old_id not in chat.stored()
+    assert not chat.can_read(chat.owner, old_id)
     assert chat.can_read(chat.owner, new_id)
     assert chat.can_read(chat.reader, new_id)
 
@@ -850,9 +850,9 @@ def test_copy_never_carries_the_incognito_stamp() -> None:
     assert chat.tool_calls(branch)[1].generated_images == [_image(tool_only_id)]
 
 
-def _chat_with_all_kinds_of_generated_files() -> tuple[_Chat, ChatSession, set[str]]:
+def _chat_with_all_kinds_of_generated_files() -> tuple[_Chat, ChatSession, str]:
     """A source with a cited output, an uncited output and an image, and its
-    branch. Returns the ids of the source files."""
+    branch. Returns the id of the cited source output."""
     chat = _Chat()
     cited_id = chat.file(stamp=chat.source, content=b"cited")
     uncited_id = chat.file(stamp=chat.source, content=b"uncited")
@@ -868,61 +868,33 @@ def _chat_with_all_kinds_of_generated_files() -> tuple[_Chat, ChatSession, set[s
         files=[{"id": cited_id, "type": ChatFileType.TABULAR, "name": "out.csv"}],
     )
     branch = chat.fork(answer).chat_session
-    return chat, branch, {cited_id, uncited_id, image_id}
+    return chat, branch, cited_id
 
 
-def test_hard_delete_of_the_branch_removes_its_copies_only() -> None:
-    chat, branch, source_files = _chat_with_all_kinds_of_generated_files()
+# Hard delete removes the files of the deleted messages (`ChatMessage.files`).
+# A file that only a tool call names stays in storage: a branch made before the
+# fork copied generated files can still point at it.
+
+
+def test_hard_delete_of_the_branch_keeps_the_source_files() -> None:
+    chat, branch, _ = _chat_with_all_kinds_of_generated_files()
+    source_files = chat.files_of(chat.source)
     branch_files = chat.files_of(branch)
     assert len(branch_files) == 3 and not branch_files & source_files
+    (cited_copy_id,) = [f["id"] for f in chat.messages(branch)[1].files or []]
 
     chat.hard_delete(branch)
 
-    assert chat.stored() == source_files
+    assert chat.stored() == source_files | (branch_files - {cited_copy_id})
+    assert all(chat.can_read(chat.owner, file_id) for file_id in source_files)
 
 
-def test_hard_delete_of_the_source_removes_its_files_only() -> None:
-    chat, branch, source_files = _chat_with_all_kinds_of_generated_files()
+def test_hard_delete_of_the_source_keeps_the_branch_files() -> None:
+    chat, branch, cited_id = _chat_with_all_kinds_of_generated_files()
+    source_files = chat.files_of(chat.source)
     branch_files = chat.files_of(branch)
 
     chat.hard_delete(chat.source)
 
-    assert chat.stored() == branch_files
-
-
-def test_hard_delete_keeps_files_that_are_not_the_sessions_own() -> None:
-    chat = _Chat()
-    other_chat = chat.session(chat.owner.id)
-    other_id = chat.file(stamp=other_chat)
-    legacy_id = chat.file(stamp=None)
-    promoted_id = chat.file(stamp=chat.source)
-    incognito_id = chat.file(
-        stamp=chat.source,
-        extra_metadata={INCOGNITO_SESSION_METADATA_KEY: str(chat.source.id)},
-    )
-    own_named_id = chat.file(stamp=chat.source)
-    own_id = chat.file(stamp=chat.source)
-    chat.db.rows.append(UserFile(file_id=promoted_id))
-    chat.user("Draw")
-    chat.assistant(
-        "Done.",
-        tool_calls=[
-            # A branch made before the fork copied files points at its origin.
-            chat.image_call(other_id),
-            chat.image_call(legacy_id),
-            chat.image_call(promoted_id),
-            chat.image_call(incognito_id),
-            chat.tool_call(_TEXT_TOOL, response=_python_response(own_named_id)),
-            chat.image_call(own_id),
-        ],
-    )
-
-    chat.hard_delete(chat.source)
-
-    assert chat.stored() == {
-        other_id,
-        legacy_id,
-        promoted_id,
-        incognito_id,
-        own_named_id,
-    }
+    assert chat.stored() == branch_files | (source_files - {cited_id})
+    assert all(chat.can_read(chat.owner, file_id) for file_id in branch_files)
