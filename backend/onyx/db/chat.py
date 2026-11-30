@@ -54,7 +54,11 @@ from onyx.file_store.utils import (
 )
 from onyx.llm.override_models import LLMOverride, PromptOverride
 from onyx.server.query_and_chat.models import ChatMessageDetail
-from onyx.tools.constants import IMAGE_GENERATION_TOOL_ID, PYTHON_TOOL_ID
+from onyx.tools.constants import (
+    FILE_READER_TOOL_ID,
+    IMAGE_GENERATION_TOOL_ID,
+    PYTHON_TOOL_ID,
+)
 from onyx.utils.logger import setup_logger
 from onyx.utils.postgres_sanitization import sanitize_string
 
@@ -1370,6 +1374,15 @@ def _reference_image_ids_field() -> str:
     return REFERENCE_IMAGE_FILE_IDS_FIELD
 
 
+def _file_reader_id_field() -> str:
+    # Local import: the tool module pulls in the LLM stack.
+    from onyx.tools.tool_implementations.file_reader.file_reader_tool import (
+        FILE_ID_FIELD,
+    )
+
+    return FILE_ID_FIELD
+
+
 class _ForkFileRemap:
     """Points the references to copied files at the branch's copies.
 
@@ -1433,6 +1446,9 @@ class _ForkFileRemap:
                 self.file_id(item) if isinstance(item, str) else item
                 for item in arguments[field]
             ]
+        field = _file_reader_id_field()
+        if tool_kind == FILE_READER_TOOL_ID and isinstance(arguments.get(field), str):
+            arguments[field] = self._uuid_file_id(arguments[field])
         return arguments
 
     def tool_response(self, response: str, tool_kind: str | None) -> str:
@@ -1445,7 +1461,20 @@ class _ForkFileRemap:
                 remapped = [self._typed_file_id(item) for item in parsed]
                 if remapped != parsed:
                     response = json.dumps(remapped)
+        elif tool_kind == FILE_READER_TOOL_ID:
+            # The saved summary: `{"file_name": ..., "file_id": ..., ...}`
+            parsed = _loads_json(response)
+            remapped = self._typed_file_id(parsed)
+            if remapped != parsed:
+                response = json.dumps(remapped)
         return self.text(response) or ""
+
+    def _uuid_file_id(self, raw_file_id: str) -> str:
+        """File Reader takes each spelling of a UUID that `UUID()` accepts."""
+        try:
+            return self._file_map.get(str(UUID(raw_file_id)), raw_file_id)
+        except ValueError:
+            return raw_file_id
 
     def _typed_file_id(self, item: Any) -> Any:
         if isinstance(item, dict) and isinstance(item.get("file_id"), str):

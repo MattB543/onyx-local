@@ -53,7 +53,11 @@ from onyx.file_store.utils import (
     chat_image_gen_metadata,
     plaintext_file_name_for_id,
 )
-from onyx.tools.constants import IMAGE_GENERATION_TOOL_ID, PYTHON_TOOL_ID
+from onyx.tools.constants import (
+    FILE_READER_TOOL_ID,
+    IMAGE_GENERATION_TOOL_ID,
+    PYTHON_TOOL_ID,
+)
 
 PRIVATE = ChatSessionSharedStatus.PRIVATE
 PUBLIC = ChatSessionSharedStatus.PUBLIC
@@ -121,6 +125,7 @@ _IMAGE_TOOL = 1
 _PYTHON_TOOL = 2
 # A tool that returns free text, such as a research agent or a custom tool.
 _TEXT_TOOL = 3
+_FILE_READER_TOOL = 4
 
 
 class _Rows:
@@ -293,6 +298,7 @@ class _Chat:
             (_IMAGE_TOOL, IMAGE_GENERATION_TOOL_ID),
             (_PYTHON_TOOL, PYTHON_TOOL_ID),
             (_TEXT_TOOL, None),
+            (_FILE_READER_TOOL, FILE_READER_TOOL_ID),
         ):
             self.db.rows.append(Tool(id=tool_id, in_code_tool_id=in_code_tool_id))
         self.source = self.session(self.owner.id, source_status)
@@ -819,6 +825,71 @@ def test_only_typed_ids_and_chat_file_urls_are_rewritten() -> None:
         "code": f"print('{old_id}')",
         old_id: "key",
     }
+
+
+def test_file_reader_call_points_at_the_copy_of_the_file_it_read() -> None:
+    chat = _Chat()
+    old_id = chat.file(stamp=chat.source, content=b"a,b")
+    cited: FileDescriptor = {
+        "id": old_id,
+        "type": ChatFileType.TABULAR,
+        "name": "out.csv",
+    }
+    chat.user("Make a csv")
+    chat.assistant(
+        f"[out.csv]({build_full_frontend_file_url(old_id)})",
+        tool_calls=[chat.python_call(old_id)],
+        files=[cited],
+    )
+    chat.user("Read it back")
+
+    def summary(file_id: str) -> str:
+        # The summary that File Reader saves, and that replay sends as
+        # `FileReaderResult`.
+        return json.dumps(
+            {
+                "file_name": "out.csv",
+                "file_id": file_id,
+                "start_char": 0,
+                "end_char": 3,
+                "total_chars": 3,
+                "preview_start": "a,b",
+                "preview_end": "",
+            }
+        )
+
+    answer = chat.assistant(
+        "It holds a,b.",
+        tool_calls=[
+            chat.tool_call(
+                _FILE_READER_TOOL,
+                response=summary(old_id),
+                arguments={"file_id": old_id, "start_char": 0, "num_chars": 100},
+            ),
+            # File Reader accepts each spelling that `UUID()` accepts.
+            chat.tool_call(
+                _FILE_READER_TOOL,
+                response=summary(old_id),
+                arguments={"file_id": old_id.upper()},
+            ),
+            # The id of another tool's argument with the same name stays.
+            chat.tool_call(_TEXT_TOOL, response="ok", arguments={"file_id": old_id}),
+        ],
+    )
+
+    branch = chat.fork(answer).chat_session
+
+    new_id = _only(chat.files_of(branch))
+    first_read, second_read, other = chat.tool_calls(branch)[1:]
+    assert first_read.tool_call_arguments == {
+        "file_id": new_id,
+        "start_char": 0,
+        "num_chars": 100,
+    }
+    assert first_read.tool_call_response == summary(new_id)
+    assert second_read.tool_call_arguments == {"file_id": new_id}
+    assert second_read.tool_call_response == summary(new_id)
+    assert other.tool_call_arguments == {"file_id": old_id}
 
 
 def test_copy_never_carries_the_incognito_stamp() -> None:
