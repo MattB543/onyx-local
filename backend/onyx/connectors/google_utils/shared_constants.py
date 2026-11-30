@@ -26,8 +26,12 @@ GOOGLE_SCOPES = {
 # A credential shared by Gmail and Drive (a Google family credential) consents to
 # both sources' scopes, so re-authorizing it for one source keeps the other
 # working.
+# Fork: GOOGLE_SCOPES also holds Google Calendar, which is not a member of the
+# Google credential family, so the family names its sources instead of taking
+# every entry. Otherwise a Gmail/Drive credential would also ask for Calendar.
+_GOOGLE_FAMILY_SOURCES = (DocumentSource.GOOGLE_DRIVE, DocumentSource.GMAIL)
 GOOGLE_FAMILY_SCOPES = sorted(
-    {scope for source_scopes in GOOGLE_SCOPES.values() for scope in source_scopes}
+    {scope for source in _GOOGLE_FAMILY_SOURCES for scope in GOOGLE_SCOPES[source]}
 )
 
 # This is the Oauth token
