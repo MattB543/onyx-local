@@ -20,6 +20,8 @@ const citedDoc: OnyxDocument = {
   match_highlights: [],
   metadata: {},
   updated_at: null,
+  // Fork: `OnyxDocument.image` (web search result images) is required.
+  image: null,
   is_internet: false,
 };
 
