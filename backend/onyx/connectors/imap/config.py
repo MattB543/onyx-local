@@ -9,3 +9,5 @@ class ImapConnectorConfig(ConnectorConfig):
     host: str
     port: int = DEFAULT_IMAP_PORT_NUMBER
     mailboxes: list[str] | None = None
+    # Fork: email retention window (see ImapConnector.__init__).
+    lookback_days: int | None = None

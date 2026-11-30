@@ -30,6 +30,7 @@ from onyx.connectors.github.config import GithubConnectorConfig
 from onyx.connectors.gitlab.config import GitlabConnectorConfig
 from onyx.connectors.gmail.config import GmailConnectorConfig
 from onyx.connectors.gong.config import GongConnectorConfig
+from onyx.connectors.google_calendar.config import GoogleCalendarConnectorConfig
 from onyx.connectors.google_drive.config import GoogleDriveConnectorConfig
 from onyx.connectors.google_site.config import GoogleSitesConnectorConfig
 from onyx.connectors.guru.config import GuruConnectorConfig
@@ -97,6 +98,7 @@ CONNECTOR_CLASS_MAP = {
     DocumentSource.GOOGLE_CALENDAR: ConnectorMapping(
         module_path="onyx.connectors.google_calendar.connector",
         class_name="GoogleCalendarConnector",
+        config_class=GoogleCalendarConnectorConfig,
     ),
     DocumentSource.GITLAB: ConnectorMapping(
         module_path="onyx.connectors.gitlab.connector",

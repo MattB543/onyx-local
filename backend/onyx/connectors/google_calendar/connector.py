@@ -14,6 +14,10 @@ from onyx.connectors.exceptions import (
     CredentialExpiredError,
     InsufficientPermissionsError,
 )
+from onyx.connectors.google_calendar.config import (
+    DEFAULT_LOOKAHEAD_DAYS,
+    DEFAULT_LOOKBACK_DAYS,
+)
 from onyx.connectors.google_calendar.models import GoogleCalendarCheckpoint
 from onyx.connectors.google_utils.google_auth import get_google_creds
 from onyx.connectors.google_utils.google_utils import (
@@ -53,8 +57,6 @@ from onyx.utils.logger import setup_logger
 
 logger = setup_logger()
 
-DEFAULT_LOOKBACK_DAYS = 30
-DEFAULT_LOOKAHEAD_DAYS = 365
 EVENT_PAGE_SIZE = 250
 PAGES_PER_CHECKPOINT = 1
 
