@@ -5,7 +5,10 @@ import { useEffect, useRef, useState } from "react";
 import type React from "react";
 
 import { InputSingleComboBox, type SelectOption } from "@opal/components";
-import { releaseTabFromOpenList } from "@/views/crm/components/comboBoxTabLeave";
+import {
+  releaseTabFromOpenList,
+  useEscapeInside,
+} from "@/views/crm/components/comboBoxTabLeave";
 
 /**
  * FORK-LOCAL (onyx-local): Formik binding for the CRM contact "category"
@@ -54,6 +57,11 @@ export default function CrmCategoryField({
   // Set when Tab leaves an open list (see `releaseTabFromOpenList`): the blur
   // then also closes the list, which the dropdown does not do on its own.
   const closeOnLeaveRef = useRef(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  // Escape discards the draft (the select reverts its own visible text).
+  useEscapeInside(containerRef, () => {
+    draftRef.current = null;
+  });
 
   const seenRef = useRef({ committed, initialValues });
   useEffect(() => {
@@ -122,11 +130,11 @@ export default function CrmCategoryField({
 
   return (
     <div
+      ref={containerRef}
       role="presentation"
       className="w-full"
       onBlur={handleBlur}
       onKeyDownCapture={(event) => {
-        if (event.key === "Escape") draftRef.current = null;
         if (releaseTabFromOpenList(event)) closeOnLeaveRef.current = true;
       }}
       onClickCapture={(event) => {

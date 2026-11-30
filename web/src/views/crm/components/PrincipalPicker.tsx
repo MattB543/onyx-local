@@ -10,7 +10,10 @@ import {
   Text,
   type SelectOption,
 } from "@opal/components";
-import { releaseTabFromOpenList } from "@/views/crm/components/comboBoxTabLeave";
+import {
+  releaseTabFromOpenList,
+  useEscapeInside,
+} from "@/views/crm/components/comboBoxTabLeave";
 
 // Contact options carry this prefix, so they never collide with principal text.
 const CONTACT_OPTION_PREFIX = "contact:";
@@ -130,6 +133,8 @@ export default function PrincipalPicker({
     draftRef.current = null;
     setTypedText("");
   };
+  const containerRef = useRef<HTMLDivElement>(null);
+  useEscapeInside(containerRef, discardDraft);
 
   const handleBlur = (event: React.FocusEvent<HTMLDivElement>) => {
     const input = event.target;
@@ -173,11 +178,11 @@ export default function PrincipalPicker({
   return (
     <div className="flex w-full flex-col gap-1">
       <div
+        ref={containerRef}
         role="presentation"
         className="w-full"
         onBlur={handleBlur}
         onKeyDownCapture={(event) => {
-          if (event.key === "Escape") discardDraft();
           if (releaseTabFromOpenList(event)) closeOnLeaveRef.current = true;
         }}
         onClickCapture={(event) => {

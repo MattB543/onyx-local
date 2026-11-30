@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import type React from "react";
 
 /**
@@ -27,4 +28,36 @@ export function releaseTabFromOpenList(
   }
   event.stopPropagation();
   return true;
+}
+
+/**
+ * FORK-LOCAL (onyx-local). Calls `onEscape` when Escape is pressed with focus
+ * inside `containerRef`.
+ *
+ * Since upstream #15525 an open Opal dropdown takes Escape in a capture-phase
+ * listener on the window and stops the key there, so a React `onKeyDown` or
+ * `onKeyDownCapture` on a wrapper never sees it. A capture listener on the
+ * window itself still does (stopping propagation does not skip the other
+ * listeners of the same target), with the list open or closed.
+ */
+export function useEscapeInside(
+  containerRef: React.RefObject<HTMLElement | null>,
+  onEscape: () => void
+): void {
+  const onEscapeRef = useRef(onEscape);
+  useEffect(() => {
+    onEscapeRef.current = onEscape;
+  });
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      const target = event.target;
+      if (target instanceof Node && containerRef.current?.contains(target)) {
+        onEscapeRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [containerRef]);
 }
