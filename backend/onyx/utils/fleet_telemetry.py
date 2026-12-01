@@ -539,7 +539,11 @@ class FailureCounts:
 
 
 _failure_counts: FailureCounts = FailureCounts()
-os.register_at_fork(after_in_child=_failure_counts.reset)
+# Fork: Windows has no fork() and no `os.register_at_fork`, and the tool
+# interface imports this module, so nothing that imports a tool (the API
+# server of the Windows dev launcher included) would load without the guard.
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_failure_counts.reset)
 
 
 def count_failure(failure: LoginFailure | MCPFailure) -> None:
