@@ -9,7 +9,7 @@ Each user connects their own account. Craft then calls the application's API as 
 
 Craft can only reach content that the connected account can access in the application.
 
-Admins add Craft Apps in **Admin Panel → Integrations**. Users connect their accounts in **Plugins** in Craft or Chat.
+Admins add Craft Apps in **Admin Panel → Integrations**. Users connect their accounts in **Customize** in Craft or Chat.
 
 <Note>
   Craft Apps work only in [Craft](/overview/core_features/craft). Main Chat does not support them.
@@ -66,7 +66,7 @@ A [custom App](#custom-apps) gives Craft credentials and network access for any 
   </Step>
 
   <Step title="Add the App">
-    Go to **Admin Panel → Integrations**, click **Add**, then select **App**. Select the **Preset**,
+    Go to **Admin Panel → Integrations**, click **Add**, then select **App**. Under **Start From**, select the App,
     follow its **Setup instructions**, and enter the account settings, such as the client ID and client secret.
     Onyx does not ask for a user's access token. Each user signs in later. Click **Add**.
   </Step>
@@ -77,7 +77,7 @@ A [custom App](#custom-apps) gives Craft credentials and network access for any 
   </Step>
 
   <Step title="Test as a user">
-    Connect a test account from the [Plugins page](/overview/core_features/craft_apps#connect-an-app).
+    Connect a test account in [Customize → Integrations](/overview/core_features/craft_apps#connect-an-app).
     Test one read and one write.
   </Step>
 </Steps>
@@ -185,7 +185,7 @@ Each action in a built-in App has one workspace policy:
 | --- | --- | --- |
 | **Allow** | Craft runs the action without a prompt. | Narrow, low-risk reads |
 | **Ask** | Craft stops before the request and shows the user an approval card. | Sends, creates, edits, and broad reads |
-| **Blocked** | The proxy blocks the action. Users and scheduled tasks cannot override it. | Destructive or prohibited actions |
+| **Blocked** | The proxy blocks the action. Users cannot override it. | Destructive or prohibited actions |
 
 Built-in Apps start with defaults: most reads are **Allow**, and most changes are **Ask**.
 
@@ -205,22 +205,13 @@ They cannot turn on an action that you set to **Blocked**.
 
 ### Scheduled Tasks
 
-A [Scheduled Task](/overview/core_features/craft_scheduled_tasks) runs without a user present,
-so it cannot show an approval card.
-The task owner turns on the plugins that the task can use in the task's **Plugins** section.
-A run can use only the integrations of those plugins. Each action starts with the integration setting,
-and the owner can set it to **Allow**, **Ask** or **Blocked** for that task only.
-
-- If users cannot save **Always allow** on the integration, **Allow** in a task does not change your setting.
-- Task settings cannot override **Blocked**.
-- If a run reaches an action that needs approval, the run stops with the **Awaiting approval** status.
-  The owner must change the action settings of the task, then run the task again.
+Craft Apps are not available to [Scheduled Tasks](/overview/core_features/scheduled_tasks).
+A Scheduled Task runs in chat and can use only MCP and OpenAPI integrations.
 
 ## Skills for Apps
 
 Each built-in App comes with a built-in [Skill](/admins/managing_features/craft_skills)
-that teaches Craft how to use it.
-A user gets this Skill only through a plugin that the user can run and that holds the App, while the App is enabled.
+that teaches Craft how to use it. A user gets this Skill only while the user has the App on and the App is enabled.
 The user gets the Skill also before they connect an account.
 
 To teach Craft more about an App, for example which Slack channels to read first,
@@ -234,7 +225,7 @@ A custom App gives Craft credentials and network access for the API. It does not
 
 <Steps>
   <Step title="Set the URL patterns">
-    Go to **Admin Panel → Integrations**, click **Add**, then select **Custom app**.
+    Go to **Admin Panel → Integrations**, click **Add**, then select **App**. Keep **Custom app** under **Start From**.
     Enter a **Name** and the **URL Patterns**, one pattern on each line.
     The proxy injects credentials only into requests that match these patterns.
   </Step>
@@ -316,7 +307,7 @@ the sandbox proxy injects the rendered headers on the way out.
 | Action | Effect |
 | --- | --- |
 | **Turn off Enabled** | On the **Overview** tab. Hides the App from users and stops credential injection. Onyx keeps the configuration and user connections. |
-| **Delete** | On the **Overview** tab, click **Delete**. Onyx removes the App, its policies, user credentials, and its Scheduled Task settings. |
+| **Delete** | On the **Overview** tab, click **Delete**. Onyx removes the App, its policies, and user credentials. |
 
 Onyx-managed Apps on Onyx Cloud cannot be deleted. Turn off **Enabled** instead.
 
@@ -330,20 +321,14 @@ Onyx-managed Apps on Onyx Cloud cannot be deleted. Turn off **Enabled** instead.
   </Accordion>
 
   <Accordion title="An enabled app does not appear to users">
-    Confirm that **Enabled** is on, that the user can see a plugin that holds the App,
-    and that the user has Craft access.
+    Confirm that **Enabled** is on, that the user has access to the App (check its install setting and shares),
+    that the user turned the App on, and that the user has Craft access.
   </Accordion>
 
   <Accordion title="A user connected successfully but an action is blocked">
     Check the action's admin policy and the scopes or capabilities granted by the external account.
     A **Blocked** policy cannot be overridden.
     An Ask request can also fail if the user rejects it or the approval expires.
-  </Accordion>
-
-  <Accordion title="A Scheduled Task is awaiting approval">
-    Confirm that the task owner is still connected to the app and that a plugin of the task holds the app.
-    Then check for a **Blocked** policy, or a different app than the prompt was expected to use.
-    Correct the task and use **Run now**. The blocked run does not resume automatically.
   </Accordion>
 </AccordionGroup>
 

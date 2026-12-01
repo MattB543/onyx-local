@@ -27,9 +27,12 @@ import {
 } from "@/app/app/stores/useChatSessionStore";
 import { useIncognito } from "@/providers/IncognitoProvider";
 import { useUser } from "@/providers/UserProvider";
-import { chatPageUrl, reloadLatestChatPage } from "@/lib/chat/pagedSession";
+import {
+  chatPageUrl,
+  mergeLatestChatPage,
+  reloadLatestChatPage,
+} from "@/lib/chat/pagedSession";
 import type { ProjectFile } from "@/lib/projects/types";
-import { getProjectFilesForSession } from "@/lib/projects/svc";
 import { AppInputBarHandle } from "@/sections/input/AppInputBar";
 import type { ErrorResponseBody } from "@/lib/fetcher";
 import {
@@ -41,6 +44,7 @@ import { useTranslations } from "next-intl";
 import type { Route } from "next";
 import { useNavigation } from "@opal/navigation";
 import { useChatSessionQueue } from "@/lib/chat/hooks";
+import { startChatLoad } from "@/lib/chat/publishedFiles";
 import type { ComposedMessage } from "@/lib/chat/types";
 
 // Fork: a local send owns the session's tree while in one of these states; a
@@ -108,7 +112,6 @@ export default function useChatSessionController({
   const navigation = useNavigation();
   const { mutate: mutateCache } = useSWRConfig();
   const tReadiness = useTranslations("chat.readiness");
-  const [projectFiles, setProjectFiles] = useState<ProjectFile[]>([]);
   const [sessionFetchError, setSessionFetchError] =
     useState<SessionFetchError>(null);
   // Fork: bumped on every run of the load effect. Only the newest load may
@@ -184,6 +187,9 @@ export default function useChatSessionController({
       }
     }
 
+    // Each run owns its load: cleanup cancels the request and stops the run.
+    const load = new AbortController();
+
     async function initialSessionFetch() {
       setSessionFetchError(null);
 
@@ -220,6 +226,7 @@ export default function useChatSessionController({
         const store = useChatSessionStore.getState();
         return (
           loadGenerationRef.current === generation &&
+          !load.signal.aborted &&
           store.currentSessionId === existingChatSessionId &&
           store.sessions.get(existingChatSessionId)?.abortController ===
             fetchOwner
@@ -229,9 +236,12 @@ export default function useChatSessionController({
       const toolOptionsVersion =
         useChatSessionStore.getState().sessions.get(existingChatSessionId)
           ?.toolOptionsVersion ?? 0;
+      const loadSequence = startChatLoad();
       let response: Response;
       try {
-        response = await fetch(chatPageUrl(existingChatSessionId));
+        response = await fetch(chatPageUrl(existingChatSessionId), {
+          signal: load.signal,
+        });
       } catch (error) {
         if (!ownsFetch()) return;
         setIsFetchingChatMessages(existingChatSessionId, false);
@@ -331,14 +341,27 @@ export default function useChatSessionController({
         }
       }
 
-      const localMessages = useChatSessionStore
+      const localSession = useChatSessionStore
         .getState()
-        .sessions.get(chatSession.chat_session_id)?.messageTree;
+        .sessions.get(chatSession.chat_session_id);
+      const localMessages = localSession?.messageTree;
       let savedMessages = processRawChatHistory(
         chatSession.messages,
         chatSession.packets
       );
-      if (recovering && localMessages?.size) {
+      let hasOlderMessages = chatSession.has_older_messages ?? false;
+      if (!recovering && !isIncognito && localSession && localMessages?.size) {
+        // A cached chat keeps the older pages it loaded, so a reopen does not
+        // drop the rows its saved scroll position is on. An older page that
+        // failed to load is retried.
+        const merged = mergeLatestChatPage(chatSession, {
+          messageTree: localMessages,
+          hasOlderMessages:
+            localSession.hasOlderMessages || localSession.olderMessagesFailed,
+        });
+        savedMessages = merged.messageTree;
+        hasOlderMessages = merged.hasOlderMessages;
+      } else if (recovering && localMessages?.size) {
         savedMessages = isIncognito
           ? restoreIncognitoMessages(
               savedMessages,
@@ -379,10 +402,15 @@ export default function useChatSessionController({
         updateSessionAndMessageTree(chatSession.chat_session_id, newMessageMap);
         useChatSessionStore
           .getState()
-          .updateSessionData(chatSession.chat_session_id, {
-            hasOlderMessages: chatSession.has_older_messages ?? false,
-            approvalsVersion: chatSession.approvals_version,
-          });
+          .applyLoadedSession(
+            chatSession.chat_session_id,
+            chatSession,
+            loadSequence,
+            {
+              hasOlderMessages,
+              olderMessagesFailed: false,
+            }
+          );
         chatSessionIdRef.current = chatSession.chat_session_id;
       }
 
@@ -405,26 +433,6 @@ export default function useChatSessionController({
           messageMap: newMessageMap,
         });
       }
-
-      // Fetch project files for this chat session (if any)
-      let files: ProjectFile[] = [];
-      try {
-        if (chatSession.chat_session_id) {
-          files =
-            (await getProjectFilesForSession(chatSession.chat_session_id)) ||
-            [];
-        }
-      } catch (e) {
-        files = [];
-      }
-      // Fork: the user may have opened another chat while the files loaded.
-      if (
-        useChatSessionStore.getState().currentSessionId !==
-        chatSession.chat_session_id
-      ) {
-        return;
-      }
-      setProjectFiles(files);
 
       // If this is a seeded chat, then kick off the AI message generation
       if (
@@ -474,7 +482,14 @@ export default function useChatSessionController({
         existingChatSession.chatState === "unconfirmed" ||
         existingChatSession.abortController.signal.aborted
       ) {
-        initialSessionFetch();
+        void initialSessionFetch().catch((error: unknown) => {
+          // Only the cancelled request ends quietly; other failures surface.
+          if (
+            !load.signal.aborted ||
+            !(error instanceof Error && error.name === "AbortError")
+          )
+            throw error;
+        });
       } else {
         // no need to fetch if the chat session is currently streaming (it would be )
         // out of date).
@@ -497,6 +512,8 @@ export default function useChatSessionController({
         navigation.go(newUrl as Route, { replace: true, shallow: true });
       }
     }
+
+    return () => load.abort();
   }, [
     existingChatSessionId,
     searchParams?.get(SEARCH_PARAM_NAMES.AGENT_ID),
@@ -571,7 +588,6 @@ export default function useChatSessionController({
 
   return {
     onMessageSelection,
-    projectFiles,
     sessionFetchError,
     queue,
   };

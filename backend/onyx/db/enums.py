@@ -421,6 +421,37 @@ class ThemePreference(str, PyEnum):
     SYSTEM = "system"
 
 
+class InterfaceFont(str, PyEnum):
+    """Font for interface text. Values match web/src/lib/appearance/preferences.ts."""
+
+    DEFAULT = "default"
+    SYSTEM = "system"
+    OPENDYSLEXIC = "opendyslexic"
+    ATKINSON = "atkinson"
+
+
+class ResponseFont(str, PyEnum):
+    """Font for chat response text: the interface font, or the default font."""
+
+    MATCH = "match"
+    DEFAULT = "default"
+
+
+class MotionPreference(str, PyEnum):
+    """Follow the OS reduced-motion setting, or always reduce motion. Values
+    match web/src/lib/appearance/preferences.ts."""
+
+    SYSTEM = "system"
+    REDUCED = "reduced"
+
+
+class PopupDismissal(str, PyEnum):
+    """Whether toasts close by themselves or stay until the user closes them."""
+
+    AUTO_DISMISS = "auto_dismiss"
+    STAY_ON_SCREEN = "stay_on_screen"
+
+
 class SupportedLanguage(str, PyEnum):
     EN = "en"
     ES = "es"
@@ -541,14 +572,20 @@ class ScheduledTaskRunStatus(str, PyEnum):
     FAILED = "FAILED"
     SKIPPED = "SKIPPED"
     AWAITING_APPROVAL = "AWAITING_APPROVAL"
+    CANCELLED = "CANCELLED"
 
     def is_terminal(self) -> bool:
-        """Terminal statuses produce no further state transitions in V1."""
+        """Terminal statuses produce no further state transitions."""
         return self in (
             ScheduledTaskRunStatus.SUCCEEDED,
             ScheduledTaskRunStatus.FAILED,
             ScheduledTaskRunStatus.SKIPPED,
+            ScheduledTaskRunStatus.CANCELLED,
         )
+
+    def has_results(self) -> bool:
+        """The owner has something new to open in the run's chat."""
+        return self.is_terminal() or self is ScheduledTaskRunStatus.AWAITING_APPROVAL
 
 
 class ScheduledTaskTriggerSource(str, PyEnum):
@@ -562,25 +599,24 @@ class ScheduledTaskErrorClass(str, PyEnum):
     Every code path that writes ``error_class`` must use a member of
     this enum — the column is intentionally a closed set so dashboards
     and triage queries can pivot on a known vocabulary. For unexpected
-    runtime failures inside the agent drive, use ``AGENT_EXCEPTION``
-    and put the actual exception class name + message in
-    ``error_detail``.
+    runtime failures of the chat turn, use ``AGENT_EXCEPTION`` and put
+    the message in ``error_detail``. Older rows can hold Craft-era values.
     """
 
-    TASK_MISSING = "task_missing"
-    SANDBOX_WAKE_FAILED = "sandbox_wake_failed"
-    EXECUTOR_ERROR = "executor_error"
-    TIMEOUT = "timeout"
     STUCK = "stuck"
+    # The turn reached the chat deadline (CHAT_EXECUTION_TIMEOUT_S).
+    TIMEOUT = "timeout"
     AGENT_EXCEPTION = "agent_exception"
-    AGENT_PERMISSION_REQUIRED = "agent_permission_required"
+    # CANCELLED runs: an approval that nobody answered, or a user Stop.
+    SUPERSEDED_BY_NEXT_FIRE = "superseded_by_next_fire"
+    APPROVAL_TIMEOUT = "approval_timeout"
+    USER_CANCELLED = "user_cancelled"
 
 
 class ScheduledTaskSkipReason(str, PyEnum):
     """Well-known values for ``ScheduledTaskRun.skip_reason``."""
 
     PRIOR_IN_FLIGHT = "prior_in_flight"
-    OWNER_CRAFT_DISABLED = "owner_craft_disabled"
 
 
 class SandboxStatus(str, PyEnum):
@@ -1113,6 +1149,7 @@ class MarketplaceKind(str, PyEnum):
     USER_UPLOADS = "user_uploads"
     # One for each tenant. A plugin here is published to the organization.
     ORGANIZATION_LIBRARY = "organization_library"
+    GITHUB = "github"
 
 
 class PluginPublishingPolicy(str, PyEnum):
@@ -1140,6 +1177,11 @@ class IntegrationKind(str, PyEnum):
     API = "api"
 
 
+class ApiAppType(str, PyEnum):
+    REST = "rest"
+    GRAPHQL = "graphql"
+
+
 class IntegrationAuthMode(str, PyEnum):
     NONE = "none"
     # One connection for the organization.
@@ -1164,6 +1206,8 @@ class IntegrationActionSource(str, PyEnum):
     MCP = "mcp"
     # An operation of an OpenAPI spec.
     OPENAPI = "openapi"
+    # A query or mutation root field of a GraphQL schema.
+    GRAPHQL = "graphql"
     # The action catalog of a built-in external app, in code.
     EXTERNAL_APP = "external_app"
 

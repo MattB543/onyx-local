@@ -1,6 +1,7 @@
 import email.errors
 import email.header
 import email.utils
+import hashlib
 from datetime import datetime
 from email.message import Message
 from enum import Enum
@@ -19,6 +20,70 @@ class Header(str, Enum):
     MESSAGE_ID_HEADER = "Message-ID"
 
 
+def _decode_header(
+    email_msg: Message, header: str, *, lenient: bool = True
+) -> str | None:
+    """The decoded header. A fragment with an unknown or broken charset is
+    decoded with replacement characters; with `lenient=False` the raw header
+    text is kept instead (upstream's rule, used for the document id)."""
+    value = email_msg.get(header)
+    if not value:
+        return None
+
+    # Fork: decode_header returns a LIST of fragments; a header like
+    # '=?UTF-8?Q?Frank_McCourt?= <frank@example.com>' decodes to an
+    # encoded display-name fragment followed by a literal address
+    # fragment. Taking only fragment [0] silently dropped the address.
+    try:
+        fragments = email.header.decode_header(value)
+    except (ValueError, email.errors.HeaderParseError):
+        # Broken encoded-word: keep the raw header text.
+        return str(value)
+
+    try:
+        return str(email.header.make_header(fragments))
+    except (LookupError, ValueError, email.errors.HeaderParseError):
+        if not lenient:
+            return str(value)
+        # Unknown/broken charset in some fragment: decode leniently.
+        decoded_parts = []
+        for decoded_value, encoding in fragments:
+            if isinstance(decoded_value, bytes):
+                try:
+                    decoded_parts.append(
+                        decoded_value.decode(encoding or "utf-8", errors="replace")
+                    )
+                except LookupError:
+                    # The charset itself is unknown to Python
+                    # (e.g. '=?x-unknown?...?='); errors="replace"
+                    # can't help with that.
+                    decoded_parts.append(
+                        decoded_value.decode("utf-8", errors="replace")
+                    )
+            else:
+                decoded_parts.append(decoded_value)
+        return "".join(decoded_parts) or None
+
+
+def message_document_id(email_msg: Message) -> str:
+    """Document id for a message: its `Message-ID`, or a hash of the message.
+
+    RFC 5322 makes `Message-ID` a SHOULD, not a MUST. Sequence numbers shift
+    when mail is deleted, so the fallback hashes the message content to stay the
+    same on every run.
+    """
+    message_id = _decode_header(email_msg, Header.MESSAGE_ID_HEADER, lenient=False)
+    if message_id and message_id.strip():
+        return message_id
+
+    digest = hashlib.sha256()
+    try:
+        digest.update(email_msg.as_bytes())
+    except Exception:
+        digest.update(repr(sorted(email_msg.items())).encode("utf-8", "replace"))
+    return f"imap-no-message-id-{digest.hexdigest()}"
+
+
 class EmailHeaders(BaseModel):
     """
     Model for email headers extracted from IMAP messages.
@@ -26,50 +91,12 @@ class EmailHeaders(BaseModel):
 
     id: str
     subject: str
-    sender: str
+    sender: str | None
     recipients: str | None
-    date: datetime
+    date: datetime | None
 
     @classmethod
     def from_email_msg(cls, email_msg: Message) -> "EmailHeaders":
-        def _decode(header: str, default: str | None = None) -> str | None:
-            value = email_msg.get(header, default)
-            if not value:
-                return None
-
-            # decode_header returns a LIST of fragments; a header like
-            # '=?UTF-8?Q?Frank_McCourt?= <frank@example.com>' decodes to an
-            # encoded display-name fragment followed by a literal address
-            # fragment. Taking only fragment [0] silently dropped the address.
-            try:
-                fragments = email.header.decode_header(value)
-            except email.errors.HeaderParseError:
-                return value
-
-            try:
-                return str(email.header.make_header(fragments))
-            except (LookupError, UnicodeDecodeError, email.errors.HeaderParseError):
-                # Unknown/broken charset in some fragment: decode leniently.
-                decoded_parts = []
-                for decoded_value, encoding in fragments:
-                    if isinstance(decoded_value, bytes):
-                        try:
-                            decoded_parts.append(
-                                decoded_value.decode(
-                                    encoding or "utf-8", errors="replace"
-                                )
-                            )
-                        except LookupError:
-                            # The charset itself is unknown to Python
-                            # (e.g. '=?x-unknown?...?='); errors="replace"
-                            # can't help with that.
-                            decoded_parts.append(
-                                decoded_value.decode("utf-8", errors="replace")
-                            )
-                    else:
-                        decoded_parts.append(decoded_value)
-                return "".join(decoded_parts) or None
-
         def _parse_date(date_str: str | None) -> datetime | None:
             if not date_str:
                 return None
@@ -78,24 +105,16 @@ class EmailHeaders(BaseModel):
             except (TypeError, ValueError):
                 return None
 
-        message_id = _decode(header=Header.MESSAGE_ID_HEADER)
         # It's possible for the subject line to not exist or be an empty string.
-        subject = _decode(header=Header.SUBJECT_HEADER) or "Unknown Subject"
-        from_ = _decode(header=Header.FROM_HEADER)
-        to = _decode(header=Header.TO_HEADER)
-        if not to:
-            to = _decode(header=Header.DELIVERED_TO_HEADER)
-        date_str = _decode(header=Header.DATE_HEADER)
-        date = _parse_date(date_str=date_str)
+        subject = _decode_header(email_msg, Header.SUBJECT_HEADER) or "Unknown Subject"
+        to = _decode_header(email_msg, Header.TO_HEADER) or _decode_header(
+            email_msg, Header.DELIVERED_TO_HEADER
+        )
 
-        # If any of the above are `None`, model validation will fail.
-        # Therefore, no guards (i.e.: `if <header> is None: raise RuntimeError(..)`) were written.
-        return cls.model_validate(
-            {
-                "id": message_id,
-                "subject": subject,
-                "sender": from_,
-                "recipients": to,
-                "date": date,
-            }
+        return cls(
+            id=message_document_id(email_msg),
+            subject=subject,
+            sender=_decode_header(email_msg, Header.FROM_HEADER),
+            recipients=to,
+            date=_parse_date(_decode_header(email_msg, Header.DATE_HEADER)),
         )

@@ -81,7 +81,12 @@ provider. MANAGE_LLMS bypasses the group check, never the agent check.
 | groups only | every user | group members and MANAGE_LLMS holders |
 | groups and agents | every user, only with a listed agent | group check and agent check |
 
-**Building the client.** `llm/factory.py:llm_from_provider` resolves
+**Building the client.** The factories and the public search API build the
+`LLMProviderView` from the chosen model's saved configuration only. That
+configuration applies even to a dated variant that provider listings hide.
+`ModelConfiguration.llm_model_flows` loads with `lazy="selectin"`, so every
+view reads flows in one query per batch of models, not one per model.
+`llm/factory.py:llm_from_provider` resolves
 `max_input_tokens` (configured value, else the model catalog) and temperature
 (session, then model default, then user default, then `GEN_AI_TEMPERATURE`). It
 rejects a model without CHAT capability. It calls `policy_fn` with the
@@ -227,7 +232,7 @@ build their own clients.
    each agent's default model) and the Community downgrade. Search for
    `invalidate_provider_listing_cache` to find every caller.
 9. `personal-default-string-format` **Deleting a provider clears personal
-   defaults by string match.** `User.default_model` stores
+   defaults by string match.** `UserPreferences.default_model` stores
    `<display name>__<provider type>__<model>`. `db/llm.py:remove_llm_provider`
    clears matching values, and for a nameless provider it matches both the
    empty name and the provider id. A new writer of that string must use the

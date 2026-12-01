@@ -27,6 +27,7 @@ import useSWR, { useSWRConfig } from "swr";
 import { useTranslations } from "next-intl";
 import { useShallow } from "zustand/react/shallow";
 import { toast } from "@opal/layouts";
+import { prefersReducedMotion } from "@opal/utils";
 import {
   errorHandlingFetcher,
   errorHandlingFetchWith,
@@ -47,6 +48,7 @@ import { requestMentions } from "@/lib/chat/mentions";
 import type {
   ChatSessionQueue,
   ChatSessionStatus,
+  ChatSubagent,
   ComposedMessage,
   Mention,
   PendingChatMessage,
@@ -63,6 +65,10 @@ import {
   useCurrentMessageTree,
 } from "@/app/app/stores/useChatSessionStore";
 import {
+  chatPublishedFiles,
+  type LoadedPublishedFiles,
+} from "@/lib/chat/publishedFiles";
+import {
   awaitsDecision,
   type AwaitingUser,
   readToolApprovals,
@@ -75,8 +81,20 @@ import {
   useToolRequestUi,
   type WaitingToolRequest,
 } from "@/lib/chat/toolApprovals";
-import type { Packet } from "@/app/app/services/streamingModels";
-import { APPROVAL_PENDING_ERROR_CODE, type ChatStream } from "@/app/app/types";
+import type { Packet, PublishedFile } from "@/app/app/services/streamingModels";
+import {
+  APPROVAL_PENDING_ERROR_CODE,
+  type ChatSession,
+  type ChatStream,
+} from "@/app/app/types";
+import {
+  exportChatSession,
+  type ChatExportFormat,
+} from "@/lib/chat/exportChatSession";
+import { UNNAMED_CHAT } from "@/lib/constants";
+import type { DropdownAction } from "@opal/components";
+import { SvgChevronLeft, SvgDownload, SvgFileText, SvgHash } from "@opal/icons";
+import type { IconFunctionComponent } from "@opal/types";
 
 const EMPTY_PENDING_MESSAGES: PendingChatMessage[] = [];
 const SERVER_WORK_POLL_MS = 2000;
@@ -205,11 +223,8 @@ export function useNudgedCard(requestId: string) {
   useEffect(() => {
     if (nudge === null) return;
     useToolRequestUi.getState().clearNudge(nudge);
-    const reduceMotion = window.matchMedia(
-      "(prefers-reduced-motion: reduce)"
-    ).matches;
     ref.current?.scrollIntoView({
-      behavior: reduceMotion ? "auto" : "smooth",
+      behavior: prefersReducedMotion() ? "auto" : "smooth",
       block: "center",
     });
     // Restart a shake that is still running.
@@ -402,6 +417,19 @@ export function useAnswerWithMessage(): (
 }
 
 /**
+ * How often a chat's status reloads. Pending input and background work can
+ * start a turn this client did not send; a decided agent request counts as
+ * background work until its agent settles. Pass it in a new arrow on each
+ * render: SWR reschedules its poll only when `refreshInterval` changes, so a
+ * stable function reads only the data from before the first load.
+ */
+function statusPollInterval(current: ChatSessionStatus | undefined): number {
+  return current?.has_startable_input || current?.has_active_subagents
+    ? SERVER_WORK_POLL_MS
+    : 0;
+}
+
+/**
  * Server-owned pending messages and background activity of the current chat.
  * Mount once per chat surface; the composer only renders the result.
  */
@@ -450,13 +478,7 @@ export function useChatSessionQueue(enabled: boolean): ChatSessionQueue {
     statusKey,
     errorHandlingFetcher,
     {
-      // Pending input and background work can start a turn this client did
-      // not send. A decided agent request counts as background work until
-      // its agent settles.
-      refreshInterval: (current) =>
-        current?.has_startable_input || current?.has_active_subagents
-          ? SERVER_WORK_POLL_MS
-          : 0,
+      refreshInterval: (current) => statusPollInterval(current),
       onErrorRetry: skipRetryOnAuthError,
     }
   );
@@ -634,6 +656,7 @@ export function useChatSessionQueue(enabled: boolean): ChatSessionQueue {
         } catch (failure) {
           toast.error(fetchErrorDetail(failure) ?? t("stopSubagentsFailed"));
         } finally {
+          // A status change also reloads the agents list (`useChatSubagents`)
           void mutate(status);
         }
       },
@@ -707,8 +730,6 @@ export function useSendChatMessageFromURL({
     isLoading: sourcesLoading,
     settled: sourcesSettled,
   } = useAvailableSources();
-  const { documentSets, isLoading: documentSetsLoading } = useDocumentSets();
-  const { tags, isLoading: tagsLoading } = useTags();
 
   const configuredSources = useMemo(
     () => getConfiguredSources(availableSources),
@@ -725,6 +746,40 @@ export function useSendChatMessageFromURL({
       query === null ? null : window.location.pathname;
     setQueuedQueryState(query);
   }, []);
+
+  // What the queued query asks for. Names that match nothing available are
+  // dropped later, so a stale or hand-typed link narrows the search rather
+  // than failing it. URLSearchParams already percent-decoded the value;
+  // decoding again would corrupt names and throw on a legitimate literal
+  // like "100%".
+  const queuedRequest = useMemo(() => {
+    const params = new URLSearchParams(queuedQuery ?? "");
+    const namesIn = (param: string): string[] =>
+      params.get(param)?.split(",") ?? [];
+    const from = new Date(params.get("from") ?? "");
+    const to = new Date(params.get("to") ?? "");
+    return {
+      message: params.get(SEARCH_PARAM_NAMES.USER_PROMPT),
+      sources: namesIn("sources"),
+      documentSets: namesIn("documentSets"),
+      tags: namesIn("tags"),
+      skills: namesIn(SEARCH_PARAM_NAMES.SKILLS),
+      // A search sends only the start of a range.
+      rangeFrom:
+        !isNaN(from.getTime()) && !isNaN(to.getTime())
+          ? from.toISOString()
+          : null,
+    };
+  }, [queuedQuery]);
+
+  // Sets and tags are fetched only for a queued query that names them.
+  const { documentSets, isLoading: documentSetsLoading } = useDocumentSets(
+    queuedRequest.documentSets.length > 0
+  );
+  const { tags, isLoading: tagsLoading } = useTags(
+    queuedRequest.tags.length > 0
+  );
+
   const [pendingMessage, setPendingMessage] = useState<ComposedMessage | null>(
     null
   );
@@ -746,7 +801,11 @@ export function useSendChatMessageFromURL({
   // The extension navigating the embedded page without a reload.
   useEffect(() => {
     function onPageChange(event: MessageEvent) {
-      if (event.data.type !== SUBMIT_MESSAGE_TYPES.PAGE_CHANGE) return;
+      // Only the extension that embeds the page may send prompts: a frame
+      // inside it, such as an HTML file preview, must not
+      if (window.parent === window || event.source !== window.parent) return;
+      if (!/^(chrome|moz)-extension:\/\//.test(event.origin)) return;
+      if (event.data?.type !== SUBMIT_MESSAGE_TYPES.PAGE_CHANGE) return;
       try {
         setQueuedQuery(new URL(event.data.href).searchParams.toString());
       } catch (error) {
@@ -773,32 +832,14 @@ export function useSendChatMessageFromURL({
     // chat, so processing earlier would scope nothing and persist nothing.
     if (!toolConfiguration.ready) return;
 
-    const params = new URLSearchParams(queuedQuery);
-    const message = params.get(SEARCH_PARAM_NAMES.USER_PROMPT);
-
-    // Names that match nothing available are dropped, so a stale or
-    // hand-typed link narrows the search rather than failing it.
-    // URLSearchParams already percent-decoded the value; decoding again
-    // would corrupt names and throw on a legitimate literal like "100%".
-    const namesIn = (param: string): string[] =>
-      params.get(param)?.split(",") ?? [];
-
-    const sourceNames = namesIn("sources");
-    const docSetNames = namesIn("documentSets");
-    const tagValues = namesIn("tags");
-
     if (
-      (sourceNames.length > 0 && sourcesLoading) ||
-      (docSetNames.length > 0 && documentSetsLoading) ||
-      (tagValues.length > 0 && tagsLoading)
+      (queuedRequest.sources.length > 0 && sourcesLoading) ||
+      (queuedRequest.documentSets.length > 0 && documentSetsLoading) ||
+      (queuedRequest.tags.length > 0 && tagsLoading)
     ) {
       return;
     }
     setQueuedQuery(null);
-
-    const from = new Date(params.get("from") ?? "");
-    const to = new Date(params.get("to") ?? "");
-    const hasRange = !isNaN(from.getTime()) && !isNaN(to.getTime());
 
     // Only the dimensions the URL names are written; the rest keep what the
     // chat already holds — an agent-viewer hand-off arrives with picks this
@@ -807,41 +848,47 @@ export function useSendChatMessageFromURL({
     // scope, where one wide send does not.
     toolConfiguration.setFilters((current) => ({
       selectedSources:
-        sourceNames.length > 0 && sourcesSettled
+        queuedRequest.sources.length > 0 && sourcesSettled
           ? normalizeSourceSelection(
               configuredSources
-                .filter((source) => sourceNames.includes(source.internalName))
+                .filter((source) =>
+                  queuedRequest.sources.includes(source.internalName)
+                )
                 .map((source) => source.uniqueKey),
               configuredSources.map((source) => source.uniqueKey)
             )
           : current.selectedSources,
       documentSets:
-        docSetNames.length > 0
+        queuedRequest.documentSets.length > 0
           ? documentSets
               .map((ds) => ds.name)
-              .filter((name) => docSetNames.includes(name))
+              .filter((name) => queuedRequest.documentSets.includes(name))
           : current.documentSets,
       tags:
-        tagValues.length > 0
-          ? tags.filter((tag) => tagValues.includes(tag.tag_value))
+        queuedRequest.tags.length > 0
+          ? tags.filter((tag) => queuedRequest.tags.includes(tag.tag_value))
           : current.tags,
-      // A search sends only the start of a range.
-      timeRange: hasRange ? { from: from.toISOString() } : current.timeRange,
+      timeRange:
+        queuedRequest.rangeFrom !== null
+          ? { from: queuedRequest.rangeFrom }
+          : current.timeRange,
     }));
 
     // Dropped before the replace so a refresh does not resend.
+    const params = new URLSearchParams(queuedQuery);
     params.delete(SEARCH_PARAM_NAMES.SEND_ON_LOAD);
     navigation.go(`?${params.toString()}`, { replace: true, scroll: false });
 
-    if (message)
+    if (queuedRequest.message)
       setPendingMessage({
-        message,
-        mentions: namesIn(SEARCH_PARAM_NAMES.SKILLS).map(
+        message: queuedRequest.message,
+        mentions: queuedRequest.skills.map(
           (name): Mention => ({ type: "skill", name })
         ),
       });
   }, [
     queuedQuery,
+    queuedRequest,
     sourcesLoading,
     sourcesSettled,
     documentSetsLoading,
@@ -865,4 +912,185 @@ export function useSendChatMessageFromURL({
       deepResearch,
     });
   }, [pendingMessage, onSubmit, currentMessageFiles, deepResearch]);
+}
+
+// A chat's loads of its file list and its message tree
+export interface PublishedFilesSource {
+  loadedPublishedFiles: LoadedPublishedFiles;
+  messageTree: MessageTreeState;
+}
+
+const NO_PUBLISHED_FILES: PublishedFile[] = [];
+// The files of each message tree, keyed by the loads they came from
+const publishedFilesByTree = new WeakMap<
+  MessageTreeState,
+  { loaded: LoadedPublishedFiles; files: PublishedFile[] }
+>();
+
+/**
+ * The files the model published in a chat (`chatPublishedFiles`), built once
+ * per message tree and loads.
+ */
+export function publishedFilesOf(
+  source: PublishedFilesSource | undefined | null
+): PublishedFile[] {
+  if (!source) return NO_PUBLISHED_FILES;
+  const { loadedPublishedFiles: loaded, messageTree } = source;
+  const cached = publishedFilesByTree.get(messageTree);
+  if (cached && cached.loaded === loaded) return cached.files;
+  const files = chatPublishedFiles(loaded, messageTree);
+  publishedFilesByTree.set(messageTree, { loaded, files });
+  return files;
+}
+
+/**
+ * The chat's background agents, by the newest response that started them.
+ * They load once the chat's status does, again when it changes whether agents
+ * are active or which response is newest, and poll while agents are active.
+ * The status polls as the queue's does, also for chats without a queue, and
+ * while a reply streams (`streaming`), which can start agents.
+ */
+export function useChatSubagents(
+  sessionId: string,
+  streaming: boolean
+): ChatSubagent[] {
+  const { data: status } = useSWR<ChatSessionStatus, Error>(
+    SWR_KEYS.chatSessionStatus(sessionId),
+    errorHandlingFetcher,
+    {
+      // A number while a reply streams: each streamed packet renders the
+      // caller again, and a new function would restart SWR's timer
+      refreshInterval: streaming
+        ? SERVER_WORK_POLL_MS
+        : (current) => statusPollInterval(current),
+      onErrorRetry: skipRetryOnAuthError,
+    }
+  );
+  const active = status?.has_active_subagents ?? false;
+  const url = SWR_KEYS.chatSessionAgents(sessionId);
+  const { data } = useSWR<ChatSubagent[], Error>(
+    status ? [url, active, status.latest_response_id] : null,
+    () => errorHandlingFetcher<ChatSubagent[]>(url),
+    {
+      refreshInterval: active ? SERVER_WORK_POLL_MS : 0,
+      keepPreviousData: true,
+      onErrorRetry: skipRetryOnAuthError,
+    }
+  );
+  return data ?? [];
+}
+
+/**
+ * The files the model published in a chat: the open chat in the store, or a
+ * chat that the page holds, such as a shared chat. The array stays the same
+ * while its content does, so a packet that publishes nothing re-renders
+ * nothing.
+ */
+export function usePublishedFiles(
+  chat: "current" | PublishedFilesSource | null
+): PublishedFile[] {
+  return useChatSessionStore(
+    useShallow((state) =>
+      publishedFilesOf(
+        chat === "current"
+          ? state.sessions.get(state.currentSessionId ?? "")
+          : chat
+      )
+    )
+  );
+}
+
+export interface ChatExportMenu {
+  /** One row per format, for a menu that lists the formats itself. */
+  exportItems: DropdownAction[];
+  /** An "Export As…" row that opens the formats in a view of their own. */
+  exportMenuItem: DropdownAction;
+}
+
+interface ChatExportOption {
+  format: ChatExportFormat;
+  icon: IconFunctionComponent;
+  /** The row's title in a menu that lists the formats itself. */
+  title: string;
+  /** The row's title in the "Export As…" view. */
+  viewTitle: string;
+}
+
+/**
+ * Menu rows that download a chat's transcript. A failed export shows a toast.
+ * Without a session the rows do nothing.
+ */
+export function useChatExportMenu(
+  chatSession: ChatSession | null
+): ChatExportMenu {
+  const t = useTranslations("chat.export");
+
+  async function exportAs(format: ChatExportFormat) {
+    if (!chatSession) return;
+    try {
+      await exportChatSession(
+        chatSession.id,
+        chatSession.name || UNNAMED_CHAT,
+        format
+      );
+    } catch (error) {
+      console.error("Failed to export chat:", error);
+      toast.error(t("failed.message"));
+    }
+  }
+
+  const options: ChatExportOption[] = [
+    {
+      format: "markdown",
+      icon: SvgHash,
+      title: t("asMarkdown.label"),
+      viewTitle: t("markdown.label"),
+    },
+    {
+      format: "text",
+      icon: SvgFileText,
+      title: t("asPlaintext.label"),
+      viewTitle: t("plaintext.label"),
+    },
+  ];
+
+  return {
+    exportItems: options.map(
+      ({ format, icon, title }): DropdownAction => ({
+        kind: "action",
+        id: `export-${format}`,
+        icon,
+        title,
+        onSelect: () => void exportAs(format),
+      })
+    ),
+    exportMenuItem: {
+      kind: "action",
+      id: "export",
+      icon: SvgDownload,
+      title: t("menu.label"),
+      onSelect: (views) =>
+        views.push({
+          key: "export",
+          items: [
+            {
+              kind: "action",
+              id: "back",
+              icon: SvgChevronLeft,
+              title: t("menu.label"),
+              onSelect: (backViews) => backViews.pop(),
+            },
+            ...options.map(
+              ({ format, icon, viewTitle }): DropdownAction => ({
+                kind: "action",
+                id: `export-${format}`,
+                icon,
+                title: viewTitle,
+                onSelect: () => void exportAs(format),
+              })
+            ),
+          ],
+        }),
+    },
+  };
 }

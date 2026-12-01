@@ -95,9 +95,14 @@ strategies in `onyx/auth/users.py`. A Redis session value records its own
 expiry. Logout overwrites it with a tombstone
 (`auth/session_tokens.py:build_session_tombstone_value`). The cookie lives a
 grace period past the session, so a dead token still arrives and
-`classify_session_token_value` can name the reason. The web client
-(`web/src/lib/auth/hooks.ts:useSessionWatcher`) turns that 403 into the
-session-ended message.
+`classify_session_token_value` can name the reason. With the Redis backend
+only, a token whose value is missing or unreadable gets
+`SESSION_UNRECOGNIZED`, and the response also expires the cookie, so the
+browser stops sending it (`build_session_rejection_error`). When anonymous
+access is on, the anonymous fallback expires that cookie the same way
+(`clear_unrecognized_session_cookie`). The web client
+(`web/src/lib/auth/hooks.ts:useSessionWatcher`) turns the `SESSION_*` 403
+into the session-ended message.
 
 **SSO.** `SSOProvider` rows hold the OIDC, Google and SAML settings. Login
 routes load the row on each request (`server/oidc_multi.py`,
@@ -242,11 +247,14 @@ unknown emails, so that access is ready at signup ([[permission-sync]]).
     writes the user, and `_invalidate_license_cache_after_seat_change` after a
     seat change ([[billing#seat-lock-before-write]],
     [[billing#two-seat-counts]]).
-13. `logout-clears-craft-storage` **Logout clears Craft browser storage by
-    prefix.** `web/src/lib/users/svc.ts:logout` removes every `sessionStorage`
-    key that starts with `onyx:craft:` or `onyx:draft:craft:` and clears the
-    Craft thumbnail cache. New Craft browser storage must use the
-    `onyx:craft:` prefix, or it survives logout ([[craft-frontend]]).
+13. `logout-clears-craft-storage` **Logout clears Craft and chat panel
+    browser storage by prefix.** `web/src/lib/users/svc.ts:logout` removes
+    every `sessionStorage` key that starts with `onyx:craft:`,
+    `onyx:draft:craft:` or `onyx:chat:output-panel:v1:` (the chat's right panel
+    width, `web/src/lib/chat/rightPanel.ts:CHAT_PANEL_STORAGE_PREFIX`) and
+    clears the Craft thumbnail cache. New Craft browser storage must use the
+    `onyx:craft:` prefix, or it survives logout ([[craft-frontend]],
+    [[chat-frontend]]).
 
 ---
 
@@ -259,6 +267,10 @@ unknown emails, so that access is ready at signup ([[permission-sync]]).
   the `CONFLICT` body lists them. The delete dialog transfers all of them to
   one user through `POST /manage/admin/transfer-private-plugins`, then
   deletes. Published plugins stay with no author ([[skills#plugin-tables]]).
+  A personal GitHub marketplace of the user is removed with its plugins
+  (copies of the repository); `delete_user_from_db__no_commit` returns a
+  `UserDeleteCleanup` that `finish_user_delete` runs after the commit
+  ([[skills#github-marketplaces]]).
 - **Anonymous access can turn itself off.** `auth/users.py` reads
   `anonymous_user_enabled` from the same cache key as the settings store, and
   the key expires ([[chat-preferences]] Known issues).

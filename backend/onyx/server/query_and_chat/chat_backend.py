@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from onyx.access.access import user_can_access_chat_file
-from onyx.agents.models import MessageDelivery, RunStatus
+from onyx.agents.models import MessageDelivery, RunFailureKind, RunStatus
 from onyx.auth.api_key import get_hashed_api_key_from_request
 from onyx.auth.pat import get_hashed_pat_from_request
 from onyx.auth.permissions import require_permission
@@ -34,7 +34,6 @@ from onyx.chat.chat_processing_checker import (
     stop_current_turn,
 )
 from onyx.chat.chat_utils import (
-    convert_chat_history_basic,
     create_chat_session_from_request,
 )
 from onyx.chat.errors import unhandled_stream_error
@@ -64,6 +63,7 @@ from onyx.chat.run_store import (
     request_response_stop,
     stop_response,
 )
+from onyx.chat.session_naming import name_chat_session
 from onyx.chat.stop_signal_checker import request_stop
 from onyx.chat.stream_buffer import StreamChunkRead, read_stream_chunks
 from onyx.chat.tool_approvals import action_now_blocked
@@ -90,7 +90,6 @@ from onyx.db.approval_request import (
 from onyx.db.chat import (
     add_chat_session__no_commit,
     add_chats_to_session_from_slack_thread,
-    create_chat_history_chain,
     delete_all_chat_sessions_for_user,
     delete_chat_session,
     duplicate_chat_session_for_user_from_slack,
@@ -98,6 +97,7 @@ from onyx.db.chat import (
     get_chat_message,
     get_chat_message_page_ids,
     get_chat_messages_by_session,
+    get_chat_published_files,
     get_chat_session_by_id,
     get_chat_sessions_by_user,
     get_fork_origin_for_owner,
@@ -125,13 +125,17 @@ from onyx.db.chat_inputs import (
     submit_human_message__no_commit,
     withdraw_human_message__no_commit,
 )
-from onyx.db.chat_response import load_chat_approvals, waiting_approval_reply_ids
+from onyx.db.chat_response import (
+    load_chat_approvals,
+    load_child_responses,
+    waiting_approval_reply_ids,
+)
 from onyx.db.chat_search import search_chat_sessions
+from onyx.db.chat_subagents import load_session_agent_metadata
 from onyx.db.engine.sql_engine import get_session, get_session_with_current_tenant
 from onyx.db.enums import (
     ApprovalDecidedVia,
     ApprovalDecision,
-    LLMModelFlowType,
     Permission,
     QuestionAnsweredVia,
     QuestionOutcome,
@@ -143,7 +147,6 @@ from onyx.db.incognito import (
     mark_incognito_user_files_deleting,
 )
 from onyx.db.models import (
-    ChatMessage,
     ChatSessionSharedStatus,
     Persona,
     User,
@@ -168,7 +171,6 @@ from onyx.file_store.serving import (
 from onyx.integrations.models import ApprovalMode
 from onyx.llm.constants import LlmProviderNames
 from onyx.llm.factory import (
-    get_default_utility_llm,
     get_llm_for_persona,
     get_llm_token_counter,
 )
@@ -177,11 +179,8 @@ from onyx.llm.models import (
     ReasoningEffort,
     parse_user_selectable_reasoning_effort,
 )
-from onyx.llm.override_models import LLMOverride
 from onyx.secondary_llm_flows.chat_session_naming import (
     DEFAULT_CHAT_SESSION_NAME,
-    generate_chat_session_name,
-    get_fallback_chat_session_name,
 )
 from onyx.server.api_key_usage import check_api_key_usage
 from onyx.server.features.action_policies.models import ApprovalChoice
@@ -210,6 +209,7 @@ from onyx.server.query_and_chat.models import (
     ChatSessionsResponse,
     ChatSessionSummary,
     ChatSessionUpdateRequest,
+    ChatSubagent,
     CurrentStreamInfo,
     ForkChatSessionRequest,
     ForkChatSessionResponse,
@@ -236,17 +236,15 @@ from onyx.server.query_and_chat.streaming_models import (
     heartbeat_packet,
 )
 from onyx.server.query_and_chat.token_limit import (
-    check_model_spend_limits,
     check_token_rate_limits,
 )
 from onyx.server.usage_limits import (
-    check_llm_cost_limit_for_provider,
     check_usage_and_raise,
     is_usage_limits_enabled,
 )
 from onyx.server.utils import get_json_line
 from onyx.tools.models import ToolOptions
-from onyx.tracing.framework.create import ChatTraceMetadata, ensure_trace
+from onyx.tools.tool_implementations.subagents.models import ChatConfiguration
 from onyx.utils.headers import get_relevant_headers
 from onyx.utils.logger import setup_logger
 from onyx.utils.postgres_sanitization import sanitize_string
@@ -265,7 +263,6 @@ def _get_available_tokens_for_persona(
     persona: Persona,
     db_session: Session,
     user: User,
-    llm_override: LLMOverride | None = None,
 ) -> int:
     def _get_non_reserved_input_tokens(
         model_max_input_tokens: int,
@@ -282,7 +279,7 @@ def _get_available_tokens_for_persona(
             - default_reserved_tokens
         )
 
-    llm = get_llm_for_persona(persona=persona, user=user, llm_override=llm_override)
+    llm = get_llm_for_persona(persona=persona, user=user, user_defaults=None)
     token_counter = get_llm_token_counter(llm)
 
     if persona.replace_base_system_prompt and persona.system_prompt:
@@ -571,7 +568,6 @@ def get_chat_session(
             if before_message_id is None
             else (),
         )
-
     session_messages = get_chat_messages_by_session(
         chat_session_id=session_id,
         user_id=user_id,
@@ -601,15 +597,25 @@ def get_chat_session(
     chat_approvals = load_chat_approvals(
         db_session, session_id, [msg.id for msg in responses]
     )
+    child_responses = load_child_responses(db_session, responses)
     replay_packet_lists: list[list[Packet]] = [
         translate_assistant_message_to_packets(
             chat_message=msg,
             tools_by_id=tools_by_id,
             chat_approvals=chat_approvals,
+            child_responses=child_responses,
             db_session=db_session,
         )
         for msg in responses
     ]
+    # The client keeps the list from a latest-page load, and the shared view
+    # from its full load; an older page does not need it. Read after the
+    # replay, so the list holds every file that a replayed call published.
+    published_files = (
+        get_chat_published_files(session_id, db_session)
+        if before_message_id is None and (limit is not None or is_shared)
+        else None
+    )
     if is_shared:
         # A shared view shows no skills the owner picked: not on questions and
         # not on messages accepted during a response.
@@ -658,6 +664,7 @@ def get_chat_session(
         is_processing=is_processing,
         incognito=chat_session.incognito_record_mode is not None,
         has_older_messages=has_older_messages,
+        published_files=published_files,
         # Only the owner's composer reads the options; a shared view shows none.
         tool_options=chat_session.tool_options
         if user_id is not None and chat_session.user_id == user_id
@@ -731,66 +738,6 @@ def create_new_chat_session(
     )
 
 
-def _generate_or_fallback_chat_session_name(
-    chat_history: list[ChatMessage],
-    request: Request,
-    user: User,
-    chat_session_id: UUID,
-    persona: Persona | None,
-    llm_override: LLMOverride | None,
-) -> str:
-    user_id = user.id
-    fallback_name = get_fallback_chat_session_name(chat_history)
-    max_tokens_for_naming = 3000
-
-    try:
-        check_token_rate_limits(user)
-        additional_headers = get_relevant_headers(
-            request.headers, LITELLM_PASS_THROUGH_HEADERS
-        )
-        llm = get_default_utility_llm(
-            additional_headers=additional_headers,
-            flow_type=LLMModelFlowType.CHAT_NAMING,
-        )
-        if llm is None:
-            llm = get_llm_for_persona(
-                persona=persona,
-                user=user,
-                llm_override=llm_override,
-                additional_headers=additional_headers,
-            )
-            with get_session_with_current_tenant() as db_session:
-                check_llm_cost_limit_for_provider(
-                    db_session=db_session,
-                    tenant_id=get_current_tenant_id(),
-                    llm_provider_api_key=llm.config.api_key,
-                )
-            check_model_spend_limits(user, llm.config.model_configuration_id)
-
-        token_counter = get_llm_token_counter(llm)
-        simple_chat_history = convert_chat_history_basic(
-            chat_history=chat_history,
-            token_counter=token_counter,
-            max_individual_message_tokens=max_tokens_for_naming,
-            max_total_tokens=max_tokens_for_naming,
-        )
-        with ensure_trace(
-            "chat_session_naming",
-            group_id=str(chat_session_id),
-            metadata=ChatTraceMetadata(
-                chat_session_id=str(chat_session_id),
-                user_id=str(user_id) if user_id else None,
-            ).model_dump(),
-        ):
-            return generate_chat_session_name(
-                chat_history=simple_chat_history,
-                llm=llm,
-            )
-    except Exception as error:
-        logger.warning("Failed to generate chat session name: %s", error)
-        return fallback_name
-
-
 @router.put("/rename-chat-session")
 def rename_chat_session(
     rename_req: ChatRenameRequest,
@@ -813,42 +760,28 @@ def rename_chat_session(
         # reporting the requested one would show a rename that did not happen.
         return RenameChatSessionResponse(new_name=chat_session.description or "")
 
-    # Close the read session before the LLM's multi-second generation window.
     with get_session_with_current_tenant() as db_session:
         chat_session = get_chat_session_by_id(
             chat_session_id=chat_session_id,
             user_id=user_id,
             db_session=db_session,
-            eager_load_persona=True,
         )
         # Auto-naming derives a title from the conversation and writes it to the
         # session row. A non-persisting incognito mode keeps no content in
         # Postgres, so it keeps the fallback name and skips the LLM call.
         if not record_mode_persists_content(chat_session.incognito_record_mode):
             return RenameChatSessionResponse(new_name=DEFAULT_CHAT_SESSION_NAME)
-        full_history = create_chat_history_chain(
+
+    # Returns a saved name, including one the chat turn is still generating.
+    return RenameChatSessionResponse(
+        new_name=name_chat_session(
             chat_session_id=chat_session_id,
-            db_session=db_session,
+            user=user,
+            additional_headers=get_relevant_headers(
+                request.headers, LITELLM_PASS_THROUGH_HEADERS
+            ),
         )
-        session_override = chat_session.llm_override
-    new_name = _generate_or_fallback_chat_session_name(
-        chat_history=full_history,
-        request=request,
-        user=user,
-        chat_session_id=chat_session_id,
-        persona=chat_session.persona,
-        llm_override=session_override,
     )
-
-    with get_session_with_current_tenant() as db_session:
-        update_chat_session(
-            db_session=db_session,
-            user_id=user_id,
-            chat_session_id=chat_session_id,
-            description=new_name,
-        )
-
-    return RenameChatSessionResponse(new_name=new_name)
 
 
 @router.patch("/chat-session/{session_id}")
@@ -1379,53 +1312,6 @@ def get_max_document_tokens(
     )
 
 
-class AvailableContextTokensResponse(BaseModel):
-    available_tokens: int
-
-
-@router.get("/available-context-tokens/{session_id}")
-def get_available_context_tokens_for_session(
-    session_id: UUID,
-    model_configuration_id: int | None = None,
-    user: User = Depends(current_chat_accessible_user),
-    db_session: Session = Depends(get_session),
-) -> AvailableContextTokensResponse:
-    """Return available context tokens for a chat session based on its persona.
-
-    ``model_configuration_id`` selects the model the user currently has picked
-    for the session — without it the budget reflects the persona/global
-    default model, which can differ after a mid-session model switch.
-    """
-
-    try:
-        chat_session = get_chat_session_by_id(
-            chat_session_id=session_id,
-            user_id=user.id,
-            db_session=db_session,
-            is_shared=False,
-            include_deleted=False,
-        )
-    except ValueError:
-        raise OnyxError(OnyxErrorCode.NOT_FOUND, "Chat session not found")
-
-    if not chat_session.persona:
-        raise OnyxError(OnyxErrorCode.BAD_REQUEST, "Chat session has no persona")
-
-    llm_override = (
-        LLMOverride(model_configuration_id=model_configuration_id)
-        if model_configuration_id is not None
-        else None
-    )
-    available = _get_available_tokens_for_persona(
-        persona=chat_session.persona,
-        user=user,
-        db_session=db_session,
-        llm_override=llm_override,
-    )
-
-    return AvailableContextTokensResponse(available_tokens=available)
-
-
 """Endpoints for chat seeding"""
 
 
@@ -1682,6 +1568,39 @@ def get_chat_session_processing_status(
             get_relevant_headers(request.headers, CUSTOM_TOOL_PASS_THROUGH_HEADERS),
         )
     return status
+
+
+@router.get("/chat-session/{session_id}/agents")
+def get_chat_session_agents(
+    session_id: UUID,
+    user: User = Depends(
+        require_permission(Permission.READ_CHAT, allow_anonymous=True)
+    ),
+) -> list[ChatSubagent]:
+    """The background agents on the selected branch, newest first."""
+    with get_session_with_current_tenant() as db_session:
+        try:
+            get_chat_session_by_id(
+                chat_session_id=session_id, user_id=user.id, db_session=db_session
+            )
+        except ValueError as error:
+            raise OnyxError(OnyxErrorCode.SESSION_NOT_FOUND) from error
+        selected, branch = get_selected_branch(db_session, session_id)
+    if selected is None:
+        return []
+    return [
+        ChatSubagent(
+            id=UUID(agent.id),
+            path=agent.path,
+            status=agent.status,
+            stopped_by_user=agent.failure_kind == RunFailureKind.STOPPED_BY_USER,
+        )
+        for agent in load_session_agent_metadata(
+            selected.id, branch=branch, include_root=False
+        )
+        # `spawn_agent` children; Deep Research workers run in the foreground
+        if isinstance(agent.restoration_config, ChatConfiguration)
+    ]
 
 
 @router.get("/chat-session/{session_id}/resume-stream", tags=PUBLIC_API_TAGS)

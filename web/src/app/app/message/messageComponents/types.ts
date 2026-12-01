@@ -18,7 +18,7 @@ export enum RenderType {
 
 /**
  * Controls whether a renderer expects to be wrapped by timeline UI.
- * - timeline: parent should render StepContainer around the result.
+ * - timeline: parent should render RunStep around the result.
  * - content: renderer already contains its own layout (headers/containers).
  */
 export type TimelineLayout = "timeline" | "content";
@@ -42,10 +42,18 @@ export interface FullChatState {
 export interface RendererResult {
   icon: IconFunctionComponent | null;
   /** The header while the step runs, and after it fails or is stopped. */
-  status: string | null;
+  status: string | RichStr | null;
   /** The header once the step is done. Defaults to `status`. */
   doneStatus?: string | RichStr | null;
-  content: JSX.Element;
+  /**
+   * The header's identity: a new key swaps the header through an animation,
+   * and a new header with the same key updates in place. Defaults to the
+   * header's text; a live header that changes often keeps one key.
+   */
+  statusKey?: string;
+  /** The step's body; `null` while it has nothing to show, so the step
+   *  cannot open onto an empty body. */
+  content: JSX.Element | null;
 
   // can be used to override the look on the "expanded" view
   // used for things that should just show text w/o an icon or header
@@ -73,8 +81,6 @@ export type MessageRenderer<
   packets: T[];
   /** Tool calls nested under the step, ordered by sub_turn_index */
   nestedCalls: NestedCall[];
-  /** Every packet of the step, nested calls included, in stream order */
-  streamPackets: Packet[];
   state: S;
   /** Node id for the message currently being rendered */
   messageNodeId?: number;

@@ -180,16 +180,28 @@ class ToolStubs(BaseModel):
         return {TOOL_SEARCH_FUNCTION: self.tool_index.tool_search}
 
     @property
-    def deferred_namespaces(self) -> list[str]:
-        """The namespaces of the deferred functions, in name order."""
-        return sorted(
-            {
-                namespace
-                for function in self.functions.values()
-                if function.deferred
-                and (namespace := function.tool.code_mode_function_name.namespace)
-            }
-        )
+    def deferred_namespaces(self) -> dict[str, str | None]:
+        """Each namespace of the deferred functions and its description:
+        the built-in namespaces in name order, then those of integrations
+        (MCP servers), in name order. The tools of one namespace share its
+        owner's description."""
+        namespaces: dict[str, tuple[bool, str | None]] = {}
+        for function in self.functions.values():
+            name = function.tool.code_mode_function_name
+            if function.deferred and name.namespace is not None:
+                namespaces.setdefault(
+                    name.namespace,
+                    (
+                        function.tool.integration_action is not None,
+                        name.namespace_description,
+                    ),
+                )
+        return {
+            namespace: description
+            for namespace, (_, description) in sorted(
+                namespaces.items(), key=lambda item: (item[1][0], item[0])
+            )
+        }
 
     @property
     def has_deferred_functions_without_namespace(self) -> bool:
@@ -850,22 +862,30 @@ def tool_arguments(function: ToolFunction, kwargs: Mapping[str, object]) -> Json
 
 
 def program_value(function: ToolFunction, result: ToolResult) -> object:
-    """The value a program receives for a tool result; raises RuntimeError for errors."""
+    """The value a program receives for a tool result, from its full value
+    when it has one; raises RuntimeError for errors."""
     kind = function.result.kind
+    full = result.full_value
+    text = full if isinstance(full, str) else result.content
     if kind is CodeModeResultKind.TEXT and not result.is_error:
-        return result.content
+        return text
     if kind is CodeModeResultKind.DETAILS and not result.is_error:
         model = function.result.model
-        if model is None or not isinstance(result.details, model):
+        details = full if isinstance(full, BaseModel) else result.details
+        if model is None or not isinstance(details, model):
             raise RuntimeError(
                 result.content or f"{function.function_name} returned no details"
             )
-        return as_base(result.details, model).model_dump(mode="json")
-    try:
-        value: object = json.loads(result.content)
-        parsed = True
-    except ValueError:
-        value, parsed = result.content, False
+        return as_base(details, model).model_dump(mode="json")
+    value: object
+    if isinstance(full, BaseModel):
+        value, parsed = full.model_dump(mode="json"), True
+    else:
+        try:
+            value = json.loads(text)
+            parsed = True
+        except ValueError:
+            value, parsed = text, False
     if result.is_error:
         # A `{"error": text}` object raises its text.
         error = value.get("error") if isinstance(value, dict) else None

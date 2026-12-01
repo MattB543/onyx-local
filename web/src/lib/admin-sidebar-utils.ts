@@ -32,7 +32,6 @@ export type AdminNavItemId =
   | "skills"
   | "customAnalytics"
   | "agents"
-  | "plugins"
   | "integrations"
   | "indexingStatus"
   | "connectors"
@@ -55,6 +54,7 @@ export type AdminNavItemId =
   | "queryHistory"
   | "tracing"
   | "exportLogs"
+  | "serviceStatus"
   | "upgradePlan";
 
 /**
@@ -92,7 +92,6 @@ export const NAV_ITEM_IDS: Record<
   SKILLS: "skills",
   CUSTOM_ANALYTICS: "customAnalytics",
   AGENTS: "agents",
-  PLUGINS: "plugins",
   INTEGRATIONS: "integrations",
   INDEXING_STATUS: "indexingStatus",
   CONNECTORS: "connectors",
@@ -119,6 +118,7 @@ export const NAV_ITEM_IDS: Record<
   QUERY_HISTORY: "queryHistory",
   TRACING: "tracing",
   EXPORT_LOGS: "exportLogs",
+  SERVICE_STATUS: "serviceStatus",
   STANDARD_ANSWERS: null,
   DOCUMENTS: null,
   PERFORMANCE: null,

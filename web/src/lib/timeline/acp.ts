@@ -62,8 +62,6 @@ export type OnyxToolType =
   | "memory"
   | "deep_research_plan"
   | "research_agent"
-  | "coding_agent"
-  | "bash"
   // Fork: the CRM tools and Calendar Search.
   | "crm"
   | "calendar_search";

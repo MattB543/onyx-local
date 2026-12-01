@@ -7,13 +7,13 @@ links are still served from indexed documents, nothing is fetched from the
 live internet.
 """
 
+from collections.abc import Callable
 from contextlib import nullcontext
 from unittest.mock import MagicMock
 
 import pytest
 
 from onyx.agents.runtime import Agent
-from onyx.context.search.models import InferenceSection
 from onyx.llm.interfaces import GenerationContext
 from onyx.llm.models import AssistantMessage, ToolCall, ToolResultMessage
 from onyx.tools.models import CapabilityEntry, ToolContext, ToolOptions
@@ -21,6 +21,7 @@ from onyx.tools.tool_constructor import should_disable_open_url_web_fetch
 from onyx.tools.tool_implementations.open_url.models import FailedFetch
 from onyx.tools.tool_implementations.open_url.open_url_tool import (
     WEB_FETCH_DISABLED_REASON,
+    OpenedPage,
     OpenURLTool,
 )
 from onyx.tools.tool_implementations.web_search.web_search_tool import WebSearchTool
@@ -123,8 +124,10 @@ def test_open_url_without_content_reports_an_error(
     url = "https://example.com"
 
     def fetch_nothing(
-        _urls: list[str], _url_snippet_map: dict[str, str]
-    ) -> tuple[list[InferenceSection], list[FailedFetch]]:
+        _urls: list[str],
+        _url_snippet_map: dict[str, str],
+        _on_page: Callable[[str, OpenedPage], None] | None = None,
+    ) -> tuple[list[OpenedPage], list[FailedFetch]]:
         return [], [FailedFetch(url=url, failure_reason="blocked")]
 
     monkeypatch.setattr(tool, "_fetch_web_content", fetch_nothing)

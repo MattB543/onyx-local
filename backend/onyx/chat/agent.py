@@ -14,6 +14,7 @@ from onyx.agents.models import (
     StepResult,
     ToolCallContext,
     ToolResultAmendment,
+    ToolResultContext,
 )
 from onyx.agents.runtime import Agent, RestorableFeature
 from onyx.chat.citation_processor import DynamicCitationProcessor
@@ -51,8 +52,8 @@ from onyx.configs.chat_configs import (
 )
 from onyx.context.models import UserMemoryContext
 from onyx.file_store.models import ExtractedContextFiles, FileToolMetadata
-from onyx.llm.factory import get_llm_token_counter
 from onyx.llm.interfaces import LLM, GenerationContext, LLMUserIdentity
+from onyx.llm.model_request import estimate_text_tokens
 from onyx.llm.models import (
     AssistantMessage,
     GenerationOptions,
@@ -73,8 +74,15 @@ from onyx.tools.constants import PYTHON_TOOL_NAME
 from onyx.tools.file_snapshot import SavedChatFile, SavedContextFiles
 from onyx.tools.interface import Tool
 from onyx.tools.models import ChatFile, ToolContext, ToolPreference
-from onyx.tools.tool_implementations.code_mode.code_mode_tool import with_code_mode
+from onyx.tools.tool_implementations.code_mode.code_mode_tool import (
+    CodeModeTool,
+    WaitCodeTool,
+    with_code_mode,
+)
 from onyx.tools.tool_implementations.question.question_tool import QuestionTool
+from onyx.tools.tool_implementations.sandbox.sandbox_tools import SandboxTool
+from onyx.tools.tool_implementations.sandbox.spill import spill_large_result
+from onyx.tools.tool_implementations.sandbox.turn import SandboxTurn
 from onyx.tools.tool_implementations.search.models import SearchContext
 from onyx.tools.tool_implementations.search.search_tool import (
     SearchTool,
@@ -114,7 +122,6 @@ class ChatAgent(Agent, RestorableFeature):
         persona: PersonaPromptConfig | None,
         user_memory_context: UserMemoryContext | None,
         llm: LLM,
-        token_counter: Callable[[str], int],
         preferred_tool: ToolPreference | None = None,
         user_identity: LLMUserIdentity | None = None,
         chat_files: list[ChatFile] | None = None,
@@ -153,14 +160,10 @@ class ChatAgent(Agent, RestorableFeature):
         self.custom_agent_prompt = custom_agent_prompt
         self.additional_context = additional_context
         self.context_files = context_files.model_copy(deep=True)
-        self.token_counter = token_counter
         self.file_metadata = all_injected_file_metadata
         # The tools the chat is configured with; restored and child agents receive
         # them, and code mode applies per agent.
         self.configured_tools = list(tools)
-        self.skills_catalog_message = skills_catalog_message(
-            self.configured_tools, llm.config.max_input_tokens
-        )
         self.code_mode = code_mode
         # Each agent instance has its own cells, so a restored run has none open;
         # a later run of this instance reopens them at its first step.
@@ -168,6 +171,14 @@ class ChatAgent(Agent, RestorableFeature):
             with_code_mode(self.configured_tools)
             if code_mode
             else (list(self.configured_tools), None)
+        )
+        code_tool = next(
+            (t for t in self.application_tools if isinstance(t, CodeModeTool)), None
+        )
+        self.skills_catalog_message = skills_catalog_message(
+            self.configured_tools,
+            llm.config.max_input_tokens,
+            str if code_tool is None else code_tool.called_name,
         )
         # Programs batch tool calls, so code mode gets its own cap when it applies.
         self.max_steps = (
@@ -181,8 +192,19 @@ class ChatAgent(Agent, RestorableFeature):
         self.started = time.monotonic()
         self.preferred_tool = _offered_preference(preferred_tool, self.configured_tools)
         self.chat_files = list(chat_files or [])
-        # Only the Python tool reads the files of found documents.
-        self.stages_files = any(
+        # Restored agents and subagents receive the configured tools, so the
+        # sandbox tools give each of them the chat's sandbox turn.
+        self._sandbox_turn = next(
+            (
+                tool.turn
+                for tool in self.configured_tools
+                if isinstance(tool, SandboxTool)
+            ),
+            None,
+        )
+        # Only the Python tool reads the files of found documents; a sandbox
+        # chat copies them into the VM instead.
+        self.stages_files = self._sandbox_turn is None and any(
             tool.name == PYTHON_TOOL_NAME for tool in self.configured_tools
         )
         self.citation_processor = DynamicCitationProcessor(
@@ -240,6 +262,18 @@ class ChatAgent(Agent, RestorableFeature):
             ]
         if question_tool is not None and not is_subagent:
             self.application_tools = [*self.application_tools, question_tool]
+        # The root agent's sandbox and code mode results end with the file
+        # copy status line when it changed. Subagents and the calls inside a
+        # code mode program never read it, so they cannot use it up.
+        self._file_status_tools = (
+            frozenset(
+                tool.name
+                for tool in self.application_tools
+                if isinstance(tool, (SandboxTool, CodeModeTool, WaitCodeTool))
+            )
+            if self._sandbox_turn is not None and not is_subagent
+            else frozenset()
+        )
         super().__init__(
             llm,
             tools=[tool.bind(self._tool_context) for tool in self.application_tools],
@@ -256,9 +290,37 @@ class ChatAgent(Agent, RestorableFeature):
                 flow=LLMFlow.CHAT_RESPONSE, user_identity=user_identity
             ),
             after_tool_call=self._finalize_tool,
+            # In a chat with a sandbox, large results go to a file in the VM.
+            prepare_tool_result=partial(
+                self._prepare_sandbox_result, self._sandbox_turn
+            )
+            if self._sandbox_turn is not None
+            else None,
             on_finish=None if self.code_cells is None else self._finished_cells,
             on_suspend=None if self.code_cells is None else self._suspended_cells,
             on_drained=on_drained,
+        )
+
+    def _prepare_sandbox_result(
+        self, turn: SandboxTurn, context: ToolResultContext
+    ) -> ToolResult:
+        """Spill a large result, then add the file copy status line to a
+        successful result that the root model gets. An amendment or a failed
+        result gets no status line; the line waits for the next result."""
+        result = spill_large_result(
+            turn, context, code_mode=self.code_cells is not None
+        )
+        if (
+            context.amended
+            or result.is_error
+            or not any(call.name in self._file_status_tools for call in context.calls)
+        ):
+            return result
+        line = None if turn.file_copies is None else turn.file_copies.status.line()
+        if line is None:
+            return result
+        return result.model_copy(
+            update={"content": f"{result.content}\n\n{line}", "estimated_tokens": None}
         )
 
     def capture_state(self) -> ChatFeatureState:
@@ -349,6 +411,10 @@ class ChatAgent(Agent, RestorableFeature):
             chat_files=list(self.chat_files),
             url_snippet_map=extract_url_snippet_map(self.gathered_documents),
             inject_memories_in_prompt=self.inject_memories,
+            python_stages_search_files=self.stages_files,
+            sandbox_search_files=self._sandbox_turn.search_files.offer
+            if self._sandbox_turn is not None
+            else None,
         )
 
     def _prepare_step(self, state: StepInput) -> PreparedStep:
@@ -443,7 +509,7 @@ class ChatAgent(Agent, RestorableFeature):
                     doc.document_id: number
                     for number, doc in self.initial_citations.items()
                 },
-                token_counter=self.token_counter,
+                token_counter=estimate_text_tokens,
                 all_injected_file_metadata=dict(self.file_metadata)
                 if self.file_metadata
                 else None,
@@ -496,8 +562,8 @@ class ChatAgent(Agent, RestorableFeature):
     def _suspended_cells(
         self, results: list[ToolResultMessage]
     ) -> list[ToolResultAmendment]:
-        """Stop the response's open cells when the run pauses, and save their final
-        records."""
+        """Close the response's cells when the run pauses, and save their final
+        records; see CodeCells.suspend."""
         if self.code_cells is None:
             return []
         return self._staged_release(partial(self.code_cells.suspend, results))
@@ -569,7 +635,6 @@ def build_chat_agent(
         base_system_prompt=setup.base_system_prompt,
         user_memory_context=setup.user_memory_context,
         llm=llm,
-        token_counter=get_llm_token_counter(llm),
         preferred_tool=preferred_tool,
         user_identity=setup.user_identity,
         chat_files=setup.chat_files_for_tools,

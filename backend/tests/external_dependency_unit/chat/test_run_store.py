@@ -84,6 +84,7 @@ from onyx.db.chat_inputs import (
     submit_human_message__no_commit,
 )
 from onyx.db.chat_response import (
+    load_child_responses,
     read_chat_execution,
     read_response__no_commit,
     save_response_record__no_commit,
@@ -391,7 +392,6 @@ def chat_agent(
         persona=None,
         user_memory_context=None,
         llm=llm,
-        token_counter=len,
         chat_files=chat_files,
     )
 
@@ -617,7 +617,7 @@ def test_transfer_preserves_result_budget_and_callback_boundary(
                 == RunStatus.RUNNING
             )
         result = checkpoint.run_state.messages[1]
-        assert isinstance(result, ToolResult)
+        assert isinstance(result, ToolResultMessage)
         assert isinstance(result.details, FileReadResult)
         assert result.details.file_name == "report.txt"
         return fake_agent(
@@ -1231,7 +1231,7 @@ def test_failed_child_start_can_retry_without_an_orphan_response(
         assert run.result(timeout=20).output.text == "done"
         assert run.wait_for_idle(timeout=10)
         tool_result = run.snapshot().messages[1]
-        assert isinstance(tool_result, ToolResult)
+        assert isinstance(tool_result, ToolResultMessage)
         assert not tool_result.is_error
         assert tool_result.content == "child answer"
         db_session.expire_all()
@@ -1669,7 +1669,10 @@ def test_background_agent_tools_work_from_later_turn_and_preserve_branch_access(
         parent_response = db_session.get(ChatMessage, branch[1])
         assert parent_response is not None
         packets = translate_assistant_message_to_packets(
-            parent_response, {}, db_session
+            parent_response,
+            {},
+            db_session,
+            child_responses=load_child_responses(db_session, [parent_response]),
         )
         assert "Child answer" not in "".join(
             packet.model_dump_json() for packet in packets
@@ -2375,9 +2378,11 @@ def test_follow_ups_answer_unread_results_under_a_hidden_question(
         history = load_agent_history(load_chat_branch(branch[1]), child.agent_id)
         assert history.previous_run_id == child.id
         assert history.messages[-1].text == "The final research report"
-        execution = read_chat_execution(response)
-        assert execution is not None
-        assert child.id in {item.run_id for item in execution.response.child_runs}
+        read = read_chat_execution(
+            response, load_child_responses(db_session, [response])
+        )
+        assert read is not None
+        assert child.id in {item.run_id for item in read[0].response.child_runs}
         fresh_owner = store(branch)
         assert (
             fresh_owner.read_run_status(child.id, str(branch[0])) == RunStatus.COMPLETE

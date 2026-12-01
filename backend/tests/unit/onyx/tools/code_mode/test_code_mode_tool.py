@@ -2,11 +2,11 @@ import json
 import re
 import threading
 import time
+from collections.abc import Mapping
 
 import pytest
 from pydantic import BaseModel, JsonValue
 
-from onyx.agents.compaction import count_tokens
 from onyx.agents.concurrency import ExecutionWork
 from onyx.agents.tools import (
     ChildRunWait,
@@ -16,7 +16,7 @@ from onyx.agents.tools import (
     ToolProgress,
 )
 from onyx.chat.tool_results import ResultSources, tool_result_sources
-from onyx.context.search.models import SearchDoc, SearchDocsResponse
+from onyx.context.search.models import SearchDocsResponse
 from onyx.llm.cancellation import (
     AgentCancelled,
     CancellationSignal,
@@ -33,10 +33,8 @@ from onyx.tools.models import (
     ToolContext,
     ToolExecutionError,
 )
+from onyx.tools.tool_implementations import utils as tool_utils
 from onyx.tools.tool_implementations.code_mode import cells
-from onyx.tools.tool_implementations.code_mode import (
-    code_mode_tool as code_mode_tool_module,
-)
 from onyx.tools.tool_implementations.code_mode.cells import (
     CELL_SPAN_NAME,
     MAX_SAVED_CALL_CHARS,
@@ -49,14 +47,17 @@ from onyx.tools.tool_implementations.code_mode.code_mode_tool import (
 )
 from onyx.tools.tool_implementations.code_mode.models import (
     UNFINISHED_CALL_MESSAGE,
+    CellWindow,
     CodeModeCallFinished,
     CodeModeCallProgress,
     CodeModeCallStarted,
     CodeModeExecutionResult,
+    CodeModeStatus,
     CodeModeStdout,
     SandboxLimits,
     json_text,
 )
+from onyx.tools.tool_implementations.code_mode.prompt import format_content
 from onyx.tools.tool_implementations.search.models import SearchPlanningResult
 from onyx.tracing.framework import set_trace_processors
 from onyx.tracing.framework.create import trace
@@ -357,48 +358,96 @@ def test_cancellation_stops_calls_and_raises() -> None:
     assert isinstance(invocation.events[-1], CodeModeCallFinished)
 
 
-def test_output_is_cut_to_the_token_budget_in_the_middle() -> None:
+def test_output_is_cut_to_the_character_budget_in_the_middle() -> None:
     invocation = Invocation("for i in range(500):\n    print('line', i)\n")
-    invocation.invocation.arguments["max_output_tokens"] = 200
+    invocation.invocation.arguments["max_output_chars"] = 800
     result = _make_tool().run(invocation.invocation, ToolContext())
     assert isinstance(result, ToolResult)
     content = result.content
-    assert content.startswith("Warning: truncated output (original token count: ")
+    assert content.startswith("Warning: truncated output (original character count: ")
     assert "\nTotal output lines: " in content
-    assert "tokens truncated…" in content
+    assert "characters omitted] ...\n" in content
     assert "Execution completed" in content
     assert content.rstrip().endswith("line 499")
-    assert count_tokens(content) < 260
+    assert len(content) < 1_000
 
 
 def test_a_requested_budget_over_the_maximum_is_capped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(code_mode_tool_module, "MAX_OUTPUT_TOKENS", 200)
+    monkeypatch.setattr(tool_utils, "MAX_OUTPUT_CHARS", 800)
     invocation = Invocation("for i in range(500):\n    print('line', i)\n")
-    invocation.invocation.arguments["max_output_tokens"] = 1_000_000
+    invocation.invocation.arguments["max_output_chars"] = 1_000_000
     result = _make_tool().run(invocation.invocation, ToolContext())
     assert isinstance(result, ToolResult)
     assert result.content.startswith("Warning: truncated output")
-    assert count_tokens(result.content) < 260
+    assert len(result.content) < 1_000
 
 
 def test_output_and_result_over_the_budget_are_cut_once_with_the_true_count() -> None:
     invocation = Invocation(
         "for i in range(150):\n    print('line', i)\n' '.join(['word'] * 300)\n"
     )
-    invocation.invocation.arguments["max_output_tokens"] = 200
+    invocation.invocation.arguments["max_output_chars"] = 800
     result = _make_tool().run(invocation.invocation, ToolContext())
     assert isinstance(result, ToolResult)
     content = result.content
     assert content.count("Warning: truncated output") == 1
-    match = re.search(r"original token count: (\d+)", content)
+    match = re.search(r"original character count: (\d+)", content)
     assert match is not None
-    # Both parts are within the character cap and over the token budget.
+    # Both parts are within the collector's cap and over the budget.
     printed = "".join(f"line {i}\n" for i in range(150))
     result_text = repr(" ".join(["word"] * 300))
-    assert int(match.group(1)) >= count_tokens(printed) + count_tokens(result_text)
-    assert count_tokens(content) < 260
+    assert int(match.group(1)) >= len(printed) + len(result_text)
+    assert len(content) < 1_000
+
+
+def _window_content(
+    window: CellWindow, *, status: CodeModeStatus, max_chars: int
+) -> tuple[str, str | None]:
+    content = format_content(
+        window,
+        heading="Cell 1 heading",
+        status=status,
+        cell_id=1,
+        cell_calls=[],
+        max_chars=max_chars,
+        end=None,
+        discarded=None,
+        elided_chars=0,
+    )
+    return content.text, content.full_value
+
+
+@pytest.mark.parametrize(
+    ("window", "status", "max_chars"),
+    [
+        # The notes of a running cell use the whole budget and it has no output.
+        (CellWindow(), "running", 100),
+        # The cut drops only heading text and keeps the output whole.
+        (CellWindow(stdout="ab"), "completed", 24),
+    ],
+)
+def test_a_cut_that_keeps_every_section_gives_no_full_value(
+    window: CellWindow, status: CodeModeStatus, max_chars: int
+) -> None:
+    text, full_value = _window_content(window, status=status, max_chars=max_chars)
+    assert text.startswith("Warning: truncated output")
+    assert full_value is None
+
+
+def test_a_cell_at_exactly_its_budget_gives_no_full_value() -> None:
+    window = CellWindow(stdout="x" * 50)
+    whole, _ = _window_content(window, status="completed", max_chars=10_000)
+
+    text, full_value = _window_content(window, status="completed", max_chars=len(whole))
+    assert (text, full_value) == (whole, None)
+
+    text, full_value = _window_content(
+        window, status="completed", max_chars=len(whole) - 1
+    )
+    assert text.startswith("Warning: truncated output")
+    assert full_value == "Output:\n" + "x" * 50
 
 
 def test_cell_and_nested_tool_spans_carry_code_mode_attributes() -> None:
@@ -455,11 +504,12 @@ def test_description_lists_stubs() -> None:
 
 
 def test_parameters_come_from_arguments() -> None:
-    max_output_tokens: JsonValue = {
+    max_output_chars: JsonValue = {
         "type": "integer",
-        "default": 10000,
-        "description": "Token budget for the output this call returns; longer "
-        "output is cut in the middle. Defaults to 10000 tokens, at most 40000.",
+        "default": 40000,
+        "description": "Character budget for the output this call returns; longer "
+        "output is cut in the middle. Defaults to 40000 characters, at most "
+        "160000.",
     }
     assert _make_tool().tool_definition().parameters == {
         "type": "object",
@@ -472,7 +522,7 @@ def test_parameters_come_from_arguments() -> None:
                 "its output so far while it keeps running. Defaults to 30000 ms, at "
                 "most 120000 ms.",
             },
-            "max_output_tokens": max_output_tokens,
+            "max_output_chars": max_output_chars,
         },
         "required": ["code"],
     }
@@ -491,7 +541,7 @@ def test_parameters_come_from_arguments() -> None:
                 "description": "How long to wait for more output before returning. "
                 "Defaults to 15000 ms, at most 300000 ms.",
             },
-            "max_output_tokens": max_output_tokens,
+            "max_output_chars": max_output_chars,
             "terminate": {
                 "type": "boolean",
                 "default": False,
@@ -573,22 +623,110 @@ def test_preferences_name_a_tool_as_its_program_function() -> None:
     assert tool.operation_names(CapabilityEntry(tool_id=8)) == []
 
 
-def test_description_names_deferred_tool_groups_for_any_tool() -> None:
-    description = (
-        _make_tool(
-            FakeTool(
-                "refund",
-                echo,
-                exposure=CodeModeExposure.DEFERRED,
-                namespace="billing",
-            ),
-            FakeTool("archive", echo, exposure=CodeModeExposure.DEFERRED),
-        )
-        .tool_definition()
-        .description
+_DEFERRED_HEADING = (
+    "  Deferred tool namespaces (`tool_search` with a namespace finds its "
+    "functions; call each by the name in its stub):"
+)
+
+
+def _deferred_lines(*tools: FakeTool | FakeMCPTool) -> list[str]:
+    """The deferred namespace block of the description, heading first."""
+    description = _make_tool(*tools).tool_definition().description
+    note = description[description.index("- More functions are available") :]
+    note = note[: note.index("\n\nFunctions (")]
+    return note.splitlines()[1:]
+
+
+def _block_bytes(lines: list[str]) -> int:
+    return sum(len(f"{line}\n".encode()) for line in lines) + 1
+
+
+def _deferred(
+    name: str, namespace: str | None, namespace_description: str | None = None
+) -> FakeTool:
+    return FakeTool(
+        name,
+        echo,
+        exposure=CodeModeExposure.DEFERRED,
+        namespace=namespace,
+        namespace_description=namespace_description,
     )
-    assert "those of the tool group `billing`, other tools." in description
-    assert "MCP" not in description
+
+
+def test_description_lists_each_deferred_namespace_with_its_description() -> None:
+    lines = _deferred_lines(
+        _deferred("refund", "billing", "Refund and bill customers.\nMore text."),
+        _deferred("invoice", "billing", "Refund and bill customers.\nMore text."),
+        _deferred("page", "alerts"),
+        _deferred("ask", "chat", "\n\n  Ask a person.  \u2028More text."),
+        _deferred("log", "events", "Read events.\rMore text."),
+        _deferred("archive", None),
+        _deferred("search", "docs", "x" * 300),
+    )
+    assert lines == [
+        _DEFERRED_HEADING,
+        "  - alerts",
+        "  - billing: Refund and bill customers.",
+        "  - chat: Ask a person.",
+        f"  - docs: {'x' * 247}...",
+        "  - events: Read events.",
+        # The OpenAPI-style function without a namespace.
+        "  Other deferred functions are in no namespace.",
+    ]
+
+
+def test_deferred_namespace_names_take_the_budget_before_descriptions() -> None:
+    # 40 names fit the budget; 250 characters of description each do not.
+    lines = _deferred_lines(
+        *(_deferred("f", f"group_{n:02}", "\u00e9" * 250) for n in range(40))
+    )
+    assert len(lines) == 41
+    assert _block_bytes(lines) <= 4 * 1024
+    assert lines[1] == f"  - group_00: {'\u00e9' * 250}"
+    # Descriptions fill the rest in order: one is cut at a character
+    # boundary, and the later ones are bare.
+    [cut] = [line for line in lines[1:] if line.endswith("...")]
+    assert set(cut.split(": ", 1)[1][:-3]) == {"\u00e9"}
+    assert lines[-1] == "  - group_39"
+    assert 4 * 1024 - 8 < _block_bytes(lines)
+
+
+def test_built_in_namespaces_come_first_and_keep_their_descriptions() -> None:
+    lines = _deferred_lines(
+        FakeMCPTool("hello", echo, {"type": "object"}, server_description="m" * 200),
+        _deferred("f", "zeta", "z" * 200),
+        # Bare names that leave room for about one description.
+        *(_deferred("f", f"group_{n:03}_{'n' * 4}") for n in range(197)),
+    )
+    assert lines[1] == "  - group_000_nnnn"
+    # The built-in namespace keeps its description; the MCP one loses it.
+    assert lines[198] == f"  - zeta: {'z' * 200}"
+    assert lines[199].startswith("  - mcp__1__acme")
+    assert len(lines[199]) < len("  - mcp__1__acme: ") + 50
+    assert len(lines) == 200
+    assert _block_bytes(lines) <= 4 * 1024
+
+
+def test_deferred_namespaces_beyond_the_budget_are_counted() -> None:
+    lines = _deferred_lines(
+        *(_deferred("f", f"group_{n:03}_{'n' * 40}", "Unused.") for n in range(100))
+    )
+    listed = [line for line in lines[1:] if line.startswith("  - ")]
+    assert listed == [f"  - group_{n:03}_{'n' * 40}" for n in range(len(listed))]
+    assert lines[-1] == (f"  ... {100 - len(listed)} additional namespaces omitted.")
+    assert _block_bytes(lines) <= 4 * 1024
+
+
+def test_names_past_the_first_that_does_not_fit_are_omitted() -> None:
+    long_name = "a" * 5_000
+    assert _deferred_lines(_deferred("f", long_name)) == [
+        _DEFERRED_HEADING,
+        "  ... 1 additional namespace omitted.",
+    ]
+    # The list is the first namespaces in order, so built-in ones stay.
+    assert _deferred_lines(
+        _deferred("f", long_name), _deferred("f", "b"), _deferred("f", "c")
+    ) == [_DEFERRED_HEADING, "  ... 3 additional namespaces omitted."]
 
 
 def test_without_deferred_functions_there_is_no_tool_search() -> None:
@@ -856,9 +994,11 @@ def test_the_tool_gets_whole_arguments_and_the_saved_call_a_bounded_copy() -> No
     )
 
 
+@pytest.mark.parametrize("chat_stages_files", [True, False])
 def test_files_that_a_search_finds_reach_a_later_python_call(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, chat_stages_files: bool
 ) -> None:
+    """A program stages the files of its searches when the chat does."""
     seen: list[list[str]] = []
 
     def python(_invocation: ToolInvocation, context: ToolContext) -> ToolOutcome:
@@ -875,17 +1015,21 @@ def test_files_that_a_search_finds_reach_a_later_python_call(
             document.model_copy(update={"file_id": f"file-{document.document_id}"})
             for document in result.details.search_docs
         ]
-        result.details = result.details.model_copy(update={"search_docs": documents})
+        result.details = result.details.model_copy(
+            update={
+                "search_docs": documents,
+                "openable_file_names": {
+                    f"file-{document.document_id}": f"{document.document_id}.csv"
+                    for document in documents
+                },
+            }
+        )
         return result
 
-    def read_files(documents: list[SearchDoc]) -> list[ChatFile]:
+    def read_files(file_names: Mapping[str, str]) -> list[ChatFile]:
         return [
-            ChatFile(
-                filename=f"{document.document_id}.csv",
-                content=b"",
-                file_id=document.file_id,
-            )
-            for document in documents
+            ChatFile(filename=filename, content=b"", file_id=file_id)
+            for file_id, filename in file_names.items()
         ]
 
     monkeypatch.setattr(cells, "build_python_chat_files_from_search_docs", read_files)
@@ -899,10 +1043,14 @@ def test_files_that_a_search_finds_reach_a_later_python_call(
         "await tools.run_python(value='before')\n"
         "await tools.web_search(queries=['q'])\n"
         "await tools.run_python(value='after')\n",
-        ToolContext(chat_files=[ChatFile(filename="upload.txt", content=b"")]),
+        ToolContext(
+            chat_files=[ChatFile(filename="upload.txt", content=b"")],
+            python_stages_search_files=chat_stages_files,
+        ),
     )
     assert details.status == "completed", details
-    assert seen == [["upload.txt"], ["upload.txt", "q-0.csv", "q-1.csv"]]
+    found = ["q-0.csv", "q-1.csv"] if chat_stages_files else []
+    assert seen == [["upload.txt"], ["upload.txt", *found]]
 
 
 class _StagedSearch(SearchDocsResponse):

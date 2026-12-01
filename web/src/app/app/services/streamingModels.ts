@@ -83,21 +83,13 @@ export enum PacketType {
   INTERMEDIATE_REPORT_DELTA = "intermediate_report_delta",
   INTERMEDIATE_REPORT_CITED_DOCS = "intermediate_report_cited_docs",
 
-  // Coding Agent packets
-  CODING_AGENT_START = "coding_agent_start",
-  CODING_AGENT_THINKING_DELTA = "coding_agent_thinking_delta",
-  CODING_AGENT_FINAL = "coding_agent_final",
-
-  // Bash Tool packets
-  BASH_TOOL_START = "bash_tool_start",
-  BASH_TOOL_DELTA = "bash_tool_delta",
-
   // Sandbox tool packets: exec_command and write_stdin share the output and
   // end packets
   EXEC_COMMAND_START = "exec_command_start",
   WRITE_STDIN_START = "write_stdin_start",
   EXEC_OUTPUT_DELTA = "exec_output_delta",
   EXEC_END = "exec_end",
+  FILE_TOOL_PROGRESS = "file_tool_progress",
   APPLY_PATCH_START = "apply_patch_start",
   APPLY_PATCH_END = "apply_patch_end",
   PUBLISH_FILES_START = "publish_files_start",
@@ -129,6 +121,9 @@ export const isCodeInterpreterToolType = (toolType: string): boolean =>
 
 // tool_type of the argument deltas that stream a code mode program
 export const CODE_MODE_TOOL_TYPE = "execute_code";
+
+// tool_type of the argument deltas that stream an image generation prompt
+export const IMAGE_GENERATION_TOOL_TYPE = "generate_image";
 
 // Basic Message Packets
 export interface UserMessage extends BaseObj {
@@ -256,6 +251,8 @@ export interface FetchToolUrls extends BaseObj {
 export interface FetchToolDocuments extends BaseObj {
   type: "open_url_documents";
   documents: OnyxDocument[];
+  /** The requested URLs (as in `open_url_urls`) these documents answer. */
+  urls?: string[];
 }
 
 // Custom Tool Packets
@@ -389,7 +386,11 @@ export interface MemoryToolNoAccess extends BaseObj {
 
 // Postgres Tool Packets
 // The arguments of a postgres_query call, as the model sent them.
-export type PostgresToolQueryValue = string | number | boolean | null;
+export type PostgresToolQueryScalar = string | number | boolean | null;
+// Text and id filters may hold a list of values, any of which may match.
+export type PostgresToolQueryValue =
+  | PostgresToolQueryScalar
+  | PostgresToolQueryScalar[];
 export interface PostgresToolQuery {
   table?: PostgresToolQueryValue;
   count?: PostgresToolQueryValue;
@@ -487,37 +488,6 @@ export interface IntermediateReportCitedDocs extends BaseObj {
   cited_docs: OnyxDocument[] | null;
 }
 
-// Coding Agent Packets
-export interface CodingAgentStart extends BaseObj {
-  type: "coding_agent_start";
-  query: string;
-  repo: string | null;
-}
-
-export interface CodingAgentThinkingDelta extends BaseObj {
-  type: "coding_agent_thinking_delta";
-  content: string;
-}
-
-export interface CodingAgentFinal extends BaseObj {
-  type: "coding_agent_final";
-  answer: string;
-}
-
-// Bash Tool Packets
-export interface BashToolStart extends BaseObj {
-  type: "bash_tool_start";
-  cmd: string;
-}
-
-export interface BashToolDelta extends BaseObj {
-  type: "bash_tool_delta";
-  stdout: string;
-  stderr: string;
-  exit_code: number | null;
-  timed_out: boolean;
-}
-
 // Sandbox Tool Packets
 export interface ExecCommandStart extends BaseObj {
   type: "exec_command_start";
@@ -553,8 +523,9 @@ export interface ExecEnd extends BaseObj {
   session_id: string | null;
   wall_time_seconds: number | null;
   truncated: boolean;
-  // The saved output the model saw (head and tail when cut by tokens); null
-  // only with error
+  // The saved output the model saw (head and tail when cut to its character
+  // budget), or, when the output went to the sandbox VM, its head and tail
+  // with a plain note; null only with error
   output: string | null;
   // Set when the call failed and has no process result
   error: string | null;
@@ -562,6 +533,15 @@ export interface ExecEnd extends BaseObj {
 
 // The names of the backend's file tools (sandbox_tools.py)
 export type FileToolName = "apply_patch" | "edit" | "write";
+
+// What a file tool call's arguments hold while the model streams them; the
+// call's start packet follows
+export interface FileToolProgress extends BaseObj {
+  type: "file_tool_progress";
+  tool_name: FileToolName;
+  // The files the arguments name so far, in order
+  paths: string[];
+}
 
 export interface ApplyPatchStart extends BaseObj {
   type: "apply_patch_start";
@@ -599,14 +579,24 @@ export interface PublishFilesStart extends BaseObj {
 // /api/chat/file/{file_id}
 export interface PublishedFile {
   file_id: string;
-  // The file name, which the download keeps. Files of one name are versions
-  // of one file.
+  // The file name, which the download keeps
   name: string;
   title: string | null;
-  // Absolute in the sandbox; for display only
+  // Absolute and normalized in the sandbox
   path: string;
+  // The path to show: relative to the chat's working directory, or the whole
+  // path outside it
+  display_path: string;
   size: number;
   mime_type: string;
+  // The artifact: every publish of one path in the chat. Null in details
+  // saved without it; such a file is its own artifact.
+  artifact_id: string | null;
+  // The publish's number in its artifact, from 1. Null with artifact_id.
+  version: number | null;
+  // A JPEG of the first page of a PDF, PowerPoint or Word file that rendered
+  // when it was published, from /api/chat/file/{thumbnail_file_id}
+  thumbnail_file_id: string | null;
 }
 
 export interface PublishFilesEnd extends BaseObj {
@@ -687,6 +677,7 @@ export type SearchToolObj =
 export type ImageGenerationToolObj =
   | ImageGenerationToolStart
   | ImageGenerationToolDelta
+  | ToolCallArgumentDelta
   | SectionEnd
   | PacketError;
 export type PythonToolObj =
@@ -746,6 +737,7 @@ export type ExecToolObj =
   | SectionEnd
   | PacketError;
 export type ApplyPatchToolObj =
+  | FileToolProgress
   | ApplyPatchStart
   | ApplyPatchEnd
   | SectionEnd
@@ -799,15 +791,6 @@ export type ResearchAgentObj =
   | IntermediateReportDelta
   | IntermediateReportCitedDocs
   | SectionEnd;
-
-export type CodingAgentObj =
-  | CodingAgentStart
-  | CodingAgentThinkingDelta
-  | CodingAgentFinal
-  | BashToolStart
-  | BashToolDelta
-  | SectionEnd
-  | PacketError;
 
 // Nested tool packets of a code mode group are in NewToolObj
 export type CodeModeObj =
@@ -913,7 +896,6 @@ export type ObjTypes =
   | CitationObj
   | DeepResearchPlanObj
   | ResearchAgentObj
-  | CodingAgentObj
   | CodeModeObj
   | ToolApprovalObj
   | ToolQuestionObj
@@ -1032,11 +1014,6 @@ export interface DeepResearchPlanPacket {
 export interface ResearchAgentPacket {
   placement: Placement;
   obj: ResearchAgentObj;
-}
-
-export interface CodingAgentPacket {
-  placement: Placement;
-  obj: CodingAgentObj;
 }
 
 /** Transport cursor for the complete packet prefix preceding this record. */

@@ -27,6 +27,7 @@ from onyx.chat.models import (
     ChatHistoryMessage,
     ChatHistoryResult,
     ChatTurnSetup,
+    ContextUserFiles,
     IncognitoAgentResponse,
     IncognitoState,
     PendingChatMessage,
@@ -46,8 +47,8 @@ from onyx.db.models import (
     ChatMessage,
     ChatSession,
     Persona,
-    Tool,
     User,
+    UserPreferences,
     UserProject,
 )
 from onyx.error_handling.error_codes import OnyxErrorCode
@@ -68,7 +69,6 @@ from onyx.llm.models import (
     UserMessage,
 )
 from onyx.server.query_and_chat.models import SendMessageRequest
-from onyx.tools.constants import CODING_AGENT_TOOL_ID
 from onyx.tools.models import (
     CapabilityEntry,
     PersonaToolConfiguration,
@@ -272,7 +272,14 @@ def _mock_chat_preparation(
     )
 
     monkeypatch.setattr(
-        "onyx.chat.process_message.resolve_context_user_files", lambda *_args: []
+        "onyx.chat.process_message.resolve_context_user_files",
+        lambda *_args: ContextUserFiles(project=[], agent=[]),
+    )
+    monkeypatch.setattr(
+        "onyx.chat.process_message.fetch_user_preferences",
+        lambda user, _db_session: UserPreferences(
+            user_id=user.id, use_memories=True, enable_memory_tool=True
+        ),
     )
     monkeypatch.setattr(
         "onyx.chat.process_message.get_memories",
@@ -282,7 +289,9 @@ def _mock_chat_preparation(
         "onyx.chat.process_message.get_default_base_system_prompt",
         lambda *_args: "System",
     )
-    monkeypatch.setattr("onyx.chat.process_message.list_chat_skills", lambda *_args: [])
+    monkeypatch.setattr(
+        "onyx.chat.process_message.list_chat_skills", lambda *_args, **_kwargs: []
+    )
     monkeypatch.setattr(
         "onyx.chat.process_message.calculate_reserved_tokens", lambda **_kwargs: 100
     )
@@ -572,34 +581,6 @@ def test_invalid_deep_research_is_rejected_before_the_question_is_saved(
     accept_picks.assert_not_called()
 
 
-def test_incognito_rejects_a_preferred_coding_agent_before_the_question_is_saved(
-    chat_session: ChatSession,
-    _mock_chat_preparation: None,
-) -> None:
-    chat_session.incognito_record_mode = IncognitoRecordMode.FULL_HISTORY
-    chat_session.persona.tools = [
-        Tool(id=7, name="coding_agent", in_code_tool_id=CODING_AGENT_TOOL_ID)
-    ]
-    with (
-        patch("onyx.chat.process_message.create_new_chat_message") as create_message,
-        pytest.raises(OnyxError) as raised,
-    ):
-        prepare_chat_turn(
-            SendMessageRequest(
-                message="Question",
-                chat_session_id=chat_session.id,
-                tool_options=ToolOptions(preferred=CapabilityEntry(tool_id=7)),
-            ),
-            User(id=uuid4(), email="reader@example.com"),
-            llm_overrides=None,
-        )
-    assert raised.value.error_code == OnyxErrorCode.BAD_REQUEST
-    assert raised.value.detail == (
-        "The Coding Agent is not available in incognito. Start a normal chat to use it."
-    )
-    create_message.assert_not_called()
-
-
 def test_a_queued_turn_uses_the_saved_tools_and_search_filters(
     chat_session: ChatSession,
     _mock_chat_preparation: None,
@@ -723,7 +704,8 @@ def test_a_question_saves_its_picks_and_reserves_room_for_their_skills(
     chat_session.incognito_record_mode = record_mode
     picks = _review_pick(token_count=40)
     monkeypatch.setattr(
-        "onyx.chat.process_message.accept_picked_skills", lambda *_args: [picks]
+        "onyx.chat.process_message.accept_picked_skills",
+        lambda *_args, **_kwargs: [picks],
     )
     created: list[ChatMessage] = []
 

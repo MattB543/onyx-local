@@ -33,7 +33,7 @@ from onyx.file_store.file_store import get_default_file_store
 from onyx.file_store.staging import delete_files_best_effort
 from onyx.llm.factory import get_llm_token_counter
 from onyx.llm.interfaces import LLM, LLMUserIdentity
-from onyx.llm.models import AssistantMessage, Message, ToolResult
+from onyx.llm.models import AssistantMessage, Message, ToolResultFields
 from onyx.tools.constants import QUESTION_TOOL_NAMES
 from onyx.tools.file_snapshot import SavedChatFile
 from onyx.tools.interface import Tool
@@ -124,7 +124,6 @@ def restore_chat_agent(
         raise ValueError("Checkpoint has no supported chat feature state")
     state = _FEATURE_STATE.validate_python(snapshot.progress.feature_state)
     context = checkpoint.agent_state
-    token_counter = get_llm_token_counter(llm)
     if isinstance(state, ChatFeatureState):
         question_name = next(
             (
@@ -147,7 +146,6 @@ def restore_chat_agent(
             persona=state.persona,
             user_memory_context=state.memory,
             llm=llm,
-            token_counter=token_counter,
             preferred_tool=state.preferred_tool,
             user_identity=user_identity,
             reasoning_effort=state.reasoning_effort,
@@ -172,7 +170,7 @@ def restore_chat_agent(
         return ResearchAgent(
             tools=tools,
             llm=llm,
-            token_counter=token_counter,
+            token_counter=get_llm_token_counter(llm),
             user_identity=user_identity,
             language_section=state.configuration.language_section,
             reasoning_effort=state.configuration.reasoning_effort,
@@ -187,7 +185,7 @@ def restore_chat_agent(
         additional_context=state.request_context,
         context_files=state.context_files.restore() if state.context_files else None,
         llm=llm,
-        token_counter=token_counter,
+        token_counter=get_llm_token_counter(llm),
         user_identity=user_identity,
         language_section=state.language_section,
         reasoning_effort=state.reasoning_effort,
@@ -245,7 +243,7 @@ def persist_checkpoint_files(
     def messages(items: list[Message]) -> None:
         for message in items:
             payload(message.metadata)
-            if isinstance(message, ToolResult):
+            if isinstance(message, ToolResultFields):
                 payload(message.details)
 
     def snapshot(record: RunState) -> None:

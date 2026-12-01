@@ -25,7 +25,7 @@ import { MinimalOnyxDocument } from "@/lib/search/types";
 import { ChatState } from "@/app/app/types";
 import { useQueuedMessageNavigation } from "@/hooks/useQueuedMessageNavigation";
 import type { ToolConfigurationHandle } from "@/lib/tools/hooks";
-import { effectiveChatPreference } from "@/lib/plugins/chat";
+import { effectiveChatPreference } from "@/lib/tools/chat";
 import { useAppPosition } from "@/lib/navigation/hooks";
 import { settleChatSession } from "@/lib/chat/settleChatSession";
 import type {
@@ -97,6 +97,7 @@ import {
 import { useAnswerWithMessage, useWaitingQuestionIds } from "@/lib/chat/hooks";
 import QueuedMessageBar from "@/sections/input/QueuedMessageBar";
 import { handleInputNavKeys } from "@/sections/input/inputBarKeys";
+import { customizeTabHref } from "@/lib/customize/paths";
 
 export interface AppInputBarHandle {
   reset: () => void;
@@ -242,7 +243,11 @@ const AppInputBar = React.memo(
       (): ComposedMessage => ({ message, mentions }),
       [message, mentions]
     );
-    const chatSkills = useChatSkills();
+    // Built-ins need the sandbox tools, which these turns do not get.
+    const chatSkills = useChatSkills({
+      builtIns:
+        !deepResearchEnabled && !isMultiModelActive && !incognitoEnabled,
+    });
     // At the limit of distinct mentions, the `@` menu offers only the skills
     // already picked; a menu with no match stays closed.
     const mentionEntries = useMemo(() => {
@@ -471,8 +476,7 @@ const AppInputBar = React.memo(
       requestedToolId: toolConfiguration.preferredToolId,
       requestedAction: toolConfiguration.preferredAction,
       agent: activeAgent,
-      incognito: incognitoEnabled,
-      isPluginEnabled: toolConfiguration.isPluginEnabled,
+      isIntegrationEnabled: toolConfiguration.isIntegrationEnabled,
     });
     const preferredToolId =
       preference?.type === "capability" ? preference.tool_id : null;
@@ -877,7 +881,9 @@ const AppInputBar = React.memo(
       <div
         {...(isSearchMode ? { inert: true } : {})}
         className={cn(
-          "relative flex justify-between items-center w-full",
+          // A container, so controls can narrow with the composer, such as
+          // beside an open output panel, not only with the window
+          "@container/composer-controls relative flex justify-between items-center w-full",
           isSearchMode
             ? "opacity-0 p-0 h-0 overflow-hidden pointer-events-none"
             : "opacity-100 p-1 h-11 pointer-events-auto",
@@ -1564,6 +1570,7 @@ const AppInputBar = React.memo(
               onEscape={mentionPicker.onEscape}
               onDismiss={mentionPicker.reset}
               trigger={MENTION_TRIGGER}
+              onManageSkills={() => navigation.go(customizeTabHref("skills"))}
             />
           </div>
         </Disabled>

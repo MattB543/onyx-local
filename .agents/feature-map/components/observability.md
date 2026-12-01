@@ -190,8 +190,10 @@ and starts the Kubernetes collection in a thread. Each piece has 90 s.
    processor must mask and must drop incognito traces.** Braintrust masks
    through `tracing/dynamic_processor.py:_build_braintrust_processor`, which
    calls `braintrust.set_masking_function`. Langfuse masks in
-   `tracing/langfuse_tracing_processor.py:LangfuseTracingProcessor._mask_if_enabled`,
-   on by default. At trace start each processor calls
+   `tracing/langfuse_tracing_processor.py:LangfuseTracingProcessor._bound_and_mask`,
+   always. Both use `tracing/masking.py:bound_trace_data`, which masks each
+   whole string before it cuts it to `MASKING_LENGTH`. At trace start each
+   processor calls
    `tracing/incognito.py:suppresses_external_traces`. When it is true, the
    processor drops the whole trace, spans included. Only a `USAGE_ONLY`
    incognito turn makes it true. A new destination must do both.
@@ -302,7 +304,8 @@ and starts the Kubernetes collection in a thread. Each piece has 90 s.
   [[llm-gateway#trace-inside-stream-worker]].
 - `add-trace-destination` **Add a trace destination.** Copy `tracing/langfuse_tracing_processor.py`.
   Add a builder to `tracing/dynamic_processor.py:build_delegates`, a row parser
-  to `tracing/provider_config.py`, and the checks in
+  and a case in `env_tracing_configured` to `tracing/provider_config.py` (the
+  admin page reads it to choose reconnect and delete), and the checks in
   [[#external-processor-mask-and-drop-incognito]].
 - `add-audit-action` **Add an audit action.** Append to `utils/audit.py:AuditAction`, map it to an
   OCSF class in `utils/audit.py:_OCSF_CLASS_BY_ACTION`, and document it in

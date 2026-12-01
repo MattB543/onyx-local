@@ -9,13 +9,32 @@ import type {
 } from "@/app/craft/types/streamingTypes";
 import type { TimelineEvent } from "@/lib/timeline/events";
 
-jest.mock("@/components/chat/MinimalMarkdown", () => ({
-  __esModule: true,
-  default: ({ content }: { content: string }) => <div>{content}</div>,
+jest.mock("@/lib/answerText/components", () => ({
+  AnswerMarkdown: ({
+    content,
+    cursor,
+  }: {
+    content: string;
+    cursor?: boolean;
+  }) => (
+    <div>
+      {content}
+      {cursor && " (cursor)"}
+    </div>
+  ),
 }));
 
 jest.mock("@/app/app/message/BlinkingBar", () => ({
   BlinkingBar: () => <span data-testid="blinking-bar" />,
+}));
+
+// The response's cursor slot, as one countable element.
+jest.mock("@/lib/timeline/components/ResponseCursor", () => ({
+  responseCursorItem: () => ({
+    kind: "text",
+    key: "cursor",
+    node: <span data-testid="blinking-bar" />,
+  }),
 }));
 
 jest.mock("motion/react", () => ({
@@ -61,16 +80,10 @@ function thought(content: string): TimelineEvent {
 
 const endTurn: TimelineEvent = { type: "stop", stopReason: "end_turn" };
 
-function scrollRef() {
-  const el = document.createElement("div");
-  el.scrollTo = jest.fn();
-  return { current: el };
-}
-
-// Opens a folded run card. Its fold button is named by the step count.
+// Opens the run card: the first fold control, the card's own.
 function openRun() {
-  const fold = screen.queryByRole("button", { name: /^\d+ steps?$/ });
-  if (fold?.getAttribute("aria-expanded") === "false") fireEvent.click(fold);
+  const fold = screen.queryAllByRole("button", { expanded: false })[0];
+  if (fold) fireEvent.click(fold);
 }
 
 // Opens every closed step.
@@ -92,8 +105,6 @@ function renderList(props: {
         messages={props.messages ?? []}
         timelineEvents={props.timelineEvents ?? []}
         isStreaming={props.isStreaming}
-        autoScrollEnabled={false}
-        scrollContainerRef={scrollRef()}
       />
     </TooltipProvider>
   );
@@ -130,8 +141,6 @@ test("shows a cursor after refresh with only completed tools until the turn sett
     sessionId: "session-1",
     messages: [],
     timelineEvents,
-    scrollContainerRef: scrollRef(),
-    autoScrollEnabled: false,
   };
   const { rerender } = render(<BuildMessageList {...props} isStreaming />);
   expect(screen.getByTestId("blinking-bar")).toBeInTheDocument();
@@ -144,9 +153,8 @@ test("uses the text cursor without adding a second progress cursor", async () =>
     isStreaming: true,
     timelineEvents: [text("Writing")],
   });
-  // The text cursor is the inline `[*]()` marker in the (mocked) markdown.
-  // Live text types out.
-  expect(await screen.findByText(/Writing \[\*\]\(\)/)).toBeInTheDocument();
+  // The text cursor is inline in the (mocked) markdown. Live text types out.
+  expect(await screen.findByText(/Writing \(cursor\)/)).toBeInTheDocument();
   expect(screen.queryByTestId("blinking-bar")).not.toBeInTheDocument();
 });
 
@@ -182,8 +190,6 @@ test("renders a settled output-only turn but never places its cards before a liv
     outputCards: [output],
     onOutputOpen: jest.fn(),
     onTurnOutputsOpen: jest.fn(),
-    scrollContainerRef: scrollRef(),
-    autoScrollEnabled: false,
   };
   const { rerender } = render(<BuildMessageList {...props} isStreaming />);
   expect(
@@ -221,8 +227,6 @@ test("moves a file card to its latest persisted turn and retains an output-only 
     sessionId: "session-1",
     messages,
     timelineEvents: [],
-    autoScrollEnabled: false,
-    scrollContainerRef: scrollRef(),
     onOutputOpen,
     onTurnOutputsOpen: jest.fn(),
   };
@@ -318,7 +322,10 @@ describe("BuildMessageList thinking visibility", () => {
     // follows it.
     expect(await screen.findByText(/^Final answer/)).toBeInTheDocument();
     expect(
-      await screen.findByRole("button", { name: "1 step", expanded: false })
+      await screen.findByRole("button", {
+        name: /^Expand Thought/,
+        expanded: false,
+      })
     ).toBeInTheDocument();
     openRun();
     expect(screen.getByText("Thought")).toBeInTheDocument();
@@ -333,7 +340,7 @@ describe("BuildMessageList thinking visibility", () => {
       timelineEvents: [thought("Checking the app structure.")],
     });
 
-    expect(screen.getByText("Thinking")).toBeInTheDocument();
+    expect(screen.getByText("Thinking...")).toBeInTheDocument();
     expect(
       screen.queryByText("Checking the app structure.")
     ).not.toBeInTheDocument();
@@ -370,14 +377,12 @@ test("keeps a finalization cursor when attachment completes before any assistant
       sessionId="session-1"
       messages={messages}
       timelineEvents={[]}
-      scrollContainerRef={scrollRef()}
-      autoScrollEnabled={false}
       isStreaming
       isFinalizing
     />
   );
   expect(screen.getByTestId("blinking-bar")).toBeInTheDocument();
-  expect(screen.queryByText("Working")).not.toBeInTheDocument();
+  expect(screen.queryByText("Working...")).not.toBeInTheDocument();
 });
 
 test("keeps one assistant cursor during finalization and removes it when finalization stops", () => {
@@ -385,8 +390,6 @@ test("keeps one assistant cursor during finalization and removes it when finaliz
     sessionId: "session-1",
     messages: [savedAssistantMessage],
     timelineEvents: [],
-    scrollContainerRef: scrollRef(),
-    autoScrollEnabled: false,
   };
   const { rerender } = render(
     <TooltipProvider>
@@ -428,8 +431,6 @@ it.each(["report.docx", "table.xlsx", "archive.zip"])(
         ]}
         timelineEvents={[]}
         isStreaming={false}
-        autoScrollEnabled={false}
-        scrollContainerRef={scrollRef()}
         onFileOpen={onFileOpen}
       />
     );

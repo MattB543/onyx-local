@@ -8,6 +8,7 @@ import {
 } from "@/app/app/services/streamingModels";
 import { useChatSessionStore } from "@/app/app/stores/useChatSessionStore";
 import AgentMessage from "@/app/app/message/messageComponents/AgentMessage";
+import en from "@/i18n/messages/en.json";
 import { useToolRequestUi } from "@/lib/chat/toolApprovals";
 import { FullChatState } from "@/app/app/message/messageComponents/types";
 import type { MinimalAgent } from "@/lib/agents/types";
@@ -165,8 +166,8 @@ test("parallel searches render as separate steps in order", async () => {
   );
   try {
     await openRun();
-    const internal = await screen.findByText("Searching internal documents");
-    const web = screen.getAllByText("Searching the web").at(-1);
+    const internal = await screen.findByText("Searching internal documents...");
+    const web = screen.getAllByText("Searching the web...").at(-1);
     expect(web).toBeDefined();
     expect(
       internal.compareDocumentPosition(web!) & Node.DOCUMENT_POSITION_FOLLOWING
@@ -224,7 +225,7 @@ test.each([undefined, 0])(
         act(() => step.click());
       }
       expect(
-        screen.getByText("Searching internal documents")
+        screen.getByText("Searching internal documents...")
       ).toBeInTheDocument();
       expect(screen.getByText("internal")).toBeInTheDocument();
       expect(screen.getByText("web")).toBeInTheDocument();
@@ -582,6 +583,14 @@ test("code mode reads as the tool calls it makes", async () => {
   }
 });
 
+/** Matches the element whose text is `text`, across its spans (e.g. a code
+ * span for a tool's name). */
+function wholeText(text: string) {
+  return (_content: string, element: Element | null) =>
+    element?.textContent === text &&
+    Array.from(element.children).every((child) => child.textContent !== text);
+}
+
 test("a later report of a code mode call replaces what the step shows", async () => {
   seedSessionAwaitingAnswer();
   const cell = { turn_index: 0, tab_index: 0 };
@@ -653,7 +662,7 @@ test("a later report of a code mode call replaces what the step shows", async ()
 
     view.rerender(renderMessage(completed));
     expect(
-      await screen.findByText("lookup_orders completed")
+      await screen.findByText(wholeText("Executed lookup_orders"))
     ).toBeInTheDocument();
     expect(screen.getByText("3 orders")).toBeInTheDocument();
     expect(screen.queryByText("checking more")).not.toBeInTheDocument();
@@ -716,11 +725,11 @@ test("a program call whose stream stopped for approval shows a waiting header an
   );
   try {
     expect(
-      await screen.findByText("Waiting for your approval")
+      await screen.findByText("Waiting for your approval...")
     ).toBeInTheDocument();
     // The waiting card shows in the transcript's trailing region.
     expect(screen.queryByTestId("tool-approval-card")).not.toBeInTheDocument();
-    expect(screen.queryByText("Working")).not.toBeInTheDocument();
+    expect(screen.queryByText("Working...")).not.toBeInTheDocument();
 
     // A decision this client made ends the wait before its packet arrives.
     act(() =>
@@ -729,7 +738,7 @@ test("a program call whose stream stopped for approval shows a waiting header an
       })
     );
     expect(
-      screen.queryByText("Waiting for your approval")
+      screen.queryByText("Waiting for your approval...")
     ).not.toBeInTheDocument();
 
     const resolved: Packet[] = [
@@ -758,7 +767,7 @@ test("a program call whose stream stopped for approval shows a waiting header an
       await screen.findAllByText("Approved: Create issue")
     ).not.toHaveLength(0);
     expect(
-      screen.queryByText("Waiting for your approval")
+      screen.queryByText("Waiting for your approval...")
     ).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -810,7 +819,7 @@ test("a question waits with a header, then a typed answer shows as the user's me
   );
   try {
     expect(
-      await screen.findByText("Waiting for your answer")
+      await screen.findByText("Waiting for your answer...")
     ).toBeInTheDocument();
     // The waiting card shows in the transcript's trailing region.
     expect(screen.queryByTestId("tool-question-card")).not.toBeInTheDocument();
@@ -873,7 +882,7 @@ test("a question waits with a header, then a typed answer shows as the user's me
     ).toBeTruthy();
     expect(await screen.findByText("README updated.")).toBeInTheDocument();
     expect(
-      screen.queryByText("Waiting for your answer")
+      screen.queryByText("Waiting for your answer...")
     ).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -902,7 +911,10 @@ test("a running program shows working over a parallel turn", async () => {
     />
   );
   try {
-    expect(await screen.findByText("Working")).toBeInTheDocument();
+    // The parallel searches show as their own steps, still working.
+    expect(
+      await screen.findAllByText("Searching internal documents...")
+    ).toHaveLength(2);
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -968,7 +980,7 @@ test("an expanded step keeps its state when a call is inserted before it", async
 
     // The new step starts closed.
     await screen.findByRole("button", {
-      name: "Expand lookup_refunds completed",
+      name: "Expand Executed lookup_refunds",
     });
     await openRun();
     expect(await screen.findByText("1 refund")).toBeInTheDocument();
@@ -978,6 +990,12 @@ test("an expanded step keeps its state when a call is inserted before it", async
     view.unmount();
   }
 });
+
+// The run card's header is a phrase picked per card.
+const WORKING_PHRASES = Object.values(
+  en.chat.messages.timeline.header.runPhrases
+).map((phrase) => phrase.working);
+const isWorkingPhrase = (text: string) => WORKING_PHRASES.includes(text);
 
 test("a program without tool calls shows only a working header", async () => {
   seedSessionAwaitingAnswer();
@@ -1005,7 +1023,7 @@ test("a program without tool calls shows only a working header", async () => {
   );
   const view = render(renderMessage(running));
   try {
-    expect(await screen.findByText("Working")).toBeInTheDocument();
+    expect(await screen.findByText(isWorkingPhrase)).toBeInTheDocument();
     expect(view.container).not.toHaveTextContent(/36|sum\(range|step/i);
 
     // A finished response is no longer working, even with no final delta.
@@ -1019,14 +1037,14 @@ test("a program without tool calls shows only a working header", async () => {
       ])
     );
     await waitFor(() =>
-      expect(screen.queryByText("Working")).not.toBeInTheDocument()
+      expect(screen.queryByText(isWorkingPhrase)).not.toBeInTheDocument()
     );
   } finally {
     view.unmount();
   }
 });
 
-test("generated images from earlier tool steps lead the answer once", async () => {
+test("a generated image shows once, before the later steps and the answer", async () => {
   seedSessionAwaitingAnswer();
   const image = {
     file_id: "generated-1",
@@ -1366,7 +1384,9 @@ test("a tool step after an accepted user message follows that message", async ()
     const bubble = await screen.findByText("Use the latest report");
     // Each search gets its own timeline, on its side of the user message.
     expect(screen.queryByText("2 steps")).not.toBeInTheDocument();
-    const timelines = screen.getAllByRole("button", { name: "1 step" });
+    const timelines = screen.getAllByRole("button", {
+      name: "Expand Searched internal documents",
+    });
     expect(timelines).toHaveLength(2);
     expect(
       timelines[0]!.compareDocumentPosition(bubble) &
@@ -1449,4 +1469,99 @@ test("an auth error after an accepted user message shows its card without an ans
   } finally {
     view.unmount();
   }
+});
+
+describe("published files", () => {
+  const file = {
+    file_id: "file-report",
+    name: "report.md",
+    title: "Q3 report",
+    path: "/home/onyx/report.md",
+    display_path: "report.md",
+    size: 10,
+    mime_type: "text/markdown",
+    artifact_id: "artifact-report",
+    version: 1,
+    thumbnail_file_id: null,
+  };
+  const publishStep: Packet[] = [
+    {
+      placement: { turn_index: 0 },
+      obj: {
+        type: PacketType.PUBLISH_FILES_START,
+        files: [{ path: file.path, title: file.title }],
+        description: null,
+      },
+    },
+    {
+      placement: { turn_index: 0 },
+      obj: { type: PacketType.PUBLISH_FILES_END, files: [file], error: null },
+    },
+    { placement: { turn_index: 0 }, obj: { type: PacketType.SECTION_END } },
+  ];
+  const answer = answerPackets.map((packet) => ({
+    ...packet,
+    placement: { turn_index: 1 },
+  }));
+
+  function renderAnswer(packets: Packet[]) {
+    return render(
+      <AgentMessage
+        rawPackets={packets}
+        chatState={chatState}
+        nodeId={NEW_ANSWER_NODE_ID}
+        llmManager={null}
+        hideFooter
+        disableTTS
+      />
+    );
+  }
+
+  test("show as cards after the answer, once the turn ends", async () => {
+    seedSessionAwaitingAnswer();
+    const view = renderAnswer([...publishStep, ...answer.slice(0, -1)]);
+    try {
+      await screen.findByText("A quick answer.");
+      expect(
+        screen.queryByRole("button", { name: "Preview report.md" })
+      ).toBeNull();
+
+      view.rerender(
+        <AgentMessage
+          rawPackets={[...publishStep, ...answer]}
+          chatState={chatState}
+          nodeId={NEW_ANSWER_NODE_ID}
+          llmManager={null}
+          hideFooter
+          disableTTS
+        />
+      );
+      const card = await screen.findByRole("button", {
+        name: "Preview report.md",
+      });
+      expect(
+        screen.getByText("A quick answer.").compareDocumentPosition(card)
+      ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("show as cards when the user stops the turn", async () => {
+    seedSessionAwaitingAnswer();
+    const view = renderAnswer([
+      ...publishStep,
+      {
+        placement: { turn_index: 1 },
+        obj: { type: PacketType.STOP, stop_reason: StopReason.USER_CANCELLED },
+      },
+    ]);
+    try {
+      expect(
+        await screen.findByRole("button", { name: "Preview report.md" })
+      ).toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
 });

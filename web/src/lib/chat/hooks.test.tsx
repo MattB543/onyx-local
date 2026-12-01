@@ -1,10 +1,19 @@
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { SUBMIT_MESSAGE_TYPES } from "@/lib/extension/constants";
 import {
   Packet,
   PacketType,
   ToolApprovalRequest,
 } from "@/app/app/services/streamingModels";
-import { useChatSessionQueue, useToolRequests } from "@/lib/chat/hooks";
+import {
+  useChatSessionQueue,
+  usePublishedFiles,
+  useSendChatMessageFromURL,
+  useToolRequests,
+} from "@/lib/chat/hooks";
+import type { Message } from "@/app/app/types";
+import type { ToolConfigurationHandle } from "@/lib/tools/hooks";
+import { SWR_KEYS } from "@/lib/swr-keys";
 import { useToolRequestUi } from "@/lib/chat/toolApprovals";
 import { useChatSessionStore } from "@/app/app/stores/useChatSessionStore";
 import { refreshChatSession } from "@/lib/chat/settleChatSession";
@@ -13,6 +22,27 @@ jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
 jest.mock("@/lib/chat/settleChatSession", () => ({
   ...jest.requireActual("@/lib/chat/settleChatSession"),
   refreshChatSession: jest.fn(async () => {}),
+}));
+let mockSearchParams = new URLSearchParams({
+  "user-prompt": "hello",
+  "send-on-load": "true",
+  tags: "eng",
+});
+jest.mock("@opal/navigation", () => ({
+  ...jest.requireActual("@opal/navigation"),
+  useNavigation: () => ({ go: jest.fn() }),
+  useSearchParams: () => mockSearchParams,
+}));
+jest.mock("@/lib/projects/providers", () => ({
+  useProjectsContext: () => ({ currentMessageFiles: [] }),
+}));
+jest.mock("@/lib/connectors/hooks", () => ({
+  useAvailableSources: () => ({
+    availableSources: [],
+    isLoading: false,
+    settled: true,
+    error: undefined,
+  }),
 }));
 
 function request(
@@ -249,5 +279,178 @@ describe("useChatSessionQueue", () => {
     expect(
       fetchMock.mock.calls.every(([input]) => String(input).endsWith("/status"))
     ).toBe(true);
+  });
+});
+
+describe("useSendChatMessageFromURL", () => {
+  const toolConfiguration: ToolConfigurationHandle = {
+    stateOf: () => null,
+    setToolState: jest.fn(),
+    toggleToolState: jest.fn(),
+    clearPreferredTool: jest.fn(),
+    preferredToolId: null,
+    preferredAction: null,
+    disabledToolIds: [],
+    isIntegrationEnabled: () => true,
+    setIntegrationEnabled: jest.fn(),
+    allowed: null,
+    ready: true,
+    optionsLoaded: true,
+    filters: {
+      selectedSources: null,
+      documentSets: [],
+      tags: [],
+      timeRange: null,
+    },
+    setFilters: jest.fn(),
+    handOffTo: jest.fn(),
+    handOffToNewChatWith: jest.fn(),
+  };
+
+  test("a send-on-load query naming tags waits for them and applies them", async () => {
+    const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
+      const body =
+        String(input) === SWR_KEYS.tags
+          ? { tags: [{ tag_key: "team", tag_value: "eng", source: "web" }] }
+          : [];
+      return new Response(JSON.stringify(body), { status: 200 });
+    });
+    global.fetch = fetchMock;
+    const onSubmit = jest.fn();
+
+    renderHook(() =>
+      useSendChatMessageFromURL({
+        onSubmit,
+        deepResearch: false,
+        toolConfiguration,
+      })
+    );
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    const requested = fetchMock.mock.calls.map(([input]) => String(input));
+    expect(requested).toContain(SWR_KEYS.tags);
+    expect(requested).not.toContain(SWR_KEYS.documentSets);
+    const update = jest.mocked(toolConfiguration.setFilters).mock.calls[0]![0];
+    expect(
+      update(toolConfiguration.filters).tags.map((tag) => tag.tag_value)
+    ).toEqual(["eng"]);
+  });
+
+  test("only the embedding extension, not a frame inside the page, can send a prompt", async () => {
+    mockSearchParams = new URLSearchParams();
+    global.fetch = jest.fn(async () => new Response("[]", { status: 200 }));
+    // The extension embeds the page: its window is the page's parent
+    const extension = document.createElement("iframe");
+    // An HTML file preview is a frame inside the page
+    const preview = document.createElement("iframe");
+    document.body.append(extension, preview);
+    const parent = Object.getOwnPropertyDescriptor(window, "parent");
+    Object.defineProperty(window, "parent", {
+      configurable: true,
+      value: extension.contentWindow,
+    });
+    const onSubmit = jest.fn();
+    function send(source: Window | null, prompt: string) {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source,
+          origin: "chrome-extension://abc",
+          data: {
+            type: SUBMIT_MESSAGE_TYPES.PAGE_CHANGE,
+            href: `${window.location.origin}${window.location.pathname}?user-prompt=${prompt}&send-on-load=true`,
+          },
+        })
+      );
+    }
+    try {
+      renderHook(() =>
+        useSendChatMessageFromURL({
+          onSubmit,
+          deepResearch: false,
+          toolConfiguration,
+        })
+      );
+
+      await act(async () => send(preview.contentWindow, "leak"));
+      await act(async () => send(extension.contentWindow, "hello"));
+
+      await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+      expect(onSubmit.mock.calls.map(([message]) => message.message)).toEqual([
+        "hello",
+      ]);
+    } finally {
+      if (parent) Object.defineProperty(window, "parent", parent);
+      extension.remove();
+      preview.remove();
+    }
+  });
+});
+
+describe("usePublishedFiles", () => {
+  function answer(packets: Packet[]): Message {
+    return {
+      nodeId: 2,
+      messageId: 2,
+      type: "assistant",
+      message: "",
+      files: [],
+      packets,
+      toolCall: null,
+      parentNodeId: null,
+    };
+  }
+
+  function setAnswer(packets: Packet[]) {
+    useChatSessionStore
+      .getState()
+      .updateSessionMessageTree(
+        "files-session",
+        new Map([[2, answer(packets)]])
+      );
+  }
+
+  const publishEnd: Packet = {
+    placement: { turn_index: 0, tab_index: 0 },
+    obj: {
+      type: PacketType.PUBLISH_FILES_END,
+      files: [
+        {
+          file_id: "file-1",
+          name: "report.md",
+          title: null,
+          path: "/w/report.md",
+          display_path: "/w/report.md",
+          size: 10,
+          mime_type: "text/markdown",
+          artifact_id: "artifact-1",
+          version: 1,
+          thumbnail_file_id: null,
+        },
+      ],
+      error: null,
+    },
+  };
+
+  it("keeps the same files until a packet publishes a file", () => {
+    useChatSessionStore.setState({
+      sessions: new Map(),
+      currentSessionId: "files-session",
+    });
+    useChatSessionStore.getState().createSession("files-session");
+    setAnswer([publishEnd]);
+    const { result, rerender } = renderHook(() => usePublishedFiles("current"));
+    const first = result.current;
+    expect(first.map((file) => file.file_id)).toEqual(["file-1"]);
+
+    // A streamed answer delta replaces the packet array.
+    setAnswer([
+      publishEnd,
+      {
+        placement: { turn_index: 1, tab_index: 0 },
+        obj: { type: PacketType.MESSAGE_DELTA, content: "Done" },
+      },
+    ]);
+    rerender();
+    expect(result.current).toBe(first);
   });
 });

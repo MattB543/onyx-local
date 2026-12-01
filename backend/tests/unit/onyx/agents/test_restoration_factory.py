@@ -89,7 +89,6 @@ def feature(
                 ),
             ),
             llm=llm,
-            token_counter=len,
             reasoning_effort=ReasoningEffort.LOW,
             include_citations=False,
             inject_memories_in_prompt=False,
@@ -179,6 +178,13 @@ def test_factory_rebuilds_feature_and_preserves_saved_context(
     )
     checkpoint = ExecutionCheckpoint.model_validate_json(checkpoint.model_dump_json())
     saved = checkpoint.model_copy(deep=True)
+    if name == "chat":
+        monkeypatch.setattr(
+            "onyx.llm.factory.get_llm_tokenizer_encode_func",
+            lambda _model: pytest.fail(
+                "Restored chat loaded a tokenizer for telemetry"
+            ),
+        )
     rebuilt = restore_chat_agent(
         checkpoint,
         0,
@@ -210,6 +216,10 @@ def test_factory_rebuilds_feature_and_preserves_saved_context(
             )
         )
         request = prepared.generation_request(context.messages)
+        retained = next(
+            msg for msg in request.messages if msg.text == "Retained conversation"
+        )
+        assert retained.estimated_tokens == 6
         assert request.messages[0].text.startswith("Help {{user.role}}")
         assert (
             "The user selected these operations for this request: echo."
@@ -285,7 +295,7 @@ def test_factory_rejects_checkpoint_without_supported_feature_state() -> None:
         agent_state=AgentState(),
         run_state=RunState(
             run_id="unsupported-run",
-            agent_id="coding-agent",
+            agent_id="unsupported-agent",
             status=RunStatus.SUSPENDED,
             steps=[],
             progress=RunProgress(step_limit=3),
@@ -339,7 +349,6 @@ def _chat_agent(
         persona=None,
         user_memory_context=None,
         llm=llm,
-        token_counter=len,
         preferred_tool=CapabilityEntry(tool_id=EchoTool().id),
         agent_id="retained-agent",
     )
@@ -420,7 +429,7 @@ def _user_skills(monkeypatch: pytest.MonkeyPatch) -> User:
     )
     monkeypatch.setattr(
         "onyx.tools.tool_implementations.skills.skill_tools.list_chat_skills",
-        lambda _session, _user: [
+        lambda _session, _user, **_kwargs: [
             ChatSkill(name="triage", description="Sort.", version_id=uuid4())
         ],
     )
@@ -432,7 +441,11 @@ def test_restored_chat_offers_the_skill_tools_once(_user_skills: User) -> None:
     llm = ScriptedLLM([Delta(content="done")])
     original = _chat_agent(
         llm,
-        tools=[EchoTool(), SkillsListTool(_user_skills), SkillsReadTool(_user_skills)],
+        tools=[
+            EchoTool(),
+            SkillsListTool(_user_skills, with_sandbox=False),
+            SkillsReadTool(_user_skills, with_sandbox=False),
+        ],
     )
     state = original.capture_state().model_dump(mode="json")
 
@@ -452,13 +465,38 @@ def test_restored_chat_offers_the_skill_tools_once(_user_skills: User) -> None:
     assert names == [EchoTool().name, "skills_list", "skills_read"]
 
 
+def test_code_mode_offers_the_skill_tools_as_program_functions(
+    _user_skills: User,
+) -> None:
+    llm = ScriptedLLM([Delta(content="done")])
+    agent = _chat_agent(
+        llm,
+        code_mode=True,
+        tools=[
+            SkillsListTool(_user_skills, with_sandbox=False),
+            SkillsReadTool(_user_skills, with_sandbox=False),
+        ],
+    )
+    run_agent(agent, max_steps=3, messages=[UserMessage(content="Go")])
+
+    names, _, request = _offered(llm)
+    assert names == ["execute_code", "wait_code"]
+    # The catalog names the functions that programs call
+    assert "- triage: Sort." in request
+    assert "`tools.skills_read`" in request
+    assert "`tools.skills_list`" in request
+
+
 def test_restored_deep_research_offers_the_skill_tools_like_the_original(
     _user_skills: User,
 ) -> None:
     llm = ScriptedLLM([])
     original = DeepResearchAgent(
         messages=[],
-        allowed_tools=[SkillsListTool(_user_skills), SkillsReadTool(_user_skills)],
+        allowed_tools=[
+            SkillsListTool(_user_skills, with_sandbox=False),
+            SkillsReadTool(_user_skills, with_sandbox=False),
+        ],
         llm=llm,
         token_counter=len,
         user_identity=None,

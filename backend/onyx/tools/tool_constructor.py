@@ -32,9 +32,6 @@ from onyx.tools.models import (
 from onyx.tools.tool_implementations.calendar.search_calendar_tool import (
     SearchCalendarTool,
 )
-from onyx.tools.tool_implementations.coding_agent.coding_agent_tool import (
-    CodingAgentTool,
-)
 from onyx.tools.tool_implementations.crm.crm_create_tool import CrmCreateTool
 from onyx.tools.tool_implementations.crm.crm_get_tool import CrmGetTool
 from onyx.tools.tool_implementations.crm.crm_list_tool import CrmListTool
@@ -189,6 +186,7 @@ def construct_tools(
     configuration: PersonaToolConfiguration,
     user: User,
     llm: LLM,
+    enable_memory_tool: bool,
     db_session: Session | None = None,
     search_tool_config: SearchToolConfig | None = None,
     custom_tool_config: CustomToolConfig | None = None,
@@ -208,6 +206,7 @@ def construct_tools(
             db_session=db_session,
             user=user,
             llm=llm,
+            enable_memory_tool=enable_memory_tool,
             selection_llm_factory=selection_llm_factory,
             search_tool_config=search_tool_config,
             custom_tool_config=custom_tool_config,
@@ -223,6 +222,7 @@ def _construct_tools_impl(
     db_session: Session,
     user: User,
     llm: LLM,
+    enable_memory_tool: bool,
     search_tool_config: SearchToolConfig | None = None,
     custom_tool_config: CustomToolConfig | None = None,
     file_reader_tool_config: FileReaderToolConfig | None = None,
@@ -374,15 +374,6 @@ def _construct_tools_impl(
                     )
                 )
 
-            # Handle Coding Agent Tool
-            elif tool_cls.__name__ == CodingAgentTool.__name__:
-                tools.append(
-                    CodingAgentTool(
-                        tool_id=db_tool_model.id,
-                        llm=llm,
-                    )
-                )
-
             # Handle File Reader Tool
             elif tool_cls.__name__ == FileReaderTool.__name__:
                 cfg = file_reader_tool_config or FileReaderToolConfig()
@@ -470,7 +461,7 @@ def _construct_tools_impl(
 
     # Always inject MemoryTool when the user has the memory tool enabled,
     # bypassing persona tool associations and the tool options
-    if user.enable_memory_tool:
+    if enable_memory_tool:
         try:
             memory_tool_db_model = get_builtin_tool(db_session, MemoryTool)
             memory_tool = MemoryTool(
@@ -495,13 +486,15 @@ def _construct_tools_impl(
         user,
         IntegrationChatRequest(
             persona_id=configuration.persona_id,
-            plugin_links=configuration.plugin_links,
+            integration_links=configuration.integration_links,
             approval_mode=approval_mode,
             chat_session_id=custom_tool_config.chat_session_id,
             message_id=custom_tool_config.message_id,
             additional_headers=custom_tool_config.additional_headers or {},
             mcp_headers=custom_tool_config.mcp_headers,
-            allowed_plugins=tool_options.allowed_plugins() if tool_options else None,
+            allowed_integrations=(
+                tool_options.allowed_integrations() if tool_options else None
+            ),
         ),
     )
     return tools + integration_tools

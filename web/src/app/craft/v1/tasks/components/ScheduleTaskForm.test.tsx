@@ -48,6 +48,17 @@ jest.mock("@/hooks/useUserSkills", () => ({
   default: () => ({ data: mockSkills }),
 }));
 
+const mockChatSkills = {
+  entries: { skills: [], apps: [], mcpServers: [] },
+  onInputFocus: () => undefined,
+};
+jest.mock("@/lib/skills/hooks", () => ({
+  ...jest.requireActual<typeof import("@/lib/skills/hooks")>(
+    "@/lib/skills/hooks"
+  ),
+  useChatSkills: () => mockChatSkills,
+}));
+
 const mockExternalApps = [
   { id: 1, name: "Slack", app_type: "SLACK", authenticated: true },
   { id: 2, name: "Gmail", app_type: "GMAIL", authenticated: false },
@@ -83,11 +94,11 @@ jest.mock("@/app/craft/v1/tasks/components/TaskActionPolicies", () => ({
     useEffect(() => {
       onChange([
         {
-          plugin_id: "plugin-11",
+          integration_id: 11,
           action_settings: { default: "inherit", actions: { send: "allow" } },
         },
         {
-          plugin_id: "plugin-22",
+          integration_id: 22,
           action_settings: { default: "ask", actions: { read: "blocked" } },
         },
       ]);
@@ -136,6 +147,15 @@ describe("ScheduleTaskForm app picker", () => {
       expect(prompt).toHaveValue('[Use external app "Slack" (ID: 1)] ')
     );
     expect(mockRouterReplace).not.toHaveBeenCalled();
+  });
+
+  it("fetches the chat skills again when the prompt gains focus", () => {
+    const onInputFocus = jest.fn();
+    mockChatSkills.onInputFocus = onInputFocus;
+    renderForm();
+    fireEvent.focus(screen.getByTestId("task-prompt-input"));
+    expect(onInputFocus).toHaveBeenCalledTimes(1);
+    mockChatSkills.onInputFocus = () => undefined;
   });
 
   it("routes an unauthenticated app to connection without inserting it", async () => {
@@ -226,7 +246,7 @@ describe("ScheduleTaskForm app picker", () => {
     await waitFor(() => expect(prompt).toHaveValue("make /pptx  now"));
   });
 
-  it("saves the plugins of the task with their action settings", async () => {
+  it("saves the integrations of the task with their action settings", async () => {
     const user = setupUser();
     renderForm();
 
@@ -237,16 +257,16 @@ describe("ScheduleTaskForm app picker", () => {
     await waitFor(() =>
       expect(mockCreateScheduledTask).toHaveBeenCalledWith(
         expect.objectContaining({
-          plugins: [
+          integrations: [
             {
-              plugin_id: "plugin-11",
+              integration_id: 11,
               action_settings: {
                 default: "inherit",
                 actions: { send: "allow" },
               },
             },
             {
-              plugin_id: "plugin-22",
+              integration_id: 22,
               action_settings: { default: "ask", actions: { read: "blocked" } },
             },
           ],
@@ -274,16 +294,16 @@ describe("ScheduleTaskForm app picker", () => {
       expect(mockUpdateScheduledTask).toHaveBeenCalledWith(
         "task-id",
         expect.objectContaining({
-          plugins: [
+          integrations: [
             {
-              plugin_id: "plugin-11",
+              integration_id: 11,
               action_settings: {
                 default: "inherit",
                 actions: { send: "allow" },
               },
             },
             {
-              plugin_id: "plugin-22",
+              integration_id: 22,
               action_settings: { default: "ask", actions: { read: "blocked" } },
             },
           ],

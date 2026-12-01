@@ -13,8 +13,6 @@ from ee.onyx.external_permissions.microsoft_utils.entra_groups import (
     resolve_entra_group_name,
 )
 from onyx.access.models import ExternalAccess
-from onyx.access.utils import build_ext_group_name_for_onyx
-from onyx.configs.constants import DocumentSource
 from onyx.connectors.microsoft_utils.drive_items import DriveItemData
 from onyx.connectors.microsoft_utils.graph_errors import MicrosoftGraphError
 from onyx.connectors.microsoft_utils.models import (
@@ -37,6 +35,7 @@ from onyx.connectors.microsoft_utils.sharepoint_principals import (
 from onyx.connectors.microsoft_utils.sharepoint_rest import (
     SharepointPermissionReader,
 )
+from onyx.connectors.models import ConnectorStopSignal
 from onyx.db.enums import HierarchyNodeType
 from onyx.utils.logger import setup_logger
 
@@ -73,6 +72,8 @@ def _is_public_item(
 
     try:
         scopes = reader.list_sharing_link_scopes(item=drive_item)
+    except ConnectorStopSignal:
+        raise
     except Exception as e:
         logger.error("Failed to check if item %s is public: %s", drive_item.id, e)
         return False
@@ -235,7 +236,7 @@ def _get_cached_group_expansion(
     permission_cache: SharepointPermissionCache,
 ) -> SharepointGroupExpansion:
     cache_key = _group_cache_key(site_url, group)
-    cached_expansion = permission_cache.group_expansions.get(cache_key)
+    cached_expansion = permission_cache.get_group_expansion(cache_key)
     if cached_expansion is not None:
         return cached_expansion
 
@@ -256,7 +257,7 @@ def _get_cached_group_expansion(
         nested_groups = set()
 
     expansion = SharepointGroupExpansion(nested_groups=nested_groups)
-    permission_cache.group_expansions[cache_key] = expansion
+    permission_cache.set_group_expansion(cache_key, expansion)
     return expansion
 
 
@@ -297,7 +298,6 @@ def _get_external_access_from_securable(
     site_url: str,
     securable: SharepointSecurable,
     permission_cache: SharepointPermissionCache,
-    add_prefix: bool = False,
 ) -> ExternalAccess:
     assignments = reader.list_role_assignments(site_url=site_url, securable=securable)
     principals = _collect_principals(reader, site_url, granting_members(assignments))
@@ -315,13 +315,7 @@ def _get_external_access_from_securable(
             is_public=True,
         )
 
-    group_ids: set[str] = set()
-    for group_name in resolved_groups.group_ids:
-        if add_prefix:
-            group_name = build_ext_group_name_for_onyx(
-                group_name, DocumentSource.SHAREPOINT
-            )
-        group_ids.add(group_name.lower())
+    group_ids = {group_name.lower() for group_name in resolved_groups.group_ids}
 
     logger.info("User emails: %s", len(principals.user_emails))
     logger.info("Group IDs: %s", len(group_ids))
@@ -338,7 +332,6 @@ def get_external_access_from_sharepoint(
     list_id: str | None,
     drive_item: DriveItemData | None,
     site_page: dict[str, Any] | None,
-    add_prefix: bool = False,
     treat_sharing_link_as_public: bool = False,
     permission_cache: SharepointPermissionCache | None = None,
 ) -> ExternalAccess:
@@ -372,7 +365,23 @@ def get_external_access_from_sharepoint(
         site_url,
         securable,
         permission_cache,
-        add_prefix,
+    )
+
+
+def get_securable_external_access_from_sharepoint(
+    reader: SharepointPermissionReader,
+    site_url: str,
+    securable: SharepointSecurable,
+    permission_cache: SharepointPermissionCache | None = None,
+) -> ExternalAccess:
+    """The access that the role assignments of ``securable`` give. For a file
+    with no role assignments of its own, the securable it inherits them from
+    gives the same access as a read of the file."""
+    return _get_external_access_from_securable(
+        reader,
+        site_url,
+        securable,
+        permission_cache or SharepointPermissionCache(),
     )
 
 
@@ -408,7 +417,6 @@ def get_hierarchy_node_external_access_from_sharepoint(
         site_url,
         securable,
         permission_cache,
-        add_prefix=True,
     )
 
 

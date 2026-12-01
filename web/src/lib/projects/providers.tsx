@@ -67,8 +67,9 @@ const generateTempId = () => {
 const createOptimisticFile = (
   file: File,
   projectId: number | null = null,
-  overrides: Partial<ProjectFile> = {}
-): ProjectFile => {
+  // Fork: a raw chat upload marks its optimistic file (`beginChatUpload`).
+  overrides: Partial<Omit<ProjectFile, "temp_id">> = {}
+): ProjectFile & { temp_id: string } => {
   const tempId = generateTempId();
   return {
     id: tempId, // Use temp ID as the actual ID initially
@@ -88,6 +89,8 @@ const createOptimisticFile = (
   };
 };
 
+// Fork: the key that the raw chat upload route builds for each file
+// (`chat_files.py:_build_hashed_file_key`).
 function buildFileKey(file: File): string {
   const namePrefix = (file.name ?? "").slice(0, 50);
   return `${file.size}|${namePrefix}`;
@@ -337,6 +340,9 @@ export function ProjectsProvider({ children }: ProjectsProviderProps) {
     []
   );
 
+  // Fork: the raw chat upload route (`/api/chat/files/upload`) still matches
+  // each file to its temporary ID by a key of size and name. Upstream's
+  // project upload sends one temporary ID per file instead (#18274).
   const getTempIdMap = useCallback(
     (files: File[], optimisticFiles: ProjectFile[]) => {
       const tempIdMap = new Map<string, string>();
@@ -415,10 +421,12 @@ export function ProjectsProvider({ children }: ProjectsProviderProps) {
         return [];
       }
 
+      // One optimistic file for each file, in order, so files of one name
+      // keep their own temporary IDs.
       const optimisticFiles = validFiles.map((f) =>
         createOptimisticFile(f, projectId)
       );
-      const tempIdMap = getTempIdMap(validFiles, optimisticFiles);
+      const tempIds = optimisticFiles.map((f) => f.temp_id);
       if (!incognitoUploadsEnabled) {
         setAllRecentFiles((prev) => [...optimisticFiles, ...prev]);
       }
@@ -426,7 +434,7 @@ export function ProjectsProvider({ children }: ProjectsProviderProps) {
         setAllCurrentProjectFiles((prev) => [...optimisticFiles, ...prev]);
         projectToUploadFilesMapRef.current.set(projectId, optimisticFiles);
       }
-      svcUploadFiles(validFiles, projectId, tempIdMap, incognitoSessionId)
+      svcUploadFiles(validFiles, projectId, tempIds, incognitoSessionId)
         .then((uploaded) => {
           const uploadedFiles = uploaded.user_files || [];
           const tempIdToUploadedFileMap = new Map(
@@ -477,15 +485,9 @@ export function ProjectsProvider({ children }: ProjectsProviderProps) {
               })
             );
 
-            const failedNameSet = new Set<string>(
-              rejected_files.map((file) => file.file_name)
-            );
-            const failedTempIds = Array.from(
-              new Set(
-                optimisticFiles
-                  .filter((f) => f.temp_id && failedNameSet.has(f.name))
-                  .map((f) => f.temp_id as string)
-              )
+            // A file that the server did not return was rejected.
+            const failedTempIds = tempIds.filter(
+              (tempId) => !tempIdToUploadedFileMap.has(tempId)
             );
             removeOptimisticFilesByTempIds(new Set(failedTempIds), projectId);
             if (failedTempIds.length > 0) {

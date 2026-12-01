@@ -4,6 +4,7 @@ from onyx.context.search.utils import convert_inference_sections_to_search_docs
 from onyx.tools.tool_implementations.open_url.models import WebContent
 from onyx.tools.tool_implementations.web_search.models import WebSearchResult
 from onyx.tools.tool_implementations.web_search.utils import (
+    extract_site_operators,
     inference_section_from_internet_page_scrape,
     inference_section_from_internet_search_result,
 )
@@ -194,3 +195,21 @@ def test_internet_search_result_propagates_image_to_search_doc() -> None:
     assert len(docs) == 1
     assert docs[0].image == "https://example.com/image.png"
     assert docs[0].is_internet is True
+
+
+def test_extract_site_operators_splits_include_and_exclude() -> None:
+    result = extract_site_operators(
+        "release notes site:onyx.app/blog -site:spam.example.com SITE:docs.onyx.app"
+    )
+
+    assert result.query == "release notes"
+    assert result.include_domains == ["onyx.app/blog", "docs.onyx.app"]
+    assert result.exclude_domains == ["spam.example.com"]
+
+
+def test_extract_site_operators_uses_domain_when_query_is_empty() -> None:
+    result = extract_site_operators("site:onyx.app")
+
+    assert result.query == "onyx.app"
+    assert result.include_domains == ["onyx.app"]
+    assert result.exclude_domains == []

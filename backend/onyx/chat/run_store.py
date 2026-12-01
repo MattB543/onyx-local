@@ -39,7 +39,14 @@ from onyx.agents.models import (
     StepRecord,
     cancellation_failure,
 )
-from onyx.agents.runtime import Agent, AgentBusy, Run, RunNotTransferable
+from onyx.agents.runtime import (
+    Agent,
+    AgentBusy,
+    InputNotWaiting,
+    Run,
+    RunNotTransferable,
+    RunReleased,
+)
 from onyx.agents.tools import HumanToolAnswer, InputMode, PendingToolInput
 from onyx.cache.factory import get_cache_backend
 from onyx.cache.interface import CacheBackend
@@ -132,6 +139,7 @@ from onyx.skills.chat import accept_picked_skills
 from onyx.tools.constants import QUESTION_TOOL_NAMES, SPAWN_AGENT_TOOL_NAME
 from onyx.tools.interface import Tool
 from onyx.tools.models import ToolApprovalScope, ToolOptions
+from onyx.tools.tool_implementations.sandbox.sandbox_tools import SandboxTool
 from onyx.utils.logger import setup_logger
 from shared_configs.contextvars import CURRENT_TENANT_ID_CONTEXTVAR
 
@@ -263,6 +271,27 @@ def request_response_stop(
     cache.set(_stop_key(response_id), reason, ex=STOP_TTL_SECONDS)
 
 
+def cancel_parked_response(
+    cache: CacheBackend, tenant_id: str, response_id: int
+) -> bool:
+    """Cancel a response that still waits for approval. A response that an
+    approval resumed, or that ended, stays as it is: unlike Stop, this sends
+    no stop request that a resumed owner would obey. Returns whether it
+    ended here."""
+    with _ownership_lock(cache, response_id):
+        if cache.exists(_owner_key(response_id)):
+            return False
+        with get_session_with_tenant(tenant_id=tenant_id) as session:
+            dumps = interrupt_response__no_commit(
+                session, response_id, cancelled=True, only_parked=True
+            )
+            session.commit()
+    if dumps is None:
+        return False
+    delete_files_best_effort(dumps, CHECKPOINT_DUMP_CLEANUP)
+    return True
+
+
 def stop_response(
     cache: CacheBackend,
     tenant_id: str,
@@ -315,11 +344,12 @@ def _waits_on_user(request: PendingToolInput) -> bool:
 
 
 def _saved_answers(
-    session: Session, requests: Sequence[PendingToolInput]
+    session: Session, requests: Sequence[PendingToolInput], *, deleted: bool = True
 ) -> dict[str, HumanToolAnswer]:
     """The answers that the saved rows give `requests`, by request ID: each
     approval request's decision and each question's answer. A deleted row
-    gives its call no tool; a row that still waits gives no answer."""
+    gives its call no tool, or with `deleted` False no answer; a row that
+    still waits gives no answer."""
     approval_ids = [
         UUID(request.request_id) for request in requests if request.approval
     ]
@@ -331,14 +361,18 @@ def _saved_answers(
     answers: dict[str, HumanToolAnswer] = {}
     for approval_id in approval_ids:
         approval = approvals.get(approval_id)
-        if approval is None or approval.decision is not None:
+        if (approval is None and deleted) or (
+            approval is not None and approval.decision is not None
+        ):
             answers[str(approval_id)] = tool_answer(
                 approval_id,
                 SavedToolApproval.model_validate(approval) if approval else None,
             )
     for question_id in question_ids:
         question = questions.get(question_id)
-        if question is None or question.outcome is not None:
+        if (question is None and deleted) or (
+            question is not None and question.outcome is not None
+        ):
             answers[str(question_id)] = question_answer(
                 question_id,
                 SavedToolQuestion.model_validate(question) if question else None,
@@ -419,6 +453,7 @@ class ChatRunStore(RunStore, RunOwnership, AgentDirectory, ToolApprovals):
         self._capped_runs: set[str] = set()
         # Saved child tool calls link to these tool rows by name.
         self._tool_ids = {tool.name: tool.id for tool in tools}
+        self._sandbox_tools = any(isinstance(tool, SandboxTool) for tool in tools)
         self.chat_session_id = chat_session_id
         self.response_id = response_id
         # Branch IDs stay newest first, as the branch queries order them.
@@ -660,7 +695,13 @@ class ChatRunStore(RunStore, RunOwnership, AgentDirectory, ToolApprovals):
             ]
             accepted = (
                 accept_picked_skills(
-                    picks, list_chat_skills(session, self._user), self._user.id, session
+                    picks,
+                    list_chat_skills(
+                        session, self._user, with_sandbox=self._sandbox_tools
+                    ),
+                    self._user.id,
+                    session,
+                    with_sandbox=self._sandbox_tools,
                 )
                 if any(picks)
                 else [AcceptedPicks() for _ in received]
@@ -1402,6 +1443,7 @@ class ChatRunStore(RunStore, RunOwnership, AgentDirectory, ToolApprovals):
             self._next_park_poll = time.monotonic() + INPUT_POLL_SECONDS
             with self._lock:
                 runs = [owned.run for owned in self._owned.values()]
+            self._submit_saved_answers(runs)
             for run in runs:
                 if not self.may_park(run):
                     continue
@@ -1427,6 +1469,40 @@ class ChatRunStore(RunStore, RunOwnership, AgentDirectory, ToolApprovals):
                 if int(run.id) == self.response_id and self._on_root_parked:
                     self._on_root_parked(run)
         self._dispatch_messages()
+
+    def _submit_saved_answers(self, runs: Sequence[Run]) -> None:
+        """Give live runs the answers saved for their waiting requests, so a
+        decision applies without a park. A deleted row waits for the run to
+        park; its resume ends the call."""
+        waits = [
+            (run, request)
+            for run in runs
+            for request in run.pending_inputs
+            if _waits_on_user(request)
+        ]
+        if not waits:
+            return
+        try:
+            with get_session_with_tenant(tenant_id=self.tenant_id) as session:
+                answers = _saved_answers(
+                    session, [request for _, request in waits], deleted=False
+                )
+        except Exception:
+            logger.exception("Could not read saved answers; a later poll retries")
+            return
+        for run, request in waits:
+            answer = answers.get(request.request_id)
+            if answer is None:
+                continue
+            try:
+                run.submit(answer)
+            except (InputNotWaiting, RunReleased):
+                # The request ended, or the run parked, after the read.
+                logger.debug(
+                    "Run %s no longer waits for request %s", run.id, request.request_id
+                )
+            except Exception:
+                logger.exception("Run %s did not take a saved answer", run.id)
 
     def may_park(self, run: Run) -> bool:
         """Whether a suspended, idle run waits, and waits only on people.
@@ -1560,6 +1636,13 @@ class ChatRunStore(RunStore, RunOwnership, AgentDirectory, ToolApprovals):
                         continue
                     try:
                         run.submit(answer)
+                    except (InputNotWaiting, RunReleased):
+                        # The request ended, or the run parked, after the read.
+                        logger.debug(
+                            "Run %s no longer waits for request %s",
+                            run.id,
+                            request.request_id,
+                        )
                     except Exception:
                         logger.exception("Run %s did not take a Stop's answer", run.id)
                 run.cancel()

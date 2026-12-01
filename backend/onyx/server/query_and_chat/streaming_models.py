@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Annotated, Any, Literal, Union
 
-from pydantic import BaseModel, Field, JsonValue
+from pydantic import BaseModel, Field, JsonValue, PrivateAttr
 
 from onyx.chat.mention_models import RecordedMention
 from onyx.context.search.models import SearchDoc
@@ -17,7 +17,7 @@ from onyx.tools.tool_implementations.question.models import (
 from onyx.tools.tool_implementations.sandbox.models import (
     ApplyPatchFileChange,
     FileToolName,
-    PublishedFile,
+    PublishedFileView,
     PublishFileArgument,
 )
 
@@ -30,6 +30,8 @@ class StreamingError(BaseModel):
     )
     is_retryable: bool = True  # Hint to frontend if retry might help
     details: dict | None = None  # Additional context (tool name, model name, etc.)
+    # True when classified from an LLM provider failure. Process-local: never serialized.
+    _from_llm: bool = PrivateAttr(default=False)
 
 
 class StreamCursor(BaseModel):
@@ -108,13 +110,6 @@ class StreamingType(Enum):
     INTERMEDIATE_REPORT_DELTA = "intermediate_report_delta"
     INTERMEDIATE_REPORT_CITED_DOCS = "intermediate_report_cited_docs"
 
-    CODING_AGENT_START = "coding_agent_start"
-    CODING_AGENT_THINKING_DELTA = "coding_agent_thinking_delta"
-    CODING_AGENT_FINAL = "coding_agent_final"
-
-    BASH_TOOL_START = "bash_tool_start"
-    BASH_TOOL_DELTA = "bash_tool_delta"
-
     CODE_MODE_START = "code_mode_start"
     CODE_MODE_DELTA = "code_mode_delta"
 
@@ -122,6 +117,7 @@ class StreamingType(Enum):
     WRITE_STDIN_START = "write_stdin_start"
     EXEC_OUTPUT_DELTA = "exec_output_delta"
     EXEC_END = "exec_end"
+    FILE_TOOL_PROGRESS = "file_tool_progress"
     APPLY_PATCH_START = "apply_patch_start"
     APPLY_PATCH_END = "apply_patch_end"
     PUBLISH_FILES_START = "publish_files_start"
@@ -297,6 +293,8 @@ class OpenUrlDocuments(BaseObj):
     type: Literal["open_url_documents"] = StreamingType.OPEN_URL_DOCUMENTS.value
 
     documents: list[SearchDoc]
+    # The requested URLs (as in `open_url_urls`) that these documents answer.
+    urls: list[str] = Field(default_factory=list)
 
 
 # Image generation starting, needs to allocate a placeholder block for it on the UI
@@ -451,6 +449,19 @@ class CalendarSearchToolDelta(BaseObj):
     payload: dict[str, Any]
 
 
+class FileToolProgress(BaseObj):
+    """The files a file tool call's arguments name while the model streams
+    them; the call's start packet follows. A call sends one only when the
+    files change. A `write` or `edit` card names its file; an `apply_patch`
+    card shows the count and list of files.
+    """
+
+    type: Literal["file_tool_progress"] = StreamingType.FILE_TOOL_PROGRESS.value
+    tool_name: FileToolName
+    # The files the arguments name so far, in order.
+    paths: list[str]
+
+
 ################################################
 # File Reader Packets
 ################################################
@@ -550,40 +561,11 @@ class IntermediateReportCitedDocs(BaseObj):
 
 
 ################################################
-# Coding Agent Packets
 ################################################
-class CodingAgentStart(BaseObj):
-    type: Literal["coding_agent_start"] = StreamingType.CODING_AGENT_START.value
-    query: str
-    repo: str
-
-
-class CodingAgentThinkingDelta(BaseObj):
-    type: Literal["coding_agent_thinking_delta"] = (
-        StreamingType.CODING_AGENT_THINKING_DELTA.value
-    )
-    content: str
-
-
-class CodingAgentFinal(BaseObj):
-    type: Literal["coding_agent_final"] = StreamingType.CODING_AGENT_FINAL.value
-    answer: str
 
 
 ################################################
-# Bash Tool Packets
 ################################################
-class BashToolStart(BaseObj):
-    type: Literal["bash_tool_start"] = StreamingType.BASH_TOOL_START.value
-    cmd: str
-
-
-class BashToolDelta(BaseObj):
-    type: Literal["bash_tool_delta"] = StreamingType.BASH_TOOL_DELTA.value
-    stdout: str = ""
-    stderr: str = ""
-    exit_code: int | None = None
-    timed_out: bool = False
 
 
 ################################################
@@ -649,8 +631,9 @@ class ExecOutputDelta(BaseObj):
 
 class ExecEnd(BaseObj):
     type: Literal["exec_end"] = StreamingType.EXEC_END.value
-    # The output that the model got (cut to its token budget, head and tail).
-    # None only with an error.
+    # The output that the model got (cut to its character budget, head and
+    # tail), or, when it went to the sandbox VM, its head and tail with a
+    # plain note. None only with an error.
     output: str | None = None
     exit_code: int | None = None
     # None while the command runs, or when it ended in a way the sandbox
@@ -689,7 +672,7 @@ class PublishFilesStart(BaseObj):
 class PublishFilesEnd(BaseObj):
     type: Literal["publish_files_end"] = StreamingType.PUBLISH_FILES_END.value
     # In the order of the start's files; each downloads from /chat/file/{file_id}.
-    files: list[PublishedFile] = []
+    files: list[PublishedFileView] = []
     # Set when the call failed; it published no file then.
     error: str | None = None
 
@@ -819,13 +802,6 @@ PacketObj = Union[
     IntermediateReportStart,
     IntermediateReportDelta,
     IntermediateReportCitedDocs,
-    # Coding Agent Packets
-    CodingAgentStart,
-    CodingAgentThinkingDelta,
-    CodingAgentFinal,
-    # Bash Tool Packets
-    BashToolStart,
-    BashToolDelta,
     # Code Mode Packets
     CodeModeStart,
     CodeModeDelta,
@@ -834,6 +810,7 @@ PacketObj = Union[
     WriteStdinStart,
     ExecOutputDelta,
     ExecEnd,
+    FileToolProgress,
     ApplyPatchStart,
     ApplyPatchEnd,
     PublishFilesStart,

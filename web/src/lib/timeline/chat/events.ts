@@ -11,6 +11,7 @@
 import {
   CODE_MODE_TOOL_TYPE,
   isCodeInterpreterToolType,
+  IMAGE_GENERATION_TOOL_TYPE,
   PacketType,
   StopReason,
   type Packet,
@@ -38,9 +39,12 @@ function toolStart(packet: Packet): ToolStart | null {
     case PacketType.PYTHON_TOOL_START:
       return { toolType: "python", kind: "execute" };
     case PacketType.TOOL_CALL_ARGUMENT_DELTA:
-      // Streamed code arrives before the Python start packet.
-      return isCodeInterpreterToolType(obj.tool_type)
-        ? { toolType: "python", kind: "execute" }
+      // Streamed code or an image prompt arrives before its start packet.
+      if (isCodeInterpreterToolType(obj.tool_type)) {
+        return { toolType: "python", kind: "execute" };
+      }
+      return obj.tool_type === IMAGE_GENERATION_TOOL_TYPE
+        ? { toolType: "image_generation", kind: "other" }
         : null;
     case PacketType.IMAGE_GENERATION_TOOL_START:
       return { toolType: "image_generation", kind: "other" };
@@ -54,10 +58,6 @@ function toolStart(packet: Packet): ToolStart | null {
       return { toolType: "deep_research_plan", kind: "think" };
     case PacketType.RESEARCH_AGENT_START:
       return { toolType: "research_agent", kind: "other" };
-    case PacketType.CODING_AGENT_START:
-      return { toolType: "coding_agent", kind: "execute" };
-    case PacketType.BASH_TOOL_START:
-      return { toolType: "bash", kind: "execute" };
     // Fork: the CRM tools and Calendar Search. The kinds match the backend's
     // v2 wire (`acp_stream.py:_TOOL_STARTS`).
     case PacketType.CRM_SEARCH_TOOL_START:
@@ -246,10 +246,7 @@ export function createChatEventAdapter(): ChatEventAdapter {
         const start = toolStart(packet);
         if (!start || started.has(toolCallId)) return events;
         started.add(toolCallId);
-        if (
-          start.toolType === "research_agent" ||
-          start.toolType === "coding_agent"
-        ) {
+        if (start.toolType === "research_agent") {
           agentSections.add(section);
         }
         open.set(toolCallId, turn);

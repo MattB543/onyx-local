@@ -375,6 +375,24 @@ def test_running_cell_limit_is_process_wide(monkeypatch: pytest.MonkeyPatch) -> 
     assert _details(Response().run("1\n")).status == "completed"
 
 
+def test_a_continuing_program_takes_the_next_slot_before_new_cells() -> None:
+    running = cells_module._RunningCells(1)
+    assert running.acquire("tenant")
+    cancellation = CancellationSignal()
+    continued = start_thread_future(
+        lambda: running.acquire("tenant", wait=cancellation), name="continued"
+    )
+    until(lambda: running._waiting == 1)
+    assert not running.acquire("tenant")
+
+    running.release("tenant", 0.0)
+    # The freed slot goes to the continuing program, not to a new cell.
+    assert not running.acquire("tenant")
+    assert continued.result(timeout=10)
+    running.release("tenant", 0.0)
+    assert running.acquire("tenant")
+
+
 def test_a_cell_whose_driver_cannot_start_ends_and_frees_its_slot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -394,6 +412,28 @@ def test_a_cell_whose_driver_cannot_start_ends_and_frees_its_slot(
     assert time.monotonic() - started < 1
     # The failed cell gave its slot back.
     assert _details(Response().run("1\n")).status == "completed"
+
+
+def test_a_cell_gives_its_slot_back_to_the_budget_it_took_it_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    taken = cells_module._RunningCells(1)
+    monkeypatch.setattr(cells_module, "_running_cells", taken)
+    response = Response()
+    running = response.run("await tools.gate(value='x')\n", yield_time_ms=100)
+    assert _details(running).status == "running"
+    # Another budget replaces the process-wide one while the cell runs.
+    replacement = cells_module._RunningCells(1)
+    monkeypatch.setattr(cells_module, "_running_cells", replacement)
+    assert replacement.acquire("tenant")
+    # The slots set the process-wide CELLS_RUNNING gauge; later tests expect 0.
+    try:
+        response.gate.set()
+        until(lambda: taken.acquire("tenant"))
+        taken.release("tenant", 0.0)
+        assert not replacement.acquire("tenant")
+    finally:
+        replacement.release("tenant", 0.0)
 
 
 def test_commits_follow_completion_order_and_saved_records_fold_to_the_same_store() -> (
@@ -545,6 +585,25 @@ def test_closing_record_lists_what_ran_after_the_last_observation() -> None:
         ]
     )
     assert _details(later.run("load('done')\n")).result == "True"
+
+
+def test_a_closing_record_keeps_the_observation_budget_and_its_full_output() -> None:
+    response = Response()
+    invocation = response.invocation(
+        {"code": "yield_control()\nprint('z' * 1_500)\n", "max_output_chars": 300}
+    )
+    outcome = response.execute.run(invocation, ToolContext())
+    assert isinstance(outcome, ToolResult)
+    response.record(invocation, outcome)
+    until(lambda: response.ended(1))
+
+    amended = response.finish()["call_1"]
+
+    closing = _details(amended).closing
+    assert closing is not None and len(closing.stdout) < 400
+    assert "z" * 1_500 not in amended.content
+    assert isinstance(amended.full_value, str)
+    assert "z" * 1_500 in amended.full_value
 
 
 def test_a_failed_program_lists_the_calls_of_every_observation() -> None:

@@ -3,7 +3,16 @@
 from collections.abc import Sequence
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Select, and_, delete, null, or_, select, update
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    and_,
+    delete,
+    null,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -12,6 +21,7 @@ from onyx.db.document import mark_cc_pair_documents_for_sync__no_commit
 from onyx.db.enums import (
     AccessType,
     AccountType,
+    MarketplaceKind,
     Permission,
     PersonaSharePermission,
     PluginInstallationPolicy,
@@ -24,8 +34,11 @@ from onyx.db.models import (
     DocumentSet__UserGroup,
     HierarchyNode,
     Hook,
+    Integration__User,
+    Integration__UserGroup,
     LLMProvider,
     LLMProvider__UserGroup,
+    Marketplace,
     MCPServer,
     MCPServer__UserGroup,
     PermissionGrant,
@@ -33,6 +46,7 @@ from onyx.db.models import (
     Persona__UserFile,
     Persona__UserGroup,
     Plugin,
+    Plugin__User,
     Plugin__UserGroup,
     PublicExternalUserGroup,
     ScimToken,
@@ -54,6 +68,7 @@ from onyx.db.plugin import (
 from onyx.db.users import (
     DEFAULT_ADMIN_GROUP_NAME,
     DEFAULT_BASIC_GROUP_NAME,
+    UserDeleteCleanup,
     fetch_default_group,
     lock_group_membership,
 )
@@ -231,9 +246,49 @@ def _make_group_shared_resources_public__no_commit(
             != PluginInstallationPolicy.NOT_AVAILABLE,
         ),
     )
+    # A synced plugin stays in its GitHub marketplace: the group's members get
+    # a user share instead.
+    github_marketplace_ids = select(Marketplace.id).where(
+        Marketplace.kind == MarketplaceKind.GITHUB
+    )
+    synced_shares = db_session.execute(
+        pg_insert(Plugin__User)
+        .from_select(
+            ["plugin_id", "user_id"],
+            select(Plugin.id, User__UserGroup.user_id)
+            .join(Plugin__UserGroup, Plugin__UserGroup.plugin_id == Plugin.id)
+            .join(
+                User__UserGroup,
+                User__UserGroup.user_group_id == Plugin__UserGroup.user_group_id,
+            )
+            .where(
+                Plugin__UserGroup.user_group_id.in_(group_ids),
+                Plugin__UserGroup.permission.is_not(None),
+                or_(
+                    Plugin__UserGroup.installation_policy.is_(None),
+                    Plugin__UserGroup.installation_policy
+                    != PluginInstallationPolicy.NOT_AVAILABLE,
+                ),
+                Plugin.marketplace_id.in_(github_marketplace_ids),
+                User__UserGroup.user_id.is_not(None),
+            )
+            .distinct(),
+        )
+        .on_conflict_do_nothing()
+        .returning(Plugin__User.plugin_id)
+    ).all()
+    logger.info(
+        "Community downgrade gave %d synced plugin shares to the members of "
+        "removed groups",
+        len(synced_shares),
+    )
     plugin_ids: Sequence[UUID] = db_session.scalars(
         select(Plugin.id)
-        .where(Plugin.id.in_(shared_plugin_ids), Plugin.marketplace_id != library_id)
+        .where(
+            Plugin.id.in_(shared_plugin_ids),
+            Plugin.marketplace_id != library_id,
+            Plugin.marketplace_id.not_in(github_marketplace_ids),
+        )
         .order_by(Plugin.id)
         .with_for_update()
     ).all()
@@ -247,6 +302,51 @@ def _make_group_shared_resources_public__no_commit(
             plugin_id,
             published_name,
         )
+    # Each member of a group that has access to an integration (a share, or a
+    # group setting above NOT_AVAILABLE) gets a user share, so the members keep
+    # it. The integration keeps its company setting: one that an admin closed
+    # stays closed, and none opens to the whole organization.
+    not_available = PluginInstallationPolicy.NOT_AVAILABLE
+    granted = (
+        select(
+            Integration__UserGroup.integration_id,
+            User__UserGroup.user_id,
+        )
+        .join(
+            User__UserGroup,
+            User__UserGroup.user_group_id == Integration__UserGroup.user_group_id,
+        )
+        .where(
+            Integration__UserGroup.user_group_id.in_(group_ids),
+            User__UserGroup.user_id.is_not(None),
+            or_(
+                and_(
+                    Integration__UserGroup.permission.is_not(None),
+                    or_(
+                        Integration__UserGroup.installation_policy.is_(None),
+                        Integration__UserGroup.installation_policy != not_available,
+                    ),
+                ),
+                and_(
+                    Integration__UserGroup.permission.is_(None),
+                    Integration__UserGroup.installation_policy.is_not(None),
+                    Integration__UserGroup.installation_policy != not_available,
+                ),
+            ),
+        )
+        .distinct()
+    )
+    shared = db_session.execute(
+        pg_insert(Integration__User)
+        .from_select(["integration_id", "user_id"], granted)
+        .on_conflict_do_nothing()
+        .returning(Integration__User.integration_id)
+    ).all()
+    logger.info(
+        "Community downgrade gave %d integration shares to the members of "
+        "removed groups",
+        len(shared),
+    )
 
 
 def _add_to_default_group__no_commit(
@@ -349,10 +449,11 @@ def remove_custom_user_groups__no_commit(db_session: Session) -> int:
     return len(group_ids)
 
 
-def disable_paid_features__no_commit(db_session: Session) -> None:
+def disable_paid_features__no_commit(db_session: Session) -> UserDeleteCleanup:
     """Switches off the paid features whose leftover rows keep taking effect.
     Their admin routes are refused below their tier, so a row left active could
-    not be turned off afterwards. Each one gets what its own delete does."""
+    not be turned off afterwards. Each one gets what its own delete does. The
+    caller runs `finish_user_delete` on the result after the commit."""
     db_session.execute(delete(TokenRateLimit))
     db_session.execute(
         update(Hook)
@@ -367,4 +468,4 @@ def disable_paid_features__no_commit(db_session: Session) -> None:
     db_session.execute(
         update(ScimToken).where(ScimToken.is_active.is_(True)).values(is_active=False)
     )
-    remove_all_api_keys__no_commit(db_session)
+    return remove_all_api_keys__no_commit(db_session)

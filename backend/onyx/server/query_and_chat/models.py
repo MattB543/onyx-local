@@ -22,6 +22,7 @@ from onyx.server.features.action_policies.models import DecisionBody
 from onyx.server.query_and_chat.streaming_models import Packet, StreamingError
 from onyx.tools.models import ToolOptions
 from onyx.tools.tool_implementations.question.models import ToolQuestionAnswer
+from onyx.tools.tool_implementations.sandbox.models import PublishedFileView
 from onyx.utils.postgres_sanitization import sanitize_string
 
 AUTO_PLACE_AFTER_LATEST_MESSAGE = -1
@@ -38,6 +39,7 @@ class MessageOrigin(str, Enum):
     WIDGET = "widget"
     DISCORDBOT = "discordbot"
     MOBILE = "mobile"
+    DESKTOP = "desktop"
     UNKNOWN = "unknown"
     UNSET = "unset"
 
@@ -180,6 +182,15 @@ class SendMessageRequest(BaseModel):
             "Set to true if the client can receive automatic follow-up answers "
             "after the stream ends. This enables background agents for the "
             "turn. Clients that only read the streamed answer leave it false."
+        ),
+    )
+
+    accepts_chat_session_name: bool = Field(
+        default=False,
+        description=(
+            "Set to true to receive a `chat_session_name` line when the server "
+            "names a new chat. The server names a new chat from its first "
+            "question while it answers, whether or not this is set."
         ),
     )
 
@@ -510,6 +521,17 @@ class ChatSessionProcessingStatus(BaseModel):
     approvals_version: str = ""
 
 
+class ChatSubagent(BaseModel):
+    """A background agent that the chat's selected branch started."""
+
+    id: UUID
+    # The agent tree path, such as `/root/researcher`
+    path: str
+    # None before its first run starts
+    status: RunStatus | None
+    stopped_by_user: bool
+
+
 class ChatSessionDetailResponse(BaseModel):
     chat_session_id: UUID
     description: str | None
@@ -534,6 +556,11 @@ class ChatSessionDetailResponse(BaseModel):
     incognito: bool = False
     # Set on a paged load when the current branch has messages before the page.
     has_older_messages: bool = False
+    # The files published in the chat, also by its subagents: the latest
+    # version of each artifact, by first publish
+    # (db/chat.py:get_chat_published_files).
+    # Set on a latest-page load and on a shared chat's load.
+    published_files: list[PublishedFileView] | None = None
     # The owner's saved tool options; NULL means the agent's tools.
     tool_options: ToolOptions | None = None
     # The status route's `approvals_version` for the requests this load shows.

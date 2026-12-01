@@ -43,6 +43,11 @@ ANONYMOUS_USER_COOKIE_NAME = "onyx_anonymous_user"
 # The backend owns this cookie: PATCH /user/language and GET /me set it from
 # the user's stored preference. Name must match web/src/i18n/config.ts.
 NEXT_LOCALE_COOKIE_NAME = "NEXT_LOCALE"
+# Appearance cookie the Next.js server layout reads to render the user's fonts
+# and motion preference on first paint. The backend owns it like NEXT_LOCALE:
+# PATCH /user/appearance and GET /me set it. Name must match
+# web/src/lib/appearance/preferences.ts.
+APPEARANCE_COOKIE_NAME = "onyx_appearance"
 
 # ID used in UserInfo API responses for anonymous users (not a UUID, just a string identifier)
 ANONYMOUS_USER_INFO_ID = "__anonymous_user__"
@@ -81,6 +86,7 @@ POSTGRES_CELERY_WORKER_PRIMARY_APP_NAME = "celery_worker_primary"
 POSTGRES_CELERY_WORKER_LIGHT_APP_NAME = "celery_worker_light"
 POSTGRES_CELERY_WORKER_DOCPROCESSING_APP_NAME = "celery_worker_docprocessing"
 POSTGRES_CELERY_WORKER_DOCFETCHING_APP_NAME = "celery_worker_docfetching"
+POSTGRES_CELERY_WORKER_DOCCONVERSION_APP_NAME = "celery_worker_docconversion"
 POSTGRES_CELERY_WORKER_INDEXING_CHILD_APP_NAME = "celery_worker_indexing_child"
 POSTGRES_CELERY_WORKER_HEAVY_APP_NAME = "celery_worker_heavy"
 POSTGRES_CELERY_WORKER_MONITORING_APP_NAME = "celery_worker_monitoring"
@@ -391,6 +397,8 @@ class NotificationType(str, Enum):
     SCHEDULED_TASK_AWAITING_APPROVAL = "scheduled_task_awaiting_approval"
     SCHEDULED_TASK_PRE_APPROVED_ACTION = "scheduled_task_pre_approved_action"
     APPROVAL_REQUESTED = "approval_requested"
+    # A critical issue on the OpenSearch cluster, for full admins.
+    OPENSEARCH_CLUSTER_ISSUE = "opensearch_cluster_issue"
 
 
 class BlobType(str, Enum):
@@ -478,8 +486,9 @@ class FileStoreType(str, Enum):
 
 
 # Key in FileRecord.file_metadata naming the chat session that produced a
-# chat output file (CHAT_OUTPUT_FILE_ORIGINS). user_can_access_chat_file gives
-# the file to the session's readers.
+# generated image (FileOrigin.CHAT_IMAGE_GEN). user_can_access_chat_file gives
+# the file to the session's readers. A published file's chat is its
+# artifact's (ChatArtifact).
 CHAT_SESSION_ID_FILE_METADATA_KEY = "chat_session_id"
 
 
@@ -488,6 +497,8 @@ class FileOrigin(str, Enum):
     CHAT_IMAGE_GEN = "chat_image_gen"
     # A file that the model published from its sandbox (publish_files).
     CHAT_ARTIFACT = "chat_artifact"
+    # A JPEG of a published file's first page (ChatArtifactVersion).
+    CHAT_ARTIFACT_THUMBNAIL = "chat_artifact_thumbnail"
     CONNECTOR = "connector"
     CONNECTOR_FILE_UPLOAD = "connector_file_upload"
     CONNECTOR_METADATA = "connector_metadata"
@@ -503,12 +514,22 @@ class FileOrigin(str, Enum):
     SANDBOX_SNAPSHOT = "sandbox_snapshot"
     SKILL_BUNDLE = "skill_bundle"
     USER_FILE = "user_file"
+    USER_PROFILE_IMAGE = "user_profile_image"
 
 
 # Files that a chat produced for its readers: generated images and code
-# interpreter outputs, and the files that the model published from its sandbox.
+# interpreter outputs, and the files that the model published from its sandbox
+# with their thumbnails.
 CHAT_OUTPUT_FILE_ORIGINS = frozenset(
-    {FileOrigin.CHAT_IMAGE_GEN, FileOrigin.CHAT_ARTIFACT}
+    {
+        FileOrigin.CHAT_IMAGE_GEN,
+        FileOrigin.CHAT_ARTIFACT,
+        FileOrigin.CHAT_ARTIFACT_THUMBNAIL,
+    }
+)
+# Chat output files whose chat is their artifact's (ChatArtifact).
+CHAT_ARTIFACT_FILE_ORIGINS = frozenset(
+    {FileOrigin.CHAT_ARTIFACT, FileOrigin.CHAT_ARTIFACT_THUMBNAIL}
 )
 
 
@@ -571,6 +592,8 @@ class OnyxCeleryQueues:
     USER_FILE_DELETE = "user_file_delete"
     # Document processing pipeline queue
     DOCPROCESSING = "docprocessing"
+    # Stub batches that the conversion stage fetches and parses.
+    DOCCONVERSION = "docconversion"
     CONNECTOR_DOC_FETCHING = "connector_doc_fetching"
 
     # Reindex port queue (heavy PRESENT -> FUTURE re-embed; kept off the
@@ -783,6 +806,7 @@ class OnyxCeleryTask:
     # New split indexing tasks
     CONNECTOR_DOC_FETCHING_TASK = "connector_doc_fetching_task"
     DOCPROCESSING_TASK = "docprocessing_task"
+    DOCCONVERSION_TASK = "docconversion_task"
 
     CONNECTOR_PRUNING_GENERATOR_TASK = "connector_pruning_generator_task"
     CONNECTOR_HIERARCHY_FETCHING_TASK = "connector_hierarchy_fetching_task"
@@ -834,6 +858,7 @@ class OnyxCeleryTask:
     RECONCILE_SANDBOX_RUNTIMES = "reconcile_sandbox_runtimes"
     PURGE_EXPIRED_HARNESS_SESSIONS = "purge_expired_harness_sessions"
     PUSH_SKILLS_TO_USERS = "push_skills_to_users"
+    SYNC_MARKETPLACE = "sync_marketplace"
 
     # Scheduled tasks (Craft)
     SCHEDULED_TASKS_DISPATCH_DUE = "scheduled_tasks_dispatch_due"

@@ -6,7 +6,7 @@
       "account": "Conectado como {email}",
       "workspace": "Espaço de trabalho: {workspaceName}",
       "appAddress": "Endereço do aplicativo: {origin}",
-      "access": "Ler resultados de documentos aos quais você tem acesso. Usar a pesquisa na web e abrir páginas da web.",
+      "access": "Ler resultados de documentos aos quais você tem acesso. Usar a pesquisa na web e abrir páginas da web. Ler seu histórico de conversas.",
       "allow": "Permitir acesso",
       "deny": "Negar",
       "pending": "Salvando sua escolha...",
@@ -118,9 +118,6 @@
     "actionLineItem": {
       "addConnectors": {
         "label": "Adicionar conectores"
-      },
-      "codingAgentIncognito": {
-        "tooltip": "O agente de código não está disponível no modo anônimo"
       },
       "configure": {
         "tooltip": "Configurar"
@@ -266,9 +263,6 @@
       },
       "addMemory": {
         "label": "Adicionar à memória"
-      },
-      "codingAgent": {
-        "label": "Agente de código"
       }
     },
     "toolsPopover": {
@@ -323,9 +317,6 @@
       "tooltips": {
         "askAdminSuffix": {
           "text": "Peça a um administrador para configurar."
-        },
-        "codingAgent": {
-          "description": "Investigue um repositório do GitHub e responda a perguntas sobre seu código."
         },
         "configureSuffix": {
           "text": "Pressione a engrenagem de configurações para ativar."
@@ -1510,10 +1501,6 @@
           "description": "Gera e executa código.",
           "title": "Interpretador de código"
         },
-        "codingAgent": {
-          "description": "Investiga um repositório do GitHub e responde a perguntas sobre o código dele.",
-          "title": "Agente de código"
-        },
         "description": "Ferramentas e recursos disponíveis para o chat usar. Isso não se aplica aos agentes.",
         "pluginsNote": "Gerencie servidores MCP e aplicativos OpenAPI em [Integrações]({url}).",
         "imageGeneration": {
@@ -1678,6 +1665,7 @@
         "removingBadge": {
           "label": "Removendo"
         },
+        "unknownSize": "Desconhecido",
         "saveButton": {
           "label": "Salvar alterações",
           "saving": "Salvando..."
@@ -1950,9 +1938,7 @@
           "size": "Tamanho",
           "other": "Outros",
           "countWithSize": "{count} ({size})",
-          "bytes": "bytes",
-          "loadError": "Não foi possível carregar os tipos de documento.",
-          "sizeValue": "{value} {unit}"
+          "loadError": "Não foi possível carregar os tipos de documento."
         }
       },
       "toasts": {
@@ -2181,7 +2167,15 @@
           "close": "Fechar",
           "count": "({count})"
         },
-        "showing": "Mostrando <mono>{from}</mono>~<mono>{to}</mono> de <mono>{total}</mono>"
+        "showing": "Mostrando <mono>{from}</mono>~<mono>{to}</mono> de <mono>{total}</mono>",
+        "progress": {
+          "listed": "Listados",
+          "converted": "Convertidos",
+          "indexed": "Indexados",
+          "listedSoFar": "{count, plural, one {# documento listado até agora} other {# documentos listados até agora}}",
+          "skipped": "{count, plural, one {# documento sem alterações ignorado} other {# documentos sem alterações ignorados}}",
+          "eta": "Faltam cerca de {duration}"
+        }
       },
       "activity": {
         "search": {
@@ -4021,6 +4015,18 @@
             "lookback_days": {
               "label": "Período de retenção (dias)",
               "description": "Se definido, apenas os e-mails recebidos nos últimos N dias são mantidos no índice. E-mails com mais de N dias são excluídos definitivamente do índice e do Postgres na próxima execução de limpeza. Deixe em branco para desativar (manter todos os e-mails indexados indefinidamente). Para o caso de conformidade de e-mail para CRM, use 7."
+            }
+          }
+        },
+        "microsoft": {
+          "fields": {
+            "ru_per_minute": {
+              "label": "RU por minuto",
+              "description": "A parte do limite de taxa do registro de aplicativo da Microsoft que este conector pode usar, em unidades de recurso (RU) por minuto. A Microsoft define o limite do aplicativo pelo nível de licenças, de 1.250 a 6.250 RU por minuto. Deixe vazio para que o Onyx aprenda o limite. [Como encontrar seu nível](https://docs.onyx.app/admins/connectors/official/microsoft-365/setup#rate-limits)",
+              "others": "Outros conectores neste registro de aplicativo: {connectors}. Total: {total} RU por minuto.",
+              "none": "Nenhum outro conector neste registro de aplicativo define RU por minuto.",
+              "hidden": "{count, plural, one {# conector que você não pode ver} other {# conectores que você não pode ver}}",
+              "unavailable": "Não foi possível carregar as RU por minuto dos outros conectores neste registro de aplicativo."
             }
           }
         }
@@ -8115,6 +8121,13 @@
         },
         "setDefaultButton": {
           "label": "Definir como padrão"
+        },
+        "deleteButton": {
+          "ariaLabel": "Excluir {title}",
+          "tooltip": "Excluir"
+        },
+        "reconnectButton": {
+          "label": "Reconectar"
         }
       }
     },
@@ -9074,6 +9087,9 @@
       "provider": {
         "connected": {
           "label": "Conectado"
+        },
+        "disconnected": {
+          "suffix": "(desconectado)"
         }
       },
       "setupModal": {
@@ -9091,8 +9107,6 @@
         }
       },
       "toasts": {
-        "connected": "{label} conectado",
-        "disconnected": "{label} desconectado",
         "unexpectedError": "Ocorreu um erro inesperado."
       },
       "providers": {
@@ -9133,6 +9147,15 @@
             }
           }
         }
+      },
+      "deleteModal": {
+        "body": "A chave de API e as configurações de **{label}** serão excluídas. Para enviar traces novamente, configure-o do início.",
+        "description": "Remove a chave de API e as configurações deste provedor.",
+        "submit": {
+          "label": "Excluir"
+        },
+        "title": "Excluir {label}",
+        "envBody": "A chave de API e as configurações de **{label}** serão excluídas. O rastreamento continua desativado. Para enviar traces novamente com a configuração das variáveis de ambiente, reconecte-o."
       }
     },
     "usage": {
@@ -9835,7 +9858,7 @@
       },
       "tierTooltip": "O LLM Gateway requer o plano Business ou Enterprise.",
       "scopeNote": {
-        "title": "Cada usuário configura seu próprio token e os dados de conexão em Configurações → LLM Gateway."
+        "title": "Cada usuário configura seu próprio token e os dados de conexão em Configurações → Acesso de terceiros → LLM Gateway."
       },
       "toasts": {
         "settingsUpdateFailed": "Falha ao atualizar as configurações"
@@ -10374,65 +10397,36 @@
         }
       }
     },
-    "plugins": {
-      "title": "Plugins",
-      "description": "Os plugins dão habilidades e integrações às pessoas. Esta página mostra os plugins que contêm integrações.",
-      "search": "Pesquisar plugins",
-      "loadFailed": "Não foi possível carregar os plugins.",
-      "manageIntegrations": "Gerenciar integrações",
-      "columns": {
-        "name": "Plugin",
-        "library": "Biblioteca",
-        "installation": "Instalação",
-        "integrations": "Integrações"
-      },
-      "library": {
-        "organization": "Biblioteca da organização",
-        "personal": "Meus uploads de {owner}"
-      },
-      "installationSelect": "Configuração de instalação de {name}",
-      "installationSaved": "{name} agora é {policy}.",
-      "installationSaveFailed": "Não foi possível salvar a configuração de instalação.",
-      "openIntegration": "Abrir {name}",
-      "empty": {
-        "title": "Nenhum plugin com integrações",
-        "description": "Adicione uma integração. O Onyx cria um plugin que a contém."
-      }
-    },
     "integrations": {
       "title": "Integrações",
-      "description": "Conecte servidores MCP e aplicativos. Um plugin contém cada integração e dá acesso a ela às pessoas.",
+      "description": "Conecte servidores MCP e aplicativos. Cada integração tem um proprietário, uma configuração de instalação e seus próprios compartilhamentos.",
       "search": "Pesquisar integrações",
       "open": "Abrir {name}",
       "loadFailed": "Não foi possível carregar as integrações.",
       "add": {
         "label": "Adicionar",
         "title": "Adicionar uma integração",
-        "description": "Escolha o tipo de integração.",
+        "description": "Conecte um serviço para que as pessoas possam usá-lo no chat e no Craft.",
         "created": "{name} foi adicionada.",
         "createFailed": "Não foi possível adicionar a integração.",
-        "formTitle": {
-          "mcp_server": "Adicionar um servidor MCP",
-          "openapi": "Adicionar um aplicativo OpenAPI",
-          "preset": "Adicionar um aplicativo de um modelo",
-          "custom": "Adicionar um aplicativo personalizado"
-        },
-        "kindDescription": {
-          "mcp_server": "Conecte um servidor MCP remoto pela URL.",
-          "openapi": "Crie ações a partir de um esquema OpenAPI.",
-          "preset": "Conecte um aplicativo integrado, como GitHub ou Slack.",
-          "custom": "Permita que o Craft chame um serviço HTTP que corresponda a padrões de URL."
-        },
         "openapi": {
-          "title": "Adicionar um aplicativo OpenAPI"
+          "title": "Adicionar um aplicativo OpenAPI",
+          "schema": {
+            "title": "Esquema",
+            "description": "Adicione o esquema OpenAPI que define as ações.",
+            "added": "{count, plural, one {O esquema tem # caminho.} other {O esquema tem # caminhos.}}",
+            "required": "Adicione um esquema.",
+            "add": "Adicionar esquema",
+            "edit": "Editar esquema"
+          }
         },
         "preset": {
-          "title": "Modelo",
-          "placeholder": "Escolha um modelo",
-          "required": "Escolha um modelo.",
+          "title": "Começar de",
           "loadFailed": "Não foi possível carregar os modelos.",
           "instructions": "Instruções de configuração",
-          "credentialRequired": "Adicione este valor."
+          "credentialRequired": "Adicione este valor.",
+          "description": "Um modelo preenche o nome e o login de um app integrado. Escolha App personalizado para configurar qualquer serviço HTTP.",
+          "custom": "App personalizado"
         },
         "name": {
           "title": "Nome",
@@ -10462,7 +10456,8 @@
             "public": "{count, plural, one {# ferramenta encontrada} other {# ferramentas encontradas}}. O servidor não exige login.",
             "oauth": "O servidor usa login com OAuth.",
             "authUnknown": "O servidor exige login. Adicione um cabeçalho de chave de API ou OAuth.",
-            "unreachable": "O Onyx não consegue acessar este servidor. Verifique a URL."
+            "unreachable": "O Onyx não consegue acessar este servidor. Verifique a URL.",
+            "forbidden": "Somente um administrador pode verificar este servidor antes de adicioná-lo. Você ainda pode adicioná-lo."
           },
           "transport": {
             "title": "Transporte",
@@ -10475,16 +10470,38 @@
           "title": "Proprietário",
           "personal": "Para mim",
           "organization": "Para a organização",
-          "personalDescription": "O Onyx coloca a integração em um plugin nos seus Meus uploads. Você pode compartilhar o plugin depois.",
-          "organizationDescription": "O Onyx coloca a integração em um plugin na Biblioteca da organização."
+          "personalDescription": "Somente você pode usar a integração. Você pode compartilhá-la depois.",
+          "organizationDescription": "Cada usuário da organização pode ativar a integração."
         },
-        "back": "Voltar",
         "submit": "Adicionar",
-        "adding": "Adicionando…"
+        "adding": "Adicionando…",
+        "cancel": "Cancelar",
+        "type": {
+          "title": "Tipo",
+          "description": "Escolha como o Onyx se conecta ao serviço.",
+          "mcp_server": {
+            "title": "Servidor MCP",
+            "description": "Conecte um servidor MCP remoto pela URL."
+          },
+          "openapi": {
+            "title": "App OpenAPI",
+            "description": "Crie ações a partir de um esquema OpenAPI."
+          },
+          "app": {
+            "title": "App",
+            "description": "Comece de um modelo, como o GitHub, ou de um app personalizado."
+          }
+        },
+        "details": {
+          "title": "Detalhes"
+        },
+        "signIn": {
+          "title": "Login"
+        }
       },
       "filters": {
         "label": "Tipo de integração",
-        "all": "Todas",
+        "all": "Todos os tipos",
         "mcp": "Servidores MCP",
         "api": "Aplicativos"
       },
@@ -10492,8 +10509,8 @@
         "name": "Nome",
         "type": "Tipo",
         "signIn": "Login",
-        "access": "Acesso",
-        "status": "Status"
+        "status": "Status",
+        "installation": "Instalação"
       },
       "empty": {
         "title": "Nenhuma integração",
@@ -10508,12 +10525,6 @@
         "custom": "Aplicativo personalizado"
       },
       "signInSummary": "{mode, select, none {Sem login} shared {{method, select, oauth2 {Conta da organização (OAuth)} api_key {Chave de API da organização} onyx_login {Login do Onyx} managed {Gerenciado pelo Onyx} other {Conta da organização}}} individual {{method, select, oauth2 {Cada usuário (OAuth)} api_key {Cada usuário (chave de API)} onyx_login {Login do Onyx} managed {Gerenciado pelo Onyx} other {Cada usuário}}} other {Desconhecido}}",
-      "access": {
-        "none": "Fora de plugins",
-        "many": "{count, plural, one {# plugin} other {# plugins}}",
-        "organization": "{plugin} (Biblioteca da organização)",
-        "personal": "{plugin} (Meus uploads de {owner})"
-      },
       "status": {
         "needsSetup": "Requer configuração",
         "off": "Desativada",
@@ -10593,23 +10604,14 @@
           "createdBy": "Adicionada por",
           "needsSetup": "Requer configuração",
           "needsSetupDefault": "Conclua as configurações de login na aba Configuração.",
-          "plugins": {
-            "title": "Plugins",
-            "description": "As pessoas recebem esta integração por meio destes plugins.",
-            "organization": "{policy, select, REQUIRED {Biblioteca da organização, obrigatório} DEFAULT {Biblioteca da organização, ativado por padrão} AVAILABLE {Biblioteca da organização, disponível} NOT_AVAILABLE {Biblioteca da organização, não disponível} other {Biblioteca da organização}}",
-            "personal": "Meus uploads de {owner}",
-            "manage": "Gerenciar plugins"
-          },
           "enabled": {
             "title": "Ativada",
             "description": "Quando desativada, nenhum agente ou usuário pode usar a integração."
           },
           "delete": {
-            "title": "Excluir integração",
-            "description": "Remove a integração de cada plugin e exclui suas conexões e as configurações das ações.",
             "label": "Excluir",
             "confirmTitle": "Excluir {name}?",
-            "confirmDescription": "O Onyx remove a integração de cada plugin e exclui suas conexões e as configurações das ações. Não é possível desfazer.",
+            "confirmDescription": "O Onyx exclui a integração com suas conexões e configurações de ações e a remove de cada agente e tarefa. Não é possível desfazer.",
             "confirm": "Excluir"
           },
           "deleted": "{name} foi excluída.",
@@ -10620,8 +10622,15 @@
             "nameRequired": "Dê um nome à integração.",
             "description": "Descrição",
             "save": "Salvar",
-            "saved": "Nome e descrição salvos."
-          }
+            "saved": "Nome e descrição salvos.",
+            "edit": "Editar detalhes",
+            "title": "Editar detalhes",
+            "cancel": "Cancelar",
+            "saveFailed": "Não foi possível salvar o nome e a descrição."
+          },
+          "description": "Descrição",
+          "menu": "Mais ações",
+          "owner": "Proprietário"
         },
         "configuration": {
           "readOnly": "Você pode ver esta integração, mas não pode alterá-la.",
@@ -10691,10 +10700,131 @@
             "title": "Conecte o servidor primeiro",
             "description": "O Onyx carrega as ações de um servidor MCP depois que o servidor é conectado.",
             "open": "Abrir Configuração",
-            "individualDescription": "Cada usuário entra neste servidor. Conecte sua própria conta na página Plugins e clique em Atualizar.",
-            "openPlugins": "Abrir Plugins"
+            "individualDescription": "Cada usuário entra neste servidor. Conecte sua própria conta na página da integração e clique em Atualizar.",
+            "openIntegration": "Abrir Integração"
           }
         }
+      },
+      "installation": {
+        "select": "Configuração de instalação de {name}",
+        "saved": "{name} agora é {policy}.",
+        "saveFailed": "Não foi possível salvar a configuração de instalação.",
+        "title": "Configuração de Instalação",
+        "description": "Quem recebe esta integração. Não disponível a mantém privada: só a usam o proprietário, as pessoas com quem ela é compartilhada e os grupos com configuração própria. Remova essas configurações de grupo para limitá-la ao proprietário e aos compartilhamentos.",
+        "notAvailable": "Privada. Só a usam o proprietário, as pessoas com quem ela é compartilhada e os grupos com configuração própria.",
+        "required": "Os membros que entram com a própria conta precisam conectá-la antes de usar o chat e o Craft."
+      },
+      "ownedBy": "Proprietário: {owner}",
+      "groupAccess": {
+        "saved": "Configurações de grupo de {name} salvas.",
+        "saveFailed": "Não foi possível salvar a configuração de grupo."
+      }
+    },
+    "serviceStatus": {
+      "page": {
+        "description": "Uso atual de recursos e integridade do cluster de busca da sua instância do Onyx",
+        "refresh": "Atualizar",
+        "refreshFailed": "Não foi possível atualizar o status do cluster. A página mostra o último resultado.",
+        "loadFailed": "Não foi possível ler o status do cluster de busca. Verifique se o OpenSearch está acessível."
+      },
+      "cluster": {
+        "title": "Cluster de busca - OpenSearch",
+        "status": "Status do cluster",
+        "version": "OpenSearch {version}",
+        "noVersion": "OpenSearch",
+        "updated": "Atualizado {time}",
+        "dataNodes": "Nós de dados",
+        "shards": "Shards",
+        "shardLayout": "{primaries} × {copies}",
+        "copies": "Cópias",
+        "indexSize": "Tamanho do índice",
+        "chunks": "Trechos",
+        "healthGreen": "Verde: todas as cópias de shards estão atribuídas.",
+        "healthYellow": "Amarelo: alguns shards réplica não estão atribuídos. A busca funciona, mas perder um nó de dados pode perder dados.",
+        "healthYellowSingleNode": "Amarelo: as cópias de réplica precisam de um segundo nó de dados. Isso é normal em um cluster com um só nó de dados, e a busca funciona.",
+        "healthRed": "Vermelho: alguns shards primários não estão atribuídos, então parte do índice não pode ser pesquisada."
+      },
+      "searches": {
+        "loadTitle": "Carga de busca",
+        "loadUnit": "chamadas/s",
+        "timeTitle": "Latência de busca",
+        "seconds": "{value} s",
+        "milliseconds": "{value} ms",
+        "loadFailed": "Não foi possível ler as buscas recentes.",
+        "p90Note": "(percentil 90)",
+        "p90Row": "p90 {value}",
+        "p10Row": "p10 {value}",
+        "minuteLabel": "{time}: p90 {p90}, p10 {p10}",
+        "rateTooltip": "{rate} chamadas/s",
+        "millisecondsUnit": "ms",
+        "secondsUnit": "s",
+        "failedInMinute": "{count, plural, one {# com falha} other {# com falha}}"
+      },
+      "nodes": {
+        "title": "Nós de dados",
+        "disk": "Uso de disco",
+        "vector": "Memória de vetores",
+        "percent": "{value}%",
+        "usedOfTotal": "{used} / {total} {unit}",
+        "shards": "{count, plural, one {# shard} other {# shards}}",
+        "unnamed": "Nó {number}",
+        "copyName": "Copiar o nome do nó do OpenSearch ({name})"
+      },
+      "indexes": {
+        "title": "Índices",
+        "chunks": "Trechos",
+        "shards": "Shards",
+        "reindex": "Reindexação",
+        "detail": "Modelo de embeddings · {dim} dimensões",
+        "deleted": "{percent}% de trechos excluídos",
+        "detailQuantized": "Modelo de embeddings · {dim} dimensões · vetores de {quantization}",
+        "reindexProgress": "{percent}% do atual"
+      },
+      "issues": {
+        "title": "Problemas e recomendações",
+        "none": "Nenhum problema encontrado.",
+        "criticalCount": "{count} críticos",
+        "warningCount": "{count, plural, one {# aviso} other {# avisos}}",
+        "nodeCount": "{count} nós de dados",
+        "indexSettings": "Configurações do índice",
+        "sizingGuide": "Guia de dimensionamento",
+        "clusterRed": {
+          "title": "O status do cluster está vermelho",
+          "description": "Alguns shards primários não estão atribuídos, então parte do índice não pode ser pesquisada. Verifique os logs do OpenSearch."
+        },
+        "unassignedShards": {
+          "title": "{value, plural, one {# cópia de shard não está atribuída} other {# cópias de shards não estão atribuídas}}",
+          "description": "O OpenSearch não tem um nó de dados para colocá-las. Adicione nós de dados ou reduza o número de réplicas."
+        },
+        "diskCritical": {
+          "title": "Disco em {value}% em {nodes}",
+          "description": "O OpenSearch para de colocar shards em um nó de dados a 85%. Adicione armazenamento ou nós de dados."
+        },
+        "diskWarning": {
+          "title": "Disco em {value}% em {nodes}",
+          "description": "Uma reindexação precisa de espaço para um segundo índice. Adicione armazenamento ou nós de dados."
+        },
+        "vectorCritical": {
+          "title": "Memória de vetores em {value}% em {nodes}",
+          "description": "Os vetores não cabem na memória, então a busca os lê do disco. Adicione memória ou nós de dados, ou use uma quantização de vetores menor."
+        },
+        "vectorWarning": {
+          "title": "Memória de vetores em {value}% em {nodes}",
+          "description": "A busca fica mais lenta quando os vetores não cabem na memória. Adicione memória ou nós de dados, ou use uma quantização de vetores menor."
+        },
+        "heap": {
+          "title": "Heap da JVM em {value}% em {nodes}",
+          "description": "O OpenSearch pode recusar solicitações quando o heap está cheio. Adicione memória ou nós de dados."
+        },
+        "indexMissing": {
+          "title": "O índice de busca está ausente",
+          "description": "O OpenSearch não tem um índice para as configurações de busca atuais, então a busca não retorna nada. Verifique os logs do OpenSearch e inicie uma reindexação nas configurações do índice."
+        },
+        "nodesUnanswered": {
+          "title": "{value, plural, one {# nó de dados não respondeu} other {# nós de dados não responderam}}",
+          "description": "O status deixa de fora o que esses nós não informaram, como disco e memória. Verifique se todos os nós de dados estão em execução e atualize."
+        },
+        "dismiss": "Dispensar"
       }
     }
   },
@@ -10730,10 +10860,6 @@
         "codeInterpreter": {
           "description": "Gere e execute código.",
           "title": "Interpretador de código"
-        },
-        "codingAgent": {
-          "description": "Investigue um repositório do GitHub e responda perguntas sobre seu código.",
-          "title": "Agente de programação"
         },
         "description": "Ferramentas e capacidades disponíveis para este agente usar.",
         "imageGeneration": {
@@ -10818,52 +10944,6 @@
       },
       "page": {
         "ariaLabel": "Página do editor de agentes"
-      },
-      "plugins": {
-        "askHint": "Para executar sem perguntar, altere a configuração do agente, um administrador define como Permitir na integração, ou cada usuário escolhe Sempre permitir.",
-        "askHintAdminOnly": "Para executar sem perguntar, um administrador define como Permitir na integração.",
-        "askHintAgent": "Para executar isto sem confirmação, altere a configuração do agente, ou cada usuário escolhe Sempre permitir.",
-        "askHintAgentOnly": "Para executar isto sem confirmação, altere a configuração do agente.",
-        "choice": {
-          "inherit": "Usar a configuração da integração",
-          "agentDefault": "Usar o padrão do agente"
-        },
-        "default": {
-          "description": "Aplica-se a cada ação sem configuração própria, também às ações que a integração adicionar depois.",
-          "title": "Padrão para Outras Ações"
-        },
-        "description": "Dê plugins ao agente. Cada ação usa a configuração da integração, a menos que você escolha outra.",
-        "effective": "{policy, select, allow {Permite} ask {Pergunta} other {Bloqueada}} ({source, select, integration {configuração da integração} agentDefault {padrão do agente} other {configuração do agente}})",
-        "empty": "Nenhum plugin com integrações está disponível para você.",
-        "loadFailed": "Não foi possível carregar os plugins.",
-        "lock": {
-          "adminBlocked": "Permitir não está disponível: um administrador bloqueou esta ação.",
-          "alwaysAsks": "Permitir não está disponível: o Craft pede aprovação para cada uma dessas solicitações.",
-          "adminFinal": "Permitir não está disponível: a configuração do administrador desta integração é definitiva.",
-          "defaultFinal": "Permitir não está disponível: as configurações do administrador destas integrações são definitivas."
-        },
-        "noActions": "Esta integração ainda não tem ações.",
-        "notVisible": "Você não pode ver as ações deste plugin. As configurações dele ficam como estão.",
-        "title": "Plugins",
-        "add": {
-          "placeholder": "Adicionar um plugin"
-        },
-        "remove": {
-          "ariaLabel": "Remover {plugin}"
-        },
-        "retry": {
-          "label": "Tentar novamente"
-        },
-        "actionSetting": {
-          "label": "Configuração para {action}"
-        },
-        "defaultSetting": {
-          "label": "Configuração padrão para {plugin}"
-        },
-        "openIntegration": {
-          "label": "Abrir ações de {integration}"
-        },
-        "stricterPlugin": "O plugin {plugin} deste agente define uma configuração mais restrita para esta ação."
       },
       "prompts": {
         "instructions": {
@@ -10956,6 +11036,51 @@
       },
       "warnings": {
         "openUrl": "A pesquisa na web sem a capacidade de abrir URLs pode levar a resultados da web significativamente piores."
+      },
+      "integrations": {
+        "askHint": "Para executar sem perguntar, altere a configuração do agente, um administrador define como Permitir na integração, ou cada usuário escolhe Sempre permitir.",
+        "askHintAdminOnly": "Para executar sem perguntar, um administrador define como Permitir na integração.",
+        "askHintAgent": "Para executar isto sem confirmação, altere a configuração do agente, ou cada usuário escolhe Sempre permitir.",
+        "askHintAgentOnly": "Para executar isto sem confirmação, altere a configuração do agente.",
+        "choice": {
+          "inherit": "Usar a configuração da integração",
+          "agentDefault": "Usar o padrão do agente"
+        },
+        "default": {
+          "description": "Aplica-se a cada ação sem configuração própria, também às ações que a integração adicionar depois.",
+          "title": "Padrão para Outras Ações"
+        },
+        "description": "Dê integrações ao agente. Cada ação usa a configuração da integração, a menos que você escolha outra.",
+        "effective": "{policy, select, allow {Permite} ask {Pergunta} other {Bloqueada}} ({source, select, integration {configuração da integração} agentDefault {padrão do agente} other {configuração do agente}})",
+        "empty": "Nenhuma integração está disponível para você.",
+        "loadFailed": "Não foi possível carregar as integrações.",
+        "lock": {
+          "adminBlocked": "Permitir não está disponível: um administrador bloqueou esta ação.",
+          "alwaysAsks": "Permitir não está disponível: o Craft pede aprovação para cada uma dessas solicitações.",
+          "adminFinal": "Permitir não está disponível: a configuração do administrador desta integração é definitiva."
+        },
+        "noActions": "Esta integração ainda não tem ações.",
+        "notVisible": "Você não pode ver as ações desta integração. As configurações continuam iguais.",
+        "title": "Integrações",
+        "add": {
+          "placeholder": "Adicione uma integração"
+        },
+        "remove": {
+          "ariaLabel": "Remover {integration}"
+        },
+        "retry": {
+          "label": "Tentar novamente"
+        },
+        "actionSetting": {
+          "label": "Configuração para {action}"
+        },
+        "defaultSetting": {
+          "label": "Configuração padrão de {integration}"
+        },
+        "openIntegration": {
+          "label": "Abrir ações de {integration}"
+        },
+        "sharedWider": "Algumas pessoas que podem usar este agente não podem usar {integration}. Os chats delas funcionam sem ela. Compartilhe {integration} com elas para dar acesso."
       }
     },
     "filters": {
@@ -11096,7 +11221,8 @@
           "empty": {
             "title": "Nenhuma ação"
           },
-          "title": "Ações e ferramentas"
+          "title": "Ações e ferramentas",
+          "noAccess": "Você não pode usar esta integração. Um chat com este agente funciona sem ela."
         },
         "conversationStarters": {
           "title": "Iniciadores de conversa"
@@ -11289,6 +11415,7 @@
         "playgroundAskAdmin": "Peça ao seu administrador para convidá-lo.",
         "playgroundCheckFailed": "Não foi possível verificar seu cadastro. Tente novamente mais tarde.",
         "playgroundEmailUsed": "Você já usou seu acesso ao playground.",
+        "playgroundFreeMail": "Use seu e-mail de trabalho.",
         "playgroundLimitReached": "Sua empresa já usou seu acesso ao playground.",
         "serverError": "Seu provedor de identidade encontrou um erro. Tente novamente.",
         "staleSignIn": "Este link de acesso expirou ou não é mais válido. Entre novamente.",
@@ -11643,50 +11770,11 @@
       }
     },
     "skill": {
-      "edit": {
-        "tooltip": "Editar habilidade"
-      },
-      "invalid": {
-        "description": "Exclua esta habilidade inválida e crie uma nova."
-      },
       "tags": {
-        "builtin": {
-          "label": "Integrada"
-        },
-        "invalid": {
-          "label": "Inválida"
-        },
-        "personal": {
-          "label": "Pessoal"
-        },
-        "required": {
-          "tooltip": "O administrador da sua organização exige que você tenha esta habilidade."
-        },
-        "unavailable": {
-          "label": "Indisponível - clique para saber mais"
-        },
-        "shared": {
-          "label": "Compartilhada"
-        },
-        "organization": {
-          "label": "Organização"
-        },
         "unpublished": {
           "label": "Alterações não publicadas",
           "tooltip": "A organização ainda usa a versão {number}."
         }
-      },
-      "toggle": {
-        "disable": {
-          "ariaLabel": "Desativar {name}"
-        },
-        "enable": {
-          "ariaLabel": "Ativar {name}"
-        }
-      },
-      "tooltips": {
-        "invalid": "Esta habilidade é inválida. Exclua-a e crie uma nova habilidade.",
-        "unavailable": "A habilidade está indisponível no momento. Clique para ver os detalhes."
       }
     }
   },
@@ -11726,39 +11814,9 @@
       "sessionNotFound": {
         "description": "Esta sessão de chat não existe ou foi excluída.",
         "title": "Chat não encontrado"
-      },
-      "sourcesModal": {
-        "title": "Fontes"
       }
     },
     "appChrome": {
-      "delete": {
-        "label": "Excluir"
-      },
-      "deleteModal": {
-        "description": "Tem certeza de que deseja excluir este chat? Esta ação não pode ser desfeita.",
-        "submitButton": {
-          "label": "Excluir"
-        },
-        "title": "Excluir chat"
-      },
-      "exportAs": {
-        "label": "Exportar como…"
-      },
-      "exportFailed": {
-        "message": "Falha ao exportar o chat. Tente novamente."
-      },
-      "exportMarkdown": {
-        "label": "Markdown"
-      },
-      "exportPlaintext": {
-        "label": "Texto simples"
-      },
-      "fullWidth": {
-        "ariaLabel": "Alternar chat de largura total",
-        "fitTooltip": "Ajustar largura",
-        "fullTooltip": "Largura total"
-      },
       "incognitoExit": {
         "ariaLabel": "Sair do chat anônimo",
         "tooltip": "Sair do chat anônimo"
@@ -11785,14 +11843,14 @@
       "modeButton": {
         "ariaLabel": "Alterar modo do aplicativo"
       },
-      "moveToProject": {
-        "label": "Mover para projeto"
-      },
       "openSidebar": {
         "ariaLabel": "Abrir barra lateral"
       },
       "share": {
-        "label": "Compartilhar"
+        "label": "Compartilhar…"
+      },
+      "shareMenu": {
+        "label": "Compartilhar ou exportar"
       }
     },
     "banners": {
@@ -11837,6 +11895,14 @@
       "licenseExpiry": {
         "source": {
           "label": "Licença"
+        }
+      },
+      "searchCluster": {
+        "source": {
+          "label": "Cluster de busca"
+        },
+        "cta": {
+          "label": "Abrir status do serviço"
         }
       },
       "nextButton": {
@@ -12024,6 +12090,9 @@
         },
         "skillsGroup": {
           "label": "Habilidades"
+        },
+        "manageSkills": {
+          "label": "Gerenciar habilidades"
         }
       },
       "inputChip": {
@@ -12162,7 +12231,7 @@
           "text": "{toolName} foi bloqueado"
         },
         "completedStatus": {
-          "text": "{toolName} concluído"
+          "text": "{toolName} executado"
         },
         "downloadFileLink": {
           "label": "Baixar"
@@ -12192,13 +12261,10 @@
           "label": "Resposta"
         },
         "runningStatus": {
-          "text": "{toolName} em execução..."
+          "text": "Executando {toolName}..."
         },
         "unreachableStatus": {
           "text": "{toolName} não conseguiu alcançar o servidor"
-        },
-        "waitingIndicator": {
-          "text": "Aguardando resposta..."
         }
       },
       "customToolAuth": {
@@ -12387,45 +12453,10 @@
       },
       "text": {
         "thinkingPlaceholder": {
-          "text": "Pensando"
+          "text": "Pensando..."
         }
       },
       "timeline": {
-        "codingAgent": {
-          "bashExit": {
-            "header": "Bash · saída {exitCode}"
-          },
-          "bashFailed": {
-            "header": "Bash · falhou"
-          },
-          "bashRequest": {
-            "label": "Solicitação"
-          },
-          "bashResponse": {
-            "label": "Resposta"
-          },
-          "bashRunning": {
-            "header": "Bash · em execução…"
-          },
-          "bashTimedOut": {
-            "header": "Bash · tempo esgotado"
-          },
-          "noOutput": {
-            "text": "Sem saída"
-          },
-          "response": {
-            "header": "Resposta"
-          },
-          "task": {
-            "header": "Tarefa de código"
-          },
-          "taskWithRepo": {
-            "text": "{query}\n\nRepositório: {repo}"
-          },
-          "thinking": {
-            "header": "Pensando"
-          }
-        },
         "collapseButton": {
           "ariaLabel": "Recolher a linha do tempo"
         },
@@ -12437,7 +12468,7 @@
             "status": "Plano gerado"
           },
           "generating": {
-            "status": "Gerando plano"
+            "status": "Gerando plano..."
           }
         },
         "expandButton": {
@@ -12445,10 +12476,10 @@
         },
         "fetch": {
           "reading": {
-            "status": "Lendo"
+            "status": "Navegando em páginas web..."
           },
           "read": {
-            "status": "Lido"
+            "status": "{count, plural, =0 {Navegou em páginas web} one {Navegou em # página web} other {Navegou em # páginas web}}"
           }
         },
         "fileReader": {
@@ -12456,69 +12487,108 @@
             "status": "Leu {fileName} (caracteres {start, number}–{end, number} de {total, number})"
           },
           "reading": {
-            "status": "Lendo arquivo"
+            "status": "Lendo arquivo..."
           }
-        },
-        "generatedImages": {
-          "label": "{count, plural, one {# imagem gerada} other {# imagens geradas}}"
         },
         "header": {
           "executingCode": {
-            "label": "Executando código"
+            "label": "Executando código..."
           },
           "executingNamedTool": {
-            "label": "Executando {toolName}"
+            "label": "Executando {toolName}..."
           },
           "executingTool": {
-            "label": "Executando ferramenta"
+            "label": "Executando ferramenta..."
           },
           "generatingImages": {
-            "label": "Gerando imagens"
+            "label": "Gerando imagens..."
           },
           "generatingPlan": {
-            "label": "Gerando plano"
+            "label": "Gerando plano..."
           },
           "queryingKnowledgeBase": {
-            "label": "Consultando a base de conhecimento"
+            "label": "Consultando a base de conhecimento..."
           },
           "reading": {
-            "label": "Lendo"
+            "label": "Lendo..."
           },
           "readingFile": {
-            "label": "Lendo arquivo"
+            "label": "Lendo arquivo..."
           },
           "researching": {
-            "label": "Pesquisando"
+            "label": "Pesquisando..."
           },
           "searchingWeb": {
-            "label": "Pesquisando na web"
+            "label": "Pesquisando na web..."
           },
           "thinking": {
-            "label": "Pensando"
-          },
-          "thinkingEllipsis": {
             "label": "Pensando..."
           },
           "updatingMemory": {
             "label": "Atualizando memória..."
           },
           "working": {
-            "label": "Trabalhando"
+            "label": "Trabalhando..."
           },
           "waitingForApproval": {
-            "label": "Aguardando sua aprovação"
+            "label": "Aguardando sua aprovação..."
           },
           "waitingForAnswer": {
-            "label": "Aguardando sua resposta"
+            "label": "Aguardando sua resposta..."
           },
           "runningCommand": {
-            "label": "Executando comando"
+            "label": "Executando comando..."
           },
           "editingFiles": {
-            "label": "Editando arquivos"
+            "label": "Editando arquivos..."
           },
           "publishingFiles": {
-            "label": "Publicando arquivos"
+            "label": "Publicando arquivos..."
+          },
+          "browsing": {
+            "label": "Navegando em páginas web..."
+          },
+          "runPhrases": {
+            "doingWork": {
+              "working": "Fazendo algum trabalho...",
+              "done": "Trabalho concluído"
+            },
+            "crunchingDetails": {
+              "working": "Analisando os detalhes...",
+              "done": "Detalhes analisados"
+            },
+            "connectingDots": {
+              "working": "Ligando os pontos...",
+              "done": "Pontos ligados"
+            },
+            "runningNumbers": {
+              "working": "Fazendo as contas...",
+              "done": "Contas feitas"
+            },
+            "fillingGaps": {
+              "working": "Preenchendo as lacunas...",
+              "done": "Lacunas preenchidas"
+            },
+            "sortingThingsOut": {
+              "working": "Organizando as coisas...",
+              "done": "Coisas organizadas"
+            },
+            "gatheringPieces": {
+              "working": "Juntando as peças...",
+              "done": "Peças juntadas"
+            },
+            "workingThroughIt": {
+              "working": "Resolvendo...",
+              "done": "Resolvido"
+            },
+            "ironingOutDetails": {
+              "working": "Acertando os detalhes...",
+              "done": "Detalhes acertados"
+            },
+            "roundingThingsOut": {
+              "working": "Finalizando...",
+              "done": "Finalizado"
+            }
           }
         },
         "internalSearch": {
@@ -12526,10 +12596,10 @@
             "text": "Nenhum resultado encontrado"
           },
           "reading": {
-            "status": "Lendo"
+            "status": "Lendo..."
           },
           "read": {
-            "label": "Lido"
+            "label": "Documentos lidos"
           },
           "header": {
             "default": "Pesquisando documentos internos",
@@ -12537,7 +12607,8 @@
             "sources": "Pesquisando {sources}",
             "doneSources": "Pesquisa em {sources} concluída",
             "sourcesOverflow": "{sources} +{count} mais",
-            "withTimeWindow": "{header} ({timeWindow})"
+            "withTimeWindow": "{header} ({timeWindow})",
+            "running": "{header}..."
           },
           "timeWindow": {
             "since": "desde {date}",
@@ -12556,7 +12627,7 @@
             "text": "Ferramenta de memória desativada"
           },
           "updating": {
-            "status": "Atualizando memória"
+            "status": "Atualizando memória..."
           },
           "updated": {
             "status": "Memória atualizada"
@@ -12578,10 +12649,7 @@
             "status": "Base de conhecimento consultada"
           },
           "querying": {
-            "status": "Consultando a base de conhecimento"
-          },
-          "listed": {
-            "label": "{count, plural, one {# documento listado} other {# documentos listados}}"
+            "status": "Consultando a base de conhecimento..."
           },
           "query": {
             "table": {
@@ -12616,7 +12684,7 @@
               "between": "Enviado {start} – {end}"
             },
             "owner": "Proprietário: {owner}",
-            "folder": "Na pasta {id}",
+            "folder": "Na pasta {name}",
             "nodeType": "Tipo: {type}",
             "author": "De: {author}",
             "message": "Mensagem {id}",
@@ -12638,21 +12706,15 @@
             "label": "Saída:"
           },
           "running": {
-            "status": "Executando Python"
+            "status": "Executando Python..."
           },
           "ran": {
             "status": "Python executado"
-          },
-          "runningCode": {
-            "label": "Executando código..."
-          },
-          "writingCode": {
-            "status": "Escrevendo código..."
           }
         },
         "reasoning": {
           "thinking": {
-            "status": "Pensando"
+            "status": "Pensando..."
           },
           "thought": {
             "status": "Pensou"
@@ -12686,29 +12748,9 @@
         "toggleRow": {
           "ariaLabel": "Alternar a linha do tempo"
         },
-        "toolNames": {
-          "codeInterpreter": "Interpretador de código",
-          "codingAgent": "Agente de código",
-          "customTool": "Ferramenta personalizada",
-          "generateImage": "Gerar imagem",
-          "generatePlan": "Gerar plano",
-          "internalSearch": "Pesquisa interna",
-          "knowledgeBaseQuery": "Consulta à base de conhecimento",
-          "memory": "Memória",
-          "openUrls": "Abrir URLs",
-          "researchAgent": "Agente de pesquisa",
-          "thinking": "Pensando",
-          "tool": "Ferramenta",
-          "webSearch": "Pesquisa na web",
-          "terminal": "Terminal",
-          "applyPatch": "Aplicar patch",
-          "editFile": "Editar arquivo",
-          "writeFile": "Gravar arquivo",
-          "publishFiles": "Publicar arquivos"
-        },
         "webSearch": {
           "searching": {
-            "status": "Pesquisando na web"
+            "status": "Pesquisando na web..."
           },
           "searched": {
             "status": "Pesquisa na web concluída"
@@ -12716,16 +12758,16 @@
         },
         "sandbox": {
           "exec": {
-            "status": "{phase, select, running {Executando comando} started {Comando iniciado} failed {O comando falhou} canceled {Cancelado} done {Comando executado} other {Comando executado}}",
+            "status": "{phase, select, running {Executando comando...} started {Comando iniciado} failed {O comando falhou} canceled {Cancelado} done {Comando executado} other {Comando executado}}",
             "workdir": {
               "label": "Em {workdir}"
             }
           },
           "stdin": {
-            "status": "{kind, select, send {{phase, select, running {Enviando entrada para a sessão {sessionId}} failed {Não foi possível enviar a entrada para a sessão {sessionId}} canceled {Cancelado} done {Entrada enviada para a sessão {sessionId}} other {Entrada enviada para a sessão {sessionId}}}} check {{phase, select, running {Verificando a sessão {sessionId}} failed {Não foi possível verificar a sessão {sessionId}} canceled {Cancelado} done {Sessão {sessionId} verificada} other {Sessão {sessionId} verificada}}} other {Sessão {sessionId}}}"
-          },
-          "output": {
-            "title": "Saída"
+            "status": "{kind, select, send {{phase, select, running {Enviando entrada para a sessão {sessionId}...} failed {Não foi possível enviar a entrada para a sessão {sessionId}} canceled {Cancelado} done {Entrada enviada para a sessão {sessionId}} other {Entrada enviada para a sessão {sessionId}}}} check {{phase, select, running {Verificando a sessão {sessionId}...} failed {Não foi possível verificar a sessão {sessionId}} canceled {Cancelado} done {Sessão {sessionId} verificada} other {Sessão {sessionId} verificada}}} other {Sessão {sessionId}}}",
+            "noSession": {
+              "status": "{kind, select, send {{phase, select, running {Enviando entrada para a sessão...} failed {Não foi possível enviar a entrada para a sessão} canceled {Cancelado} done {Entrada enviada para a sessão} other {Entrada enviada para a sessão}}} check {{phase, select, running {Verificando a sessão...} failed {Não foi possível verificar a sessão} canceled {Cancelado} done {Sessão verificada} other {Sessão verificada}}} other {Sessão}}"
+            }
           },
           "exitCode": {
             "label": "Código de saída {exitCode}"
@@ -12749,7 +12791,18 @@
             "failed": {
               "status": "A edição falhou"
             },
-            "title": "Patch"
+            "title": "Patch",
+            "progress": {
+              "named": {
+                "status": "{tool, select, write {Escrevendo {path}…} other {Editando {path}…}}"
+              },
+              "unnamed": {
+                "status": "{tool, select, write {Escrevendo um arquivo…} other {Editando um arquivo…}}"
+              },
+              "patching": {
+                "status": "{count, plural, =0 {Aplicando patch aos arquivos…} one {Aplicando patch a # arquivo…} other {Aplicando patch a # arquivos…}}"
+              }
+            }
           },
           "stopped": {
             "status": "Interrompido"
@@ -12867,61 +12920,8 @@
         }
       },
       "preview": {
-        "code": {
-          "headerDescription": "{language} - {lineCount, plural, one {# linha} other {# linhas}} · {fileSize}"
-        },
-        "copyButton": {
-          "tooltip": "Copiar conteúdo"
-        },
-        "csv": {
-          "footer": "{columnCount, plural, one {# coluna} other {# colunas}} • {rowCount, plural, one {# linha} other {# linhas}}",
-          "headerDescription": "CSV - {rowCount, plural, one {# linha} other {# linhas}} • {fileSize}",
-          "rowSeparator": "{count, plural, one {# linha} other {# linhas}}"
-        },
-        "docx": {
-          "headerDescription": "{count, plural, one {Documento do Word • # palavra} other {Documento do Word • # palavras}}",
-          "headerDescriptionFallback": "Documento do Word",
-          "legacyDocMessage": "Não é possível pré-visualizar o formato .doc antigo. Baixe o arquivo para vê-lo.",
-          "loadError": {
-            "message": "Não foi possível pré-visualizar este documento. Baixe o arquivo para vê-lo."
-          }
-        },
-        "downloadButton": {
-          "label": "Baixar arquivo",
-          "tooltip": "Baixar"
-        },
         "exceptionTrace": {
           "defaultTitle": "Rastreamento completo da exceção"
-        },
-        "header": {
-          "fallbackTitle": "Documento"
-        },
-        "lineCount": {
-          "label": "{count, plural, one {# linha} other {# linhas}}"
-        },
-        "loadError": {
-          "message": "Falha ao carregar o documento."
-        },
-        "pdf": {
-          "iframeTitle": "Visualizador de PDF"
-        },
-        "text": {
-          "headerDescription": "{lineCount, plural, one {# linha} other {# linhas}} · {fileSize}"
-        },
-        "unsupported": {
-          "message": "Este formato de arquivo não é compatível com a pré-visualização."
-        },
-        "xlsx": {
-          "headerDescription": "Planilha - {count, plural, one {# aba} other {# abas}}",
-          "parseError": {
-            "message": "Não foi possível pré-visualizar esta planilha."
-          },
-          "sheetCount": "{count, plural, one {# aba} other {# abas}}"
-        },
-        "zoomControls": {
-          "level": "{zoom}%",
-          "zoomInTooltip": "Ampliar",
-          "zoomOutTooltip": "Reduzir"
         }
       },
       "share": {
@@ -13068,6 +13068,120 @@
         },
         "selectedCount": {
           "label": "{count, plural, one {# arquivo selecionado} other {# arquivos selecionados}}"
+        }
+      }
+    },
+    "filePreview": {
+      "header": {
+        "fallbackTitle": "Documento"
+      },
+      "code": {
+        "headerDescription": "{language} - {lineCount, plural, one {# linha} other {# linhas}} · {fileSize}"
+      },
+      "text": {
+        "headerDescription": "{lineCount, plural, one {# linha} other {# linhas}} · {fileSize}"
+      },
+      "lineCount": {
+        "label": "{count, plural, one {# linha} other {# linhas}}"
+      },
+      "wordCount": {
+        "label": "{count, plural, one {# palavra} other {# palavras}}"
+      },
+      "copyButton": {
+        "tooltip": "Copiar conteúdo"
+      },
+      "sourceButton": {
+        "tooltip": "Mostrar código-fonte"
+      },
+      "previewButton": {
+        "tooltip": "Mostrar pré-visualização"
+      },
+      "downloadButton": {
+        "label": "Baixar arquivo",
+        "tooltip": "Baixar"
+      },
+      "retryButton": {
+        "label": "Tentar novamente"
+      },
+      "error": {
+        "title": "Não foi possível carregar a prévia",
+        "description": "Não foi possível carregar a prévia. Tente novamente ou baixe o arquivo para abri-lo."
+      },
+      "renderError": {
+        "title": "Não é possível visualizar este arquivo",
+        "description": "Não foi possível exibir o arquivo aqui. Baixe o arquivo para abri-lo."
+      },
+      "unsupported": {
+        "title": "A prévia deste tipo de arquivo não é compatível no momento",
+        "description": "Baixe o arquivo para visualizar seu conteúdo."
+      },
+      "tooLarge": {
+        "title": "Arquivo muito grande para prévia",
+        "description": "Arquivos de até {size, number} MB podem ser visualizados aqui. Baixe o arquivo para abri-lo."
+      },
+      "spreadsheet": {
+        "headerDescription": "Planilha - {count, plural, one {# aba} other {# abas}}",
+        "truncated": "Prévia limitada a {rows, number} linhas, {columns, number} colunas e {cells, number} células. Baixe o original para todos os dados.",
+        "malformed": "Este CSV contém um campo entre aspas inválido. Baixe o original para verificá-lo.",
+        "empty": "Sem conteúdo"
+      },
+      "image": {
+        "loading": {
+          "label": "Carregando imagem..."
+        },
+        "actualSize": {
+          "label": "Tamanho real"
+        }
+      },
+      "pdf": {
+        "controls": {
+          "label": "Controles de PDF"
+        },
+        "thumbnails": {
+          "toggle": "Mostrar ou ocultar miniaturas",
+          "label": "Miniaturas das páginas",
+          "resize": "Redimensionar miniaturas das páginas"
+        },
+        "page": {
+          "previous": "Página anterior",
+          "next": "Próxima página",
+          "counter": "{current, number} / {total, number}",
+          "preview": "Prévia da página {page, number}",
+          "select": "Ir para a página {page, number}"
+        },
+        "zoom": {
+          "out": "Diminuir zoom",
+          "in": "Aumentar zoom",
+          "label": "Zoom",
+          "fitWidth": "Ajustar à largura",
+          "fitPage": "Ajustar à página"
+        },
+        "error": {
+          "description": "Não foi possível carregar o arquivo PDF."
+        }
+      },
+      "pptx": {
+        "controls": {
+          "label": "Controles da apresentação"
+        },
+        "thumbnails": {
+          "toggle": "Mostrar ou ocultar miniaturas dos slides",
+          "resize": "Redimensionar miniaturas dos slides"
+        },
+        "slides": {
+          "label": "Slides"
+        },
+        "previous": {
+          "label": "Slide anterior"
+        },
+        "next": {
+          "label": "Próximo slide"
+        },
+        "slide": {
+          "counter": "Slide {current} de {total}"
+        },
+        "empty": {
+          "label": "Esta apresentação não tem slides"
         }
       }
     },
@@ -13408,12 +13522,101 @@
     },
     "publishedFiles": {
       "card": {
-        "updated": {
-          "description": "Versão atualizada · {details}"
-        },
         "preview": {
           "ariaLabel": "Visualizar {name}"
         }
+      },
+      "panel": {
+        "preview": {
+          "ariaLabel": "Pré-visualização de {name}"
+        }
+      },
+      "viewAllButton": {
+        "label": "Ver todos os {count} arquivos"
+      }
+    },
+    "rightPanel": {
+      "filesTab": {
+        "label": "Arquivos",
+        "description": "Arquivos que o modelo publicou neste chat",
+        "empty": "Este chat ainda não tem arquivos",
+        "tile": {
+          "ariaLabel": "Abrir {name}"
+        },
+        "search": {
+          "placeholder": "Pesquisar arquivos",
+          "empty": "Nenhum arquivo corresponde à pesquisa"
+        }
+      },
+      "fileTab": {
+        "olderVersion": "<isolate>{name}</isolate> (v{version} de {latest})"
+      },
+      "sourcesTab": {
+        "label": "Fontes"
+      },
+      "toggleButton": {
+        "label": "Mostrar ou ocultar o painel"
+      },
+      "reloadButton": {
+        "label": "Atualizar arquivos",
+        "error": "Não foi possível recarregar os arquivos. Tente novamente."
+      },
+      "expandButton": {
+        "label": "Expandir painel"
+      },
+      "restoreButton": {
+        "label": "Restaurar painel"
+      },
+      "resizeHandle": {
+        "label": "Redimensionar painel"
+      }
+    },
+    "export": {
+      "failed": {
+        "message": "Falha ao exportar o chat. Tente novamente."
+      },
+      "plaintext": {
+        "label": "Texto simples"
+      },
+      "asMarkdown": {
+        "label": "Exportar como Markdown"
+      },
+      "markdown": {
+        "label": "Markdown"
+      },
+      "asPlaintext": {
+        "label": "Exportar como texto simples"
+      },
+      "menu": {
+        "label": "Exportar como…"
+      }
+    },
+    "activity": {
+      "trigger": {
+        "label": "Atividade"
+      },
+      "needsYou": {
+        "title": "Precisa de você",
+        "approval": "Aprovar {tool}",
+        "question": "Responder a uma pergunta"
+      },
+      "agents": {
+        "title": "Agentes",
+        "status": {
+          "starting": "Iniciando",
+          "running": "Em execução",
+          "suspended": "Aguardando",
+          "complete": "Concluído",
+          "limit": "Limite de etapas atingido",
+          "cancelled": "Cancelado",
+          "stopped": "Parado",
+          "error": "Falhou"
+        },
+        "finished": "Agentes anteriores"
+      },
+      "files": {
+        "title": "Arquivos",
+        "viewAll": "{count, plural, one {Ver # arquivo} other {Ver todos os # arquivos}}"
       }
     }
   },
@@ -13471,11 +13674,6 @@
       },
       "plant": {
         "label": "Plantas"
-      }
-    },
-    "colorSwatch": {
-      "sample": {
-        "text": "Aa"
       }
     },
     "commandMenu": {
@@ -13689,10 +13887,6 @@
       },
       "lineCount": {
         "label": "{count, plural, one {# linha} other {# linhas}}"
-      },
-      "size": {
-        "bytes": "{count} bytes",
-        "kilobytes": "{size} KB"
       },
       "viewFullButton": {
         "tooltip": "Ver texto completo"
@@ -14108,7 +14302,6 @@
     "chatPanel": {
       "input": {
         "continuePlaceholder": "Continue a conversa...",
-        "scheduledRunPlaceholder": "Execução agendada em andamento...",
         "subagentPlaceholder": "Mude para o agente principal para enviar uma mensagem"
       },
       "openSidebar": {
@@ -14126,8 +14319,7 @@
       },
       "toast": {
         "operationWait": "Aguarde a conclusão da operação atual.",
-        "sandboxWait": "Aguarde a inicialização do sandbox",
-        "scheduledRunWait": "Aguarde a conclusão da execução agendada."
+        "sandboxWait": "Aguarde a inicialização do sandbox"
       },
       "loadError": {
         "title": "Não foi possível carregar a sessão",
@@ -14578,23 +14770,6 @@
         "button": "Acordar sandbox"
       }
     },
-    "scheduledRun": {
-      "badge": {
-        "label": "Agendada"
-      },
-      "startedAt": {
-        "label": "Iniciada {time}"
-      },
-      "status": {
-        "awaitingApproval": "Esta execução agendada aguarda aprovação. As mensagens de acompanhamento serão desbloqueadas depois que ela for retomada e concluída.",
-        "running": "Esta execução agendada ainda está em andamento. As mensagens de acompanhamento serão desbloqueadas quando ela terminar.",
-        "startedBy": "Esta sessão foi iniciada pela tarefa agendada {task} às {time}."
-      },
-      "viewTask": {
-        "ariaLabel": "Ver a tarefa agendada {task}. {status}",
-        "label": "Ver tarefa"
-      }
-    },
     "setupCard": {
       "appFallback": {
         "label": "Aplicativo externo {id}"
@@ -14680,15 +14855,12 @@
         "empty": "Comece a construir! O histórico de sessões aparecerá aqui.",
         "title": "Sessões"
       },
-      "skills": {
-        "label": "Habilidades"
-      },
       "toast": {
         "deleteFailed": "Falha ao excluir a sessão",
         "deleted": "\"{title}\" foi excluído."
       },
-      "plugins": {
-        "label": "Plugins"
+      "customize": {
+        "label": "Personalizar"
       }
     },
     "skillsStale": {
@@ -14870,7 +15042,8 @@
         },
         "tabs": {
           "dailyWeekly": "Diário / Semanal",
-          "interval": "Intervalo"
+          "interval": "Intervalo",
+          "advanced": "Avançado"
         },
         "weekdays": {
           "fri": "Sex",
@@ -14880,6 +15053,21 @@
           "thu": "Qui",
           "tue": "Ter",
           "wed": "Qua"
+        },
+        "advanced": {
+          "cronLabel": "Expressão cron",
+          "hint": "Cinco campos: minuto, hora, dia, mês, dia da semana. A expressão é executada em UTC.",
+          "placeholder": "Por exemplo, 0 9 * * 1-5"
+        },
+        "errors": {
+          "intervalNotPositiveInteger": "O intervalo deve ser um número inteiro de pelo menos 1.",
+          "minutesIntervalTooLong": "Use horas para intervalos acima de 59 minutos.",
+          "hoursIntervalTooLong": "Use um agendamento diário para intervalos acima de 23 horas.",
+          "dayIntervalTimeRequired": "Escolha um horário para intervalos em dias.",
+          "timeRequired": "Escolha um horário.",
+          "weekdayOutOfRange": "Os dias da semana devem ser 0-6 (dom..sáb).",
+          "cronRequired": "Insira uma expressão cron.",
+          "cronFieldCount": "O cron deve ter exatamente 5 campos (minuto hora dia mês dia da semana)."
         }
       },
       "unviewedResults": "Novos resultados"
@@ -14917,7 +15105,7 @@
       },
       "group": {
         "working": {
-          "label": "Trabalhando"
+          "label": "Trabalhando..."
         }
       },
       "read": {
@@ -15036,18 +15224,6 @@
       },
       "browser": {
         "label": "Apps"
-      },
-      "list": {
-        "label": "Abas de resultados"
-      },
-      "close": {
-        "label": "Fechar {name}"
-      },
-      "reordered": {
-        "label": "Aba movida para a posição {position} de {count}"
-      },
-      "open": {
-        "label": "Abrir uma aba"
       },
       "outputs": {
         "label": "Resultados"
@@ -15174,8 +15350,7 @@
       "scope": {
         "turn": "Resultados do turno {turn, number}",
         "all": "Todos os resultados"
-      },
-      "unseen": "Novo ou atualizado"
+      }
     },
     "turnOutputs": {
       "showAll": "Ver todos os {count} resultados",
@@ -15198,7 +15373,7 @@
       "appTitle": "Configurações de aprovação de {name}",
       "title": "Configurações de aprovação",
       "personalDescription": "Estas configurações definem se as ações são executadas automaticamente ou exigem aprovação nas conversas do Craft, nas novas tarefas e nas chamadas de ferramentas MCP no chat; as tarefas existentes mantêm suas próprias configurações.",
-      "taskDescription": "Escolha os plugins que esta tarefa pode usar e quais ações serão executadas automaticamente. As alterações valem apenas para esta tarefa.",
+      "taskDescription": "Escolha as integrações que esta tarefa pode usar e depois gerencie quais ações são executadas automaticamente. As alterações se aplicam somente a esta tarefa.",
       "userManagement": "Permitir que usuários gerenciem configurações de aprovação",
       "userManagementDescription": "Usuários podem alterar a aprovação de ações disponíveis.",
       "loading": "Carregando configurações de aprovação…",
@@ -15212,9 +15387,9 @@
       "enableAppForTask": "Ativar {app} para esta tarefa",
       "enabledForTask": "Ativado para esta tarefa",
       "disabledForTask": "Desativado para esta tarefa",
-      "taskAppsTitle": "Plugins",
-      "taskAccessTitle": "Acesso a plugins",
-      "noEnabledApps": "Nenhum plugin ativado para esta tarefa.",
+      "taskAppsTitle": "Integrações",
+      "taskAccessTitle": "Acesso a Integrações",
+      "noEnabledApps": "Nenhuma integração ativada para esta tarefa.",
       "actionPolicies": "Configurações de aprovação",
       "manageActions": "Gerenciar ações",
       "taskModalDescription": "As alterações se aplicam ao salvar a tarefa. As restrições do espaço de trabalho sempre se aplicam.",
@@ -15225,8 +15400,6 @@
       "saveChanges": "Salvar alterações",
       "resetDefaults": "Redefinir tudo para os padrões",
       "resetAll": "Redefinir tudo para os padrões do espaço de trabalho",
-      "newTaskPluginsDescription": "Ative os plugins que esta tarefa pode usar. Cada ação usa a configuração da integração até você alterá-la.",
-      "emptyPlugins": "Nenhum plugin com integrações está disponível.",
       "needsSignIn": "{name} exige login.",
       "taskPolicyCounts": "{allow} permitir · {ask} perguntar · {blocked} bloqueadas",
       "actionSetting": "Configuração de {action}",
@@ -15236,13 +15409,38 @@
         "allow": "Permitir",
         "ask": "Perguntar",
         "blocked": "Bloqueada"
-      }
+      },
+      "newTaskIntegrationsDescription": "Ative as integrações que esta tarefa pode usar. Cada ação usa a configuração da integração até você alterá-la.",
+      "emptyIntegrations": "Nenhuma integração disponível.",
+      "notRunnable": "O Craft não pode executar {name} agora, então a tarefa o ignora."
     },
     "skillRuntimeNotice": {
       "title": "{count, plural, one {# skill não foi carregado} other {# skills não foram carregados}}",
       "description": "Esta sessão não pode usar {names}. Seus skills precisam caber em {maxSize} e {maxFiles, number} arquivos. Desative os skills de que você não precisa para liberar espaço.",
       "manage": "Gerenciar skills",
       "dismiss": "Dispensar"
+    }
+  },
+  "outputPanel": {
+    "tabStrip": {
+      "list": {
+        "label": "Abas de resultados"
+      },
+      "close": {
+        "label": "Fechar {name}"
+      },
+      "reordered": {
+        "label": "Aba movida para a posição {position} de {count}"
+      },
+      "open": {
+        "label": "Abrir uma aba"
+      }
+    },
+    "tile": {
+      "download": {
+        "label": "Baixar"
+      },
+      "unseen": "Novo ou atualizado"
     }
   },
   "knowledge": {
@@ -15667,14 +15865,17 @@
       "sort": "Ordenar",
       "sortBy": "Ordenar por",
       "sortingOrder": "Direção da ordenação",
-      "viewSelected": "Ver selecionados"
+      "viewSelected": "Ver selecionados",
+      "selectAll": "Selecionar tudo",
+      "selectRow": "Selecionar linha"
     },
     "tabs": {
       "scrollLeft": "Rolar abas para a esquerda",
       "scrollRight": "Rolar abas para a direita"
     },
     "toast": {
-      "moreCount": "+{count} mais"
+      "moreCount": "+{count} mais",
+      "closeAll": "Fechar tudo"
     },
     "sidebar": {
       "open": "Abrir barra lateral",
@@ -15688,11 +15889,6 @@
   },
   "settings": {
     "accounts": {
-      "email": {
-        "anonymousFallback": "anônimo",
-        "description": "O endereço de e-mail da sua conta.",
-        "title": "E-mail"
-      },
       "password": {
         "changeButton": "Alterar senha",
         "description": "Atualize a senha da sua conta.",
@@ -15725,8 +15921,7 @@
           "mismatch": "As senhas não coincidem",
           "newRequired": "A nova senha é obrigatória"
         }
-      },
-      "title": "Contas"
+      }
     },
     "apiKeys": {
       "createModal": {
@@ -15811,13 +16006,62 @@
         "title": "Fundo do chat"
       },
       "colorMode": {
-        "auto": "Automático",
+        "auto": "Sistema",
         "dark": "Escuro",
-        "description": "Selecione o modo de cor preferido para a interface.",
+        "description": "Selecione o tema preferido para a interface.",
         "light": "Claro",
-        "title": "Modo de cor"
+        "title": "Tema"
       },
-      "title": "Aparência"
+      "general": {
+        "title": "Geral"
+      },
+      "fonts": {
+        "title": "Fontes"
+      },
+      "transcriptWidth": {
+        "title": "Largura da conversa",
+        "description": "Defina a largura das mensagens do chat e da barra de entrada neste dispositivo.",
+        "standard": "Padrão",
+        "wide": "Largo",
+        "placeholder": "Selecione uma largura"
+      },
+      "responseFont": {
+        "default": "Padrão",
+        "match": "Igual à interface",
+        "title": "Fonte das respostas",
+        "description": "Selecione a fonte para as respostas do chat.",
+        "placeholder": "Selecione uma fonte"
+      },
+      "interfaceFont": {
+        "title": "Fonte da interface",
+        "description": "Selecione a fonte para o texto do aplicativo.",
+        "default": "Padrão",
+        "opendyslexic": "OpenDyslexic",
+        "atkinson": "Atkinson Hyperlegible Next",
+        "system": "Sistema",
+        "placeholder": "Selecione uma fonte"
+      },
+      "accessibility": {
+        "title": "Acessibilidade"
+      },
+      "motion": {
+        "title": "Movimento",
+        "description": "Siga a configuração de movimento do seu sistema ou reduza as animações em todo o aplicativo.",
+        "placeholder": "Selecione uma configuração de movimento",
+        "system": "Sistema",
+        "reduced": "Reduzido"
+      },
+      "popupDismissal": {
+        "title": "Notificações",
+        "description": "Escolha se as notificações fecham sozinhas ou ficam na tela até você fechá-las.",
+        "placeholder": "Selecione quando as notificações fecham",
+        "auto_dismiss": "Fechar automaticamente",
+        "stay_on_screen": "Manter na tela"
+      },
+      "dynamicConversations": {
+        "title": "Conversas dinâmicas",
+        "description": "Carrega e descarrega mensagens enquanto você rola conversas longas. Isso melhora o desempenho, mas leitores de tela não conseguem acessar mensagens descarregadas. Desative para manter todas as mensagens carregadas."
+      }
     },
     "chats": {
       "autoScroll": {
@@ -15851,7 +16095,6 @@
         "description": "Anime as respostas transmitidas caractere por caractere. Desative para renderizar os blocos conforme chegam.",
         "title": "Transmissão suave"
       },
-      "title": "Chats",
       "toasts": {
         "saveFailed": "Falha ao salvar preferências"
       },
@@ -15864,6 +16107,7 @@
     },
     "connectors": {
       "connectButton": "Conectar",
+      "disconnectAriaLabel": "Desconectar {name}",
       "disconnectModal": {
         "continueNote": "Você ainda pode continuar sessões existentes que referenciam conteúdo do {name}.",
         "description": "O {appName} não poderá mais acessar ou pesquisar conteúdo da sua conta do {name}.",
@@ -15871,11 +16115,9 @@
         "submit": "Desconectar",
         "title": "Desconectar *{name}*"
       },
-      "emptyMessage": "Nenhum conector configurado para sua organização.",
       "status": {
         "connected": "Conectado",
-        "notConnected": "Não conectado",
-        "paused": "Pausado"
+        "notConnected": "Não conectado"
       },
       "title": "Conectores",
       "toasts": {
@@ -15939,7 +16181,6 @@
         "description": "Selecione o idioma da interface.",
         "title": "Idioma da interface"
       },
-      "title": "Idioma",
       "toasts": {
         "updateFailed": "Não foi possível atualizar a preferência de idioma"
       }
@@ -15952,23 +16193,20 @@
         "placeholder": "Selecione uma seção"
       },
       "tabs": {
-        "accountsAccess": {
-          "label": "Contas e acesso"
+        "appearance": {
+          "label": "Aparência"
+        },
+        "usage": {
+          "label": "Uso"
+        },
+        "account": {
+          "label": "Conta"
         },
         "chatPreferences": {
           "label": "Preferências de chat"
         },
-        "connectors": {
-          "label": "Conectores"
-        },
-        "general": {
-          "label": "Geral"
-        },
-        "llmGateway": {
-          "label": "Gateway LLM"
-        },
-        "usage": {
-          "label": "Uso"
+        "thirdPartyAccess": {
+          "label": "Acesso de terceiros"
         }
       }
     },
@@ -16017,9 +16255,9 @@
       }
     },
     "personalPreferences": {
-      "description": "Forneça suas preferências personalizadas em linguagem natural.",
+      "description": "O {appName} as leva em conta em todos os seus chats.",
       "placeholder": "Descreva como você quer que o sistema se comporte e o tom que ele deve usar.",
-      "title": "Preferências pessoais"
+      "title": "Instruções"
     },
     "profile": {
       "fullName": {
@@ -16033,8 +16271,68 @@
       },
       "workRole": {
         "description": "Compartilhe seu cargo para personalizar melhor as respostas.",
-        "placeholder": "Seu cargo",
-        "title": "Cargo"
+        "placeholder": "Escolha um cargo",
+        "title": "O que melhor descreve seu trabalho?",
+        "other": {
+          "placeholder": "Digite seu cargo",
+          "title": "Seu trabalho"
+        }
+      },
+      "photo": {
+        "errors": {
+          "tooLarge": "Escolha uma imagem de até 10 MB.",
+          "invalidType": "Escolha uma imagem PNG, JPEG ou WebP."
+        },
+        "description": "PNG, JPEG ou WebP, até 10 MB.",
+        "toasts": {
+          "updateFailed": "Não foi possível atualizar sua foto do perfil. Tente novamente."
+        },
+        "title": "Foto do perfil",
+        "editButton": {
+          "ariaLabel": "Alterar foto do perfil"
+        },
+        "uploadButton": {
+          "ariaLabel": "Enviar uma foto do perfil"
+        },
+        "menu": {
+          "label": "Opções da foto do perfil",
+          "replace": {
+            "label": "Substituir foto"
+          },
+          "remove": {
+            "label": "Remover"
+          }
+        },
+        "cropModal": {
+          "title": "Recortar foto",
+          "description": "Arraste ou use as teclas de seta para reposicionar. Use o controle deslizante ou a rolagem para ampliar.",
+          "area": {
+            "ariaLabel": "Área de recorte"
+          },
+          "zoom": {
+            "ariaLabel": "Zoom"
+          },
+          "zoomIn": {
+            "ariaLabel": "Ampliar"
+          },
+          "zoomOut": {
+            "ariaLabel": "Reduzir"
+          },
+          "reset": {
+            "label": "Redefinir"
+          },
+          "cancel": {
+            "label": "Cancelar"
+          },
+          "save": {
+            "label": "Salvar"
+          }
+        }
+      },
+      "preferredName": {
+        "description": "O {appName} usa este nome quando fala com você.",
+        "placeholder": "Adicione um nome",
+        "title": "Como o {appName} deve chamar você?"
       }
     },
     "promptShortcuts": {
@@ -16044,7 +16342,6 @@
         "publicTooltip": "Não é possível excluir atalhos de prompt de toda a organização.",
         "removeAriaLabel": "Remover atalho"
       },
-      "title": "Atalhos de prompt",
       "toasts": {
         "bothRequired": "O atalho e a expansão são obrigatórios",
         "deleteFailed": "Falha ao excluir atalho",
@@ -16067,9 +16364,6 @@
       "empty": {
         "description": "O uso e os custos dos seus modelos aparecerão aqui quando você começar a conversar.",
         "title": "Nenhum uso registrado ainda"
-      },
-      "header": {
-        "title": "Uso"
       },
       "loadError": {
         "description": "Algo deu errado ao buscar seu uso. Tente novamente em instantes.",
@@ -16130,9 +16424,31 @@
       },
       "playbackSpeed": {
         "description": "Ajuste a velocidade da reprodução de voz.",
-        "title": "Velocidade de reprodução"
+        "title": "Velocidade de reprodução",
+        "value": "{speed}x"
       },
       "title": "Voz"
+    },
+    "modelPreferences": {
+      "title": "Preferências de modelo"
+    },
+    "interactions": {
+      "title": "Interações"
+    },
+    "organization": {
+      "role": {
+        "groupManager": "Gerente do grupo",
+        "description": "Seu nível de acesso neste espaço de trabalho.",
+        "admin": "Administrador",
+        "basic": "Usuário básico",
+        "title": "Sua função"
+      },
+      "tenantId": {
+        "description": "Compartilhe este ID com o suporte ao pedir ajuda.",
+        "copyTooltip": "Copiar ID do locatário",
+        "title": "ID do locatário"
+      },
+      "title": "Organização"
     }
   },
   "sidebar": {
@@ -16215,9 +16531,6 @@
         "llmGateway": {
           "label": "LLM Gateway"
         },
-        "plugins": {
-          "label": "Plugins"
-        },
         "plansAndBilling": {
           "label": "Planos e cobrança"
         },
@@ -16268,6 +16581,9 @@
         },
         "discordBot": {
           "label": "Bot do Discord"
+        },
+        "serviceStatus": {
+          "label": "Status do serviço"
         }
       },
       "sections": {
@@ -16343,8 +16659,11 @@
       "searchChats": {
         "label": "Pesquisar chats"
       },
-      "plugins": {
-        "label": "Plugins"
+      "customize": {
+        "label": "Personalizar"
+      },
+      "scheduledTasks": {
+        "label": "Tarefas agendadas"
       }
     },
     "chatButton": {
@@ -16465,12 +16784,7 @@
         "importSubmit": {
           "label": "Importar habilidade"
         },
-        "importTitle": "Importar esta habilidade?",
-        "replaceBody": "Este envio deve usar o mesmo nome de habilidade. Continuar substituirá a descrição, as instruções e os arquivos pelo pacote enviado.",
-        "replaceSubmit": {
-          "label": "Substituir conteúdo"
-        },
-        "replaceTitle": "Substituir o conteúdo da habilidade?"
+        "importTitle": "Importar esta habilidade?"
       },
       "delete": {
         "button": {
@@ -16484,68 +16798,21 @@
         "label": "Excluir",
         "pendingLabel": "Excluindo..."
       },
-      "details": {
-        "description": "Defina quando e como o Craft deve usar esta habilidade.",
-        "descriptionField": {
-          "description": "Descreva quando esta habilidade deve ser usada.",
-          "placeholder": "Com o que esta habilidade ajuda?",
-          "title": "Descrição"
-        },
-        "name": {
-          "createDescription": "Use letras minúsculas, números e hifens simples.",
-          "lockedDescription": "Os nomes das habilidades não podem ser alterados após a criação.",
-          "placeholder": "Dê um nome à sua habilidade",
-          "title": "Nome"
-        },
-        "title": "Detalhes"
-      },
       "files": {
-        "busyLabel": "Enviando...",
-        "description": "Adicione referências, scripts, recursos ou outros arquivos usados por esta habilidade. Arquivos ZIP são descompactados automaticamente.",
-        "input": {
-          "ariaLabel": "Adicionar arquivos de apoio"
-        },
-        "pendingUpload": {
-          "emptyMessage": "Os arquivos deste envio aparecerão depois que você criar a habilidade."
-        },
-        "title": "Arquivos de apoio"
-      },
-      "filesTooltip": {
-        "noPermission": "Você não tem permissão para atualizar os arquivos desta habilidade.",
-        "saveFirst": "Salve as alterações dos detalhes antes de atualizar os arquivos da habilidade.",
-        "updating": "Atualizando os arquivos da habilidade..."
+        "addedOnCreate": "Criar adiciona este arquivo à habilidade."
       },
       "header": {
         "createDescription": "Crie uma habilidade pessoal",
         "createTitle": "Criar habilidade",
-        "editDescription": "Atualize os detalhes e arquivos da habilidade",
         "editTitle": "Editar habilidade",
         "save": {
-          "label": "Salvar",
-          "pendingLabel": "Salvando..."
-        }
-      },
-      "import": {
-        "busyLabel": "Importando...",
-        "button": {
-          "label": "Importar habilidade"
+          "label": "Criar",
+          "pendingLabel": "Criando..."
         },
-        "description": "Importe um SKILL.md, um ZIP ou uma pasta de habilidade para preencher o formulário e incluir seus arquivos.",
-        "input": {
-          "ariaLabel": "Importar habilidade existente"
-        },
-        "prompt": "Escolha um SKILL.md ou ZIP, ou solte uma pasta de habilidade aqui.",
-        "title": "Já tem uma habilidade?"
-      },
-      "instructions": {
-        "description": "Escreva o comportamento e o fluxo de trabalho que esta habilidade adiciona ao Craft.",
-        "emptyFallback": "Ainda não há instruções.",
-        "placeholder": "Escreva as instruções da habilidade.",
-        "title": "Instruções"
+        "cancel": "Cancelar"
       },
       "loadError": {
-        "description": "Esta habilidade pode não existir, ser integrada ou não ser editável pela sua conta.",
-        "title": "Habilidade indisponível"
+        "description": "Esta habilidade pode não existir, ser integrada ou não ser editável pela sua conta."
       },
       "management": {
         "sharing": {
@@ -16555,12 +16822,9 @@
         }
       },
       "saveTooltip": {
-        "missingDescription": "Adicione uma descrição antes de salvar.",
         "missingInstructions": "Adicione instruções antes de salvar.",
         "missingName": "Adicione um nome antes de salvar.",
         "noChanges": "Nenhuma alteração foi feita.",
-        "noPermission": "Você não tem permissão para editar os detalhes desta habilidade.",
-        "savingChanges": "Salvando as alterações...",
         "savingSkill": "Salvando a habilidade..."
       },
       "staleVersion": {
@@ -16574,14 +16838,10 @@
         "created": "\"{name}\" criada",
         "deleteFailed": "Falha ao excluir a habilidade",
         "deleted": "\"{name}\" excluída",
-        "fileRemoveFailed": "Falha ao remover o arquivo da habilidade",
-        "fileRemoved": "\"{path}\" removido",
-        "filesUpdateFailed": "Falha ao atualizar os arquivos da habilidade",
-        "filesUpdated": "Arquivos de \"{name}\" atualizados",
-        "importMissingSkillMd": "Importe um SKILL.md, um ZIP ou uma pasta contendo SKILL.md.",
         "inspectFailed": "Falha ao inspecionar o pacote da habilidade",
         "saveFailed": "Falha ao salvar a habilidade",
-        "saved": "\"{name}\" salva"
+        "saved": "\"{name}\" salva",
+        "mergeLimit": "{limit, select, files {Uma habilidade pode ter até {max, number} arquivos. Remova alguns arquivos e selecione Criar.} other {Uma habilidade pode ter até {max, number} MB de arquivos. Remova alguns arquivos e selecione Criar.}}"
       },
       "creationAccess": {
         "title": "Acesso"
@@ -16633,84 +16893,15 @@
         }
       },
       "importGithub": {
-        "cancelButton": {
-          "label": "Cancelar"
-        },
         "doneButton": {
           "label": "Concluído"
         },
-        "header": {
-          "chooseDescription": "Escolha as habilidades de {repository}.",
-          "completeDescription": "Revise o que foi adicionado às suas habilidades.",
-          "completeTitle": "Importação do GitHub concluída",
-          "description": "Importe uma ou mais habilidades de um repositório do GitHub.",
-          "title": "Importar do GitHub"
-        },
-        "importError": {
-          "message": "Não foi possível importar as habilidades.",
-          "title": "Não foi possível importar as habilidades"
-        },
-        "loadError": {
-          "message": "Não foi possível carregar o repositório.",
-          "title": "Não foi possível carregar o repositório"
-        },
-        "privateRepos": {
-          "askAdmin": "Repositórios públicos são importados diretamente. Peça a um administrador para configurar o GitHub antes de importar repositórios privados.",
-          "connect": "Repositórios públicos são importados diretamente. Conecte o GitHub para importar repositórios privados.",
-          "connectButton": {
-            "label": "Conectar o GitHub"
-          },
-          "connected": "Repositórios públicos são importados diretamente. Repositórios privados usam a sua conexão com o GitHub.",
-          "needsConnection": "Repositórios públicos são importados diretamente. Repositórios privados exigem uma conexão com o GitHub.",
-          "setUp": "Repositórios públicos são importados diretamente. Configure o GitHub antes de importar repositórios privados.",
-          "setUpButton": {
-            "label": "Configurar o GitHub"
-          }
-        },
-        "repositoryInput": {
-          "label": "Repositório"
-        },
-        "result": {
-          "disabledCount": "{count} importadas ficaram desativadas porque outra habilidade com o mesmo nome está ativada.",
-          "enabledCount": "{count} ativadas automaticamente.",
-          "failedCount": "{count} não puderam ser importadas.",
-          "importedSection": {
-            "title": "Importadas"
-          },
-          "importedTitle": "{count, plural, one {# habilidade importada} other {# habilidades importadas}}",
-          "noneTitle": "Nenhuma habilidade foi importada",
-          "notImportedSection": {
-            "title": "Não importadas"
-          },
-          "notSelectedCount": "{count} não selecionadas."
-        },
-        "selectAll": {
-          "ariaLabel": "Selecionar todas as habilidades importáveis"
-        },
-        "selection": {
-          "label": "{selected} de {total, plural, one {# habilidade importável} other {# habilidades importáveis}} selecionadas"
-        },
-        "skillCheckbox": {
-          "ariaLabel": "Selecionar {name}"
-        },
-        "skillTag": {
-          "disabled": "Desativada",
-          "enabled": "Ativada"
-        },
         "submitButton": {
           "importLabel": "{count, plural, one {Importar habilidade} other {Importar # habilidades}}",
-          "importingLabel": "Importando…",
-          "searchLabel": "Pesquisar repositório",
-          "searchingLabel": "Pesquisando…"
-        },
-        "unavailableFallback": "Esta habilidade não pode ser importada.",
-        "unavailableTag": {
-          "label": "Não dá para importar"
+          "importingLabel": "Importando…"
         },
         "sharing": {
-          "title": "Acesso às habilidades importadas",
-          "configureButton": "Configurar acesso",
-          "description": "Estas configurações de acesso se aplicam a {count, plural, one {# habilidade selecionada} other {todas as # habilidades selecionadas}}."
+          "configureButton": "Configurar acesso"
         }
       },
       "nameConflict": {
@@ -16827,10 +17018,22 @@
           "remove": "Remover {name}",
           "shared": "Compartilhado com este grupo",
           "settingOnly": "Somente configuração do grupo"
+        },
+        "plugin": {
+          "installation": {
+            "description": "Escolha como este plugin é instalado para todos com acesso."
+          },
+          "published": {
+            "description": "Publicado. Todos na organização podem usar este plugin."
+          },
+          "publishWarning": {
+            "description": "Depois de salvar, todos na organização podem usar este plugin. Não é possível torná-lo privado novamente. Somente um administrador pode excluí-lo.",
+            "reviewDescription": "O plugin permanece privado até que um administrador aprove a solicitação. Após a aprovação, não é possível torná-lo privado novamente."
+          },
+          "publishOff": {
+            "description": "Um administrador desativou a publicação na organização. Peça a um administrador para publicar este plugin."
+          }
         }
-      },
-      "placeholders": {
-        "githubRepository": "proprietario/repositorio ou https://github.com/proprietario/repositorio"
       },
       "tabs": {
         "details": "Detalhes",
@@ -16842,7 +17045,8 @@
         "columns": {
           "version": "Versão",
           "madeBy": "Criada por",
-          "date": "Data"
+          "date": "Data",
+          "manifestVersion": "plugin.json"
         },
         "versionLabel": "Versão {number}",
         "currentBadge": "Atual",
@@ -16855,11 +17059,7 @@
           "ariaLabel": "Restaurar a versão {number}",
           "successToast": "Versão {number} restaurada como versão {newNumber}.",
           "unchangedToast": "A versão {number} tem os mesmos arquivos que a versão atual.",
-          "failedToast": "Não foi possível restaurar esta versão.",
-          "unsavedChanges": {
-            "title": "Salve suas alterações primeiro",
-            "description": "Salve ou descarte as alterações no editor antes de restaurar uma versão."
-          }
+          "failedToast": "Não foi possível restaurar esta versão."
         },
         "loadError": {
           "title": "Não foi possível carregar as versões",
@@ -16869,7 +17069,9 @@
           "back": "Todas as versões",
           "loadError": {
             "title": "Não foi possível carregar esta versão"
-          }
+          },
+          "skills": "Habilidades · {count}",
+          "integrations": "Integrações · {count}"
         },
         "status": {
           "pending": "Revisão pendente",
@@ -16881,21 +17083,14 @@
           "failedToast": "Não foi possível publicar esta atualização.",
           "sentForReviewToast": "A versão {number} foi enviada a um administrador para revisão.",
           "offNotice": "A publicação está desativada. Peça a um administrador para publicar esta atualização."
-        }
+        },
+        "noManifestVersion": "Nenhuma",
+        "manifestVersion": "plugin.json {version}",
+        "locked": "Este plugin é sincronizado do GitHub, então você o altera no GitHub."
       }
     },
     "page": {
-      "browse": {
-        "title": "Selecionar habilidades"
-      },
-      "countSeparator": {
-        "label": "{count, plural, one {Habilidade} other {Habilidades}}"
-      },
       "createMenu": {
-        "github": {
-          "description": "Importe uma ou mais habilidades de um repositório.",
-          "title": "Importar do GitHub"
-        },
         "scratch": {
           "description": "Escreva as instruções e adicione arquivos de apoio no {appName}.",
           "title": "Começar do zero"
@@ -16906,6 +17101,10 @@
         "upload": {
           "description": "Importe um arquivo SKILL.md, um arquivo ZIP ou uma pasta de habilidade.",
           "title": "Enviar uma habilidade"
+        },
+        "marketplace": {
+          "title": "Adicionar marketplace",
+          "description": "Adicione a partir de um repositório e sincronize seus plugins."
         }
       },
       "empty": {
@@ -16920,7 +17119,6 @@
         }
       },
       "header": {
-        "description": "Pacotes de capacidades que seu agente do Craft pode usar. Esta página mostra habilidades integradas, habilidades compartilhadas com você e suas habilidades pessoais.",
         "title": "Habilidades"
       },
       "loadError": {
@@ -16937,18 +17135,18 @@
         "body": "Continuar desativará a habilidade atualmente ativada e ativará esta.",
         "description": "Apenas uma habilidade chamada “{name}” pode estar ativada por vez.",
         "submit": {
-          "label": "Trocar habilidade",
+          "label": "Trocar",
           "pendingLabel": "Trocando..."
         },
-        "title": "Trocar a habilidade “{name}”?"
+        "title": "Ativar “{name}”?",
+        "descriptionNamed": "{names} já usa um nome de habilidade que “{name}” também usa. Só um pode ficar ativado por vez.",
+        "bodyNamed": "Ativar “{name}” desativa {names}."
       },
       "toasts": {
         "disableFailed": "Falha ao desativar {name}",
         "enableFailed": "Falha ao ativar {name}",
-        "refreshFailed": "{name} foi atualizada, mas não foi possível atualizar a lista de habilidades."
-      },
-      "builtins": {
-        "title": "Habilidades integradas ({count, number})"
+        "refreshFailed": "{name} foi atualizada, mas não foi possível atualizar a lista de habilidades.",
+        "listRefreshFailed": "Não foi possível atualizar a lista de habilidades. Recarregue a página para ver a alteração."
       }
     },
     "sections": {
@@ -16964,28 +17162,17 @@
         },
         "upload": {
           "label": "Arraste e solte ou clique para enviar"
-        }
-      },
-      "fileTree": {
-        "empty": {
-          "description": "Ainda não há arquivos de apoio."
         },
-        "remove": {
-          "label": "Remover {name}"
+        "chooseFolder": {
+          "label": "Escolher uma pasta"
         }
       },
       "filesPicker": {
-        "addFiles": {
-          "label": "Adicionar arquivos"
-        },
         "input": {
           "ariaLabel": "Adicionar arquivos da habilidade"
         },
         "preparing": {
           "label": "Preparando..."
-        },
-        "prompt": {
-          "description": "Escolha arquivos ou um ZIP, ou solte uma pasta aqui."
         }
       },
       "instructionsToggle": {
@@ -17001,7 +17188,8 @@
       },
       "upload": {
         "error": {
-          "readFailed": "Não foi possível ler o envio."
+          "readFailed": "Não foi possível ler o envio.",
+          "folderRoot": "{upload, select, plugin {A pasta selecionada deve conter SKILL.md ou um manifesto plugin.json no nível superior.} other {A pasta selecionada deve conter SKILL.md no nível superior.}}"
         }
       }
     },
@@ -17012,13 +17200,11 @@
     },
     "bulk": {
       "adminDescription": "Gerencie habilidades e acesso em toda a organização.",
-      "selectAll": "Selecionar todas as habilidades personalizadas visíveis",
       "selected": "{count, plural, one {# selecionada} other {# selecionadas}}",
       "share": "Compartilhar",
       "enable": "Ativar para mim",
       "disable": "Desativar para mim",
       "delete": "Excluir",
-      "selectSkill": "Selecionar {name}",
       "updated": "{count, plural, one {# habilidade atualizada} other {# habilidades atualizadas}}",
       "failed": "Não foi possível atualizar as habilidades. Tente novamente.",
       "partialFailure": "{count, plural, one {Não foi possível atualizar # habilidade} other {Não foi possível atualizar # habilidades}}",
@@ -17062,6 +17248,10 @@
       "version": {
         "firstPublish": "v{number} · Primeira publicação",
         "update": "v{number} · Atualização da v{published}"
+      },
+      "banner": {
+        "title": "{count, plural, one {# habilidade aguarda publicação} other {# habilidades aguardam publicação}}",
+        "review": "Revisar"
       }
     },
     "installationPolicy": {
@@ -17070,11 +17260,11 @@
         "description": "Instalado e sempre ativo. Os membros não podem desativá-lo."
       },
       "DEFAULT": {
-        "label": "Instalado por padrão",
+        "label": "Instalado",
         "description": "Instalado para cada membro. Os membros podem desativá-lo."
       },
       "AVAILABLE": {
-        "label": "Disponível para instalar",
+        "label": "Disponível",
         "description": "Os membros o encontram e o ativam se quiserem."
       },
       "NOT_AVAILABLE": {
@@ -17103,63 +17293,35 @@
         "user": "{email}: {size}, {files, plural, one {# arquivo} other {# arquivos}}, {notLoaded, plural, one {# skill não carregou} other {# skills não carregaram}}",
         "more": "E mais {count, number}."
       }
+    },
+    "adminTable": {
+      "label": "Habilidades personalizadas",
+      "columns": {
+        "name": "Nome",
+        "source": "Origem",
+        "version": "Versão",
+        "audience": "Público"
+      },
+      "organizationLibrary": "Biblioteca da organização",
+      "noOwner": "Sem proprietário",
+      "version": "v{current}{published, select, none {} other { · v{published} ativa}}",
+      "private": "Somente o proprietário",
+      "shared": "Compartilhada com pessoas ou grupos",
+      "open": "Abrir {name}",
+      "menu": "Mais opções de {name}",
+      "share": "Compartilhar",
+      "delete": "Excluir",
+      "select": "Selecionar {name}"
     }
-  },
-  "opensearchHealth": {
-    "title": "O OpenSearch precisa de mais recursos",
-    "disk": "O uso de disco do OpenSearch é de pelo menos 85% em um nó de dados. A indexação pode parar se o disco ficar cheio.",
-    "jvmMemory": "O uso de memória JVM do OpenSearch permaneceu acima de 85% em verificações repetidas. A pesquisa e a indexação podem falhar.",
-    "vectorMemory": "A memória vetorial do OpenSearch está quase cheia ou atingiu seu limite. A pesquisa e a indexação podem falhar.",
-    "contact": "Entre em contato com o administrador do sistema ou com a equipe Onyx em [support@onyx.app](mailto:support@onyx.app).",
-    "stale": "A última verificação está indisponível. Este aviso reflete a última verificação bem-sucedida; a recuperação não foi confirmada.",
-    "dismiss": "Fechar",
-    "diskTitle": "Espaço em disco",
-    "jvmMemoryTitle": "Memória da JVM",
-    "vectorMemoryTitle": "Memória vetorial",
-    "viewDetails": "Ver detalhes"
   },
   "plugins": {
     "member": {
-      "title": "Plugins",
-      "description": "Habilidades e integrações que você pode usar em chats e agentes.",
-      "filters": {
-        "label": "Tipo de plugin",
-        "all": {
-          "label": "Todos"
-        },
-        "skills": {
-          "label": "Habilidades"
-        },
-        "integrations": {
-          "label": "Integrações"
-        }
-      },
       "sections": {
         "organization": "Biblioteca da organização",
         "mine": "Meus envios",
-        "shared": "Compartilhados com você"
-      },
-      "row": {
-        "skillCount": "{count, plural, one {# habilidade} other {# habilidades}}",
-        "integrationCount": "{count, plural, one {# integração} other {# integrações}}",
-        "needsConnection": "{count, plural, one {# precisa de login} other {# precisam de login}}",
-        "open": {
-          "label": "Abrir {name}"
-        }
-      },
-      "state": {
-        "loading": "Carregando plugins",
-        "loadFailed": "Alguns plugins não puderam ser carregados.",
-        "emptyTitle": "Nenhum plugin ainda",
-        "emptyDescription": "Peça ao seu administrador para adicionar um plugin.",
-        "noResultsTitle": "Nenhum plugin correspondente",
-        "noResultsDescription": "Tente outro nome ou filtro.",
-        "retry": {
-          "label": "Tentar novamente"
-        },
-        "clear": {
-          "label": "Mostrar todos os plugins"
-        }
+        "shared": "Compartilhados com você",
+        "marketplace": "De um marketplace",
+        "private": "Privado de outro usuário"
       },
       "detail": {
         "title": "Plugin",
@@ -17168,7 +17330,6 @@
         "tabs": {
           "overview": "Visão geral",
           "skills": "Habilidades",
-          "integrations": "Integrações",
           "versions": "Versões"
         },
         "overview": {
@@ -17176,34 +17337,51 @@
           "location": "Local",
           "owner": "Proprietário",
           "skills": "Habilidades",
-          "integrations": "Integrações"
+          "description": "Descrição",
+          "version": "Versão no plugin.json",
+          "author": "Autor",
+          "homepage": "Página inicial",
+          "license": "Licença",
+          "notUsed": "Não usado no Onyx",
+          "marketplace": "Marketplace {name}, {scope, select, personal {pessoal} other {empresa}} ({repository})"
         },
         "skills": {
           "off": "Desativada",
-          "invalid": "Inválida"
-        },
-        "back": {
-          "label": "Plugins"
+          "invalid": "Inválida",
+          "read": "Ler",
+          "readAriaLabel": "Ler a habilidade {name}",
+          "readFailed": "Não foi possível ler esta habilidade.",
+          "noInstructions": "Esta habilidade não tem instruções."
         },
         "switch": {
           "title": "Usar este plugin",
-          "description": "Quando ativado, o agente padrão pode usar este plugin.",
           "label": "Usar {name}",
           "required": "Seu administrador tornou este plugin obrigatório. Você não pode desativá-lo.",
-          "notAvailable": "Seu administrador tornou este plugin indisponível.",
           "unavailable": "Você não pode ativar nem desativar este plugin.",
-          "failed": "Não foi possível alterar o plugin."
+          "failed": "Não foi possível alterar o plugin.",
+          "on": "Ativado. O agente padrão pode usar este plugin.",
+          "off": "Desativado. Ative-o para que o agente padrão possa usar este plugin.",
+          "nameHeld": "Desativado porque {names} usa o mesmo nome de habilidade. Ative este plugin para usá-lo no lugar."
         },
-        "share": {
-          "label": "Compartilhar"
+        "actions": {
+          "share": "Compartilhar",
+          "menu": "Mais ações",
+          "uploadVersion": "Enviar nova versão",
+          "remove": "Excluir plugin"
         },
-        "publish": {
-          "label": "Publicar",
-          "blocked": "Somente um usuário com a permissão Gerenciar ações em toda a organização pode publicar um plugin que contém uma integração.",
-          "confirmTitle": "Publicar {name}?",
-          "confirmMessage": "O plugin vai para a biblioteca da organização. Não é possível desfazer isso. Depois, os administradores definem a configuração de instalação.",
-          "done": "{name} agora está na biblioteca da organização.",
-          "failed": "Não foi possível publicar o plugin."
+        "remove": {
+          "entityType": "plugin",
+          "description": "Todos que usam este plugin o perdem. Não é possível desfazer.",
+          "submit": "Excluir",
+          "pending": "Excluindo…",
+          "done": "{name} foi excluído.",
+          "failed": "Não foi possível excluir o plugin."
+        },
+        "syncedFrom": "Sincronizado de {repository}",
+        "managed": {
+          "title": "Gerenciado pelo marketplace {name}",
+          "description": "O Onyx sincroniza este plugin de {repository}. Altere-o no GitHub e depois sincronize o marketplace.",
+          "open": "Abrir marketplaces"
         }
       },
       "connection": {
@@ -17249,7 +17427,9 @@
         },
         "retry": {
           "label": "Tentar novamente"
-        }
+        },
+        "readOnlyTitle": "Ações",
+        "readOnlyDescription": "Seu administrador define como cada ação é executada."
       },
       "oauthCallback": {
         "processing": "Conectando sua conta…",
@@ -17260,55 +17440,30 @@
         "invalidLink": "Este link de login não é válido. Comece o login novamente.",
         "failed": "O login não terminou. Tente novamente.",
         "back": {
-          "label": "Voltar aos plugins"
+          "label": "Voltar para integrações"
         }
-      },
-      "search": {
-        "placeholder": "Pesquisar plugins"
-      },
-      "addIntegration": {
-        "label": "Adicionar Integração"
-      },
-      "manage": {
-        "label": "Gerenciar plugins"
-      },
-      "share": {
-        "title": "Compartilhar {name}",
-        "description": "Dê acesso a este plugin para pessoas e grupos.",
-        "sharedSignIn": "{names} usa uma conta. As pessoas com acesso usam a conta que você conectou.",
-        "loadFailed": "Não foi possível carregar as pessoas com acesso.",
-        "empty": "Somente você tem acesso.",
-        "remove": {
-          "label": "Remover {name}"
-        },
-        "cancel": {
-          "label": "Cancelar"
-        },
-        "submit": {
-          "label": "Salvar",
-          "pendingLabel": "Salvando..."
-        },
-        "saved": "O acesso de {name} foi salvo.",
-        "failed": "Não foi possível salvar o acesso."
       }
     },
     "chat": {
       "popover": {
-        "empty": "Este agente não tem plugins com integrações.",
-        "searchEmpty": "Nenhum plugin corresponde à sua pesquisa.",
-        "loading": "Carregando plugins",
-        "loadError": "Alguns plugins não puderam ser carregados. Tente novamente.",
+        "empty": "Este agente não tem integrações.",
+        "searchEmpty": "Nenhuma integração corresponde à sua pesquisa.",
+        "loading": "Carregando integrações",
+        "loadError": "Não foi possível carregar algumas integrações. Tente novamente.",
         "trigger": {
-          "label": "Plugins"
+          "label": "Integrações"
         },
         "retry": {
           "label": "Tentar novamente"
         },
         "browse": {
-          "label": "Explorar plugins"
+          "label": "Explorar integrações"
         },
         "toggle": {
           "label": "Usar {name} com este agente"
+        },
+        "search": {
+          "placeholder": "Pesquisar integrações"
         }
       },
       "connectPrompt": {
@@ -17323,9 +17478,740 @@
           "label": "Concluído"
         }
       }
+    },
+    "needs": {
+      "intro": "Um plugin nunca dá acesso a uma integração. Cada linha mostra o seu próprio estado da integração. O plugin funciona sem as integrações que não estão ativadas.",
+      "state": {
+        "on": "Ativado",
+        "turn_on": "Desativado",
+        "sign_in": "Sem login",
+        "no_access": "Sem acesso",
+        "turned_off": "Desativado pelo admin",
+        "not_added": "Não adicionado",
+        "more_than_one": "Mais de uma correspondência",
+        "not_supported": "Não compatível"
+      },
+      "note": {
+        "askAdmin": "Peça a um admin",
+        "turnedOff": "Desativado pelo seu admin",
+        "moreThanOne": "Mais de uma integração corresponde",
+        "notSupported": "Não compatível com o Onyx"
+      },
+      "localServer": "Servidor local",
+      "noUrl": "Sem URL de servidor",
+      "turnOn": {
+        "label": "Ativar",
+        "ariaLabel": "Ativar {name}",
+        "failed": "Não foi possível ativar {name}."
+      },
+      "add": {
+        "label": "Adicionar integração",
+        "ariaLabel": "Adicionar a integração {name}"
+      },
+      "urlProblem": {
+        "variable": "A URL usa uma variável. O Onyx não preenche variáveis.",
+        "credential": "A URL contém uma credencial. O Onyx não a guarda.",
+        "invalid": "A URL não é uma URL http ou https válida."
+      }
+    },
+    "upload": {
+      "title": "Enviar Plugin",
+      "description": "Envie um plugin do Claude Code ou Codex. Escolha um arquivo .zip ou arraste a pasta do plugin para cá.",
+      "reading": "Lendo…",
+      "requirements": {
+        "title": "O Onyx usa estas partes de um plugin:",
+        "skills": "Skills em skills/'<name>'/SKILL.md",
+        "mcp": "Servidores MCP em .mcp.json ou plugin.json",
+        "other": "O Onyx não usa comandos, agentes, hooks nem as outras partes."
+      },
+      "skillOnly": {
+        "title": "Este envio é um skill",
+        "description": "Ele não tem plugin.json. Continue para adicioná-lo como skill.",
+        "continue": "Continuar"
+      },
+      "version": "plugin.json {version}",
+      "target": {
+        "newVersion": "Atualiza {name} para a versão {version} do Onyx",
+        "newPlugin": "Novo plugin: {name}"
+      },
+      "willBeOff": "O plugin é salvo desativado. {names} já tem uma habilidade com o mesmo nome.",
+      "saveAsNew": {
+        "label": "Salvar como Novo Plugin",
+        "description": "Mantém sem alterações o plugin que tem este nome."
+      },
+      "sections": {
+        "skills": "Skills · {count}",
+        "integrations": "Integrações · {count}",
+        "unused": "Não usado no Onyx",
+        "warnings": "Avisos"
+      },
+      "integrationsNote": "Salvar ativa as integrações que você já pode usar. Um plugin nunca dá acesso a uma integração.",
+      "integrationsNoteOff": "O plugin fica desativado após salvar, então nenhuma integração é ativada.",
+      "unusedParts": {
+        "commands": "Comandos",
+        "agents": "Agentes",
+        "hooks": "Hooks",
+        "lsp_servers": "Servidores LSP",
+        "output_styles": "Estilos de saída",
+        "bin": "Executáveis (bin)",
+        "themes": "Temas",
+        "monitors": "Monitores"
+      },
+      "cancel": "Cancelar",
+      "save": "Salvar",
+      "saving": "Salvando…",
+      "readFailed": "Não foi possível ler o plugin.",
+      "saveFailed": "Não foi possível salvar o plugin.",
+      "saved": {
+        "newPlugin": "{name} adicionado.",
+        "newVersion": "{name} atualizado para a versão {version} do Onyx.",
+        "unchanged": "Nenhuma alteração. {name} já está na versão {version} do Onyx.",
+        "off": "{name} adicionado. Está desativado porque {names} já tem uma habilidade com o mesmo nome."
+      }
+    },
+    "turnOn": {
+      "title": "{name} está ativado",
+      "description": "Algumas integrações de que este plugin precisa não estão disponíveis para você.",
+      "note": "O plugin funciona sem elas. Um plugin nunca dá acesso a uma integração.",
+      "done": "Concluído"
+    },
+    "marketplaces": {
+      "status": {
+        "ok": "Pronto",
+        "blocked": "Não é possível instalar",
+        "not_supported": "Não compatível"
+      },
+      "scope": {
+        "personal": "Pessoal",
+        "company": "Empresa"
+      },
+      "source": {
+        "repository": "Repositório",
+        "folder": "Pasta",
+        "root": "Raiz do repositório",
+        "ref": "Branch, tag ou commit",
+        "defaultBranch": "Branch padrão",
+        "commit": "Commit"
+      },
+      "preview": {
+        "title": "{name}: {count, plural, one {# plugin a adicionar} other {# plugins a adicionar}}",
+        "empty": "Este marketplace não tem entradas.",
+        "failedTitle": "O Onyx não consegue ler este marketplace",
+        "version": "v{version}",
+        "willInstall": "Será instalado",
+        "skills": "{count, plural, one {Habilidade} other {Habilidades}}: {names}",
+        "showUnusable": "{count, plural, one {Mostrar # entrada que o Onyx não pode usar} other {Mostrar # entradas que o Onyx não pode usar}}",
+        "hideUnusable": "Ocultar as entradas que o Onyx não pode usar",
+        "summary": "{ready} Prontos · {blocked} Não é possível instalar · {unsupported} Não suportados"
+      },
+      "add": {
+        "menuItem": "Adicionar marketplace",
+        "title": "Adicionar marketplace",
+        "description": "Adicione a partir de um repositório. O Onyx lê o arquivo .claude-plugin/marketplace.json, e cada entrada se torna um plugin.",
+        "confirmTitle": "Confirmar marketplace",
+        "confirmDescription": "Confirme se esta é a fonte e os plugins que você quer e, em seguida, adicione o marketplace.",
+        "repository": {
+          "title": "Repositório",
+          "description": "Digite owner/repo ou a URL do repositório.",
+          "placeholder": "Por exemplo, anthropics/claude-plugins-official"
+        },
+        "folder": {
+          "title": "Pasta",
+          "description": "A pasta que contém .claude-plugin/marketplace.json. Deixe vazio para usar a raiz do repositório.",
+          "placeholder": "Por exemplo, plugins"
+        },
+        "ref": {
+          "title": "Branch, tag ou commit",
+          "description": "Deixe vazio para usar a branch padrão.",
+          "placeholder": "Por exemplo, main"
+        },
+        "scope": {
+          "title": "Tipo de marketplace",
+          "personalDescription": "Somente você recebe os plugins deste marketplace.",
+          "companyDescription": "Sua organização recebe os plugins deste marketplace, como recebe os plugins publicados."
+        },
+        "defaultAccess": {
+          "title": "Acesso padrão",
+          "description": "A configuração de instalação de cada plugin deste marketplace. Você pode alterá-la depois para um plugin."
+        },
+        "privateNote": "O Onyx lê um repositório privado com sua conexão do GitHub. Conecte o GitHub em Integrações antes de adicionar um repositório privado.",
+        "continue": "Continuar",
+        "previewing": "Lendo…",
+        "back": "Voltar",
+        "submit": "Adicionar marketplace",
+        "adding": "Adicionando…",
+        "cancel": "Cancelar",
+        "previewFailed": "Não foi possível ler o repositório.",
+        "addFailed": "Não foi possível adicionar o marketplace.",
+        "added": "{name} adicionado. Os plugins aparecem após a primeira sincronização.",
+        "duplicate": {
+          "personal": "Você já adicionou este marketplace.",
+          "company": "Sua organização já recebe este marketplace."
+        }
+      },
+      "sync": {
+        "now": "Sincronizar agora",
+        "requested": "Sincronização de {name} iniciada.",
+        "failed": "Não foi possível iniciar a sincronização.",
+        "lastSync": "Última sincronização {date}",
+        "never": "Ainda não sincronizado",
+        "state": {
+          "syncing": "Sincronizando",
+          "failed": "Falha na sincronização",
+          "not_synced": "Não sincronizado",
+          "synced": "Sincronizado"
+        }
+      },
+      "columns": {
+        "marketplace": "Marketplace",
+        "sync": "Sincronização",
+        "items": "Plugins"
+      },
+      "items": "{count, plural, one {# plugin} other {# plugins}}",
+      "tableLabel": "Marketplaces",
+      "open": "Abrir {name}",
+      "menu": "Ações para {name}",
+      "loadFailed": "Não foi possível carregar os marketplaces.",
+      "empty": {
+        "title": "Nenhum marketplace ainda",
+        "description": "Adicione um repositório do GitHub para obter seus plugins."
+      },
+      "page": {
+        "title": "Marketplaces",
+        "description": "Os repositórios do GitHub de onde você obtém plugins, com a fonte de cada um. Sincronize um marketplace para obter as alterações do GitHub."
+      },
+      "attention": {
+        "failedTitle": "A última sincronização de {name} falhou"
+      },
+      "defaultAccess": {
+        "title": "Acesso padrão",
+        "description": "A configuração de instalação de cada plugin de {name} que não tem uma configuração própria.",
+        "save": "Salvar",
+        "cancel": "Cancelar",
+        "saved": "Acesso padrão salvo.",
+        "failed": "Não foi possível salvar o acesso padrão."
+      },
+      "replaceLogin": {
+        "label": "Substituir login",
+        "description": "Sincronize o repositório como você. O Onyx usa sua conexão do GitHub, se houver.",
+        "done": "O Onyx agora sincroniza {name} como você.",
+        "doneWithoutGithub": "O Onyx agora sincroniza {name} como você, mas você não conectou o GitHub. O Onyx só pode ler um repositório público. Conecte o GitHub em Integrações.",
+        "failed": "Não foi possível substituir o login."
+      },
+      "remove": {
+        "label": "Remover",
+        "title": "Remover {name}?",
+        "description": "Isso exclui o marketplace e {count, plural, one {seu plugin} other {seus # plugins}}. Os membros perdem esses plugins.",
+        "listLabel": "Plugins a excluir",
+        "noPlugins": "Este marketplace não tem plugins.",
+        "confirm": "Remover",
+        "done": "{name} removido.",
+        "failed": "Não foi possível remover o marketplace.",
+        "loadFailed": "Não foi possível carregar os plugins deste marketplace.",
+        "retry": "Tentar novamente",
+        "personalDescription": "Isso exclui o marketplace e {count, plural, one {seu plugin} other {seus # plugins}}. Você perde esses plugins."
+      },
+      "detail": {
+        "title": "Marketplace",
+        "description": "A fonte, a sincronização e as entradas deste marketplace.",
+        "loadFailed": "Não foi possível carregar o marketplace.",
+        "scope": "Tipo",
+        "login": "Sincroniza como",
+        "noLogin": "Nenhum. Substitua o login para sincronizar de novo.",
+        "lastSync": "Última sincronização",
+        "entries": "Entradas ({count})",
+        "noEntries": "A última sincronização não encontrou entradas.",
+        "close": "Fechar"
+      },
+      "readOnly": "Seu administrador gerencia este marketplace.",
+      "reason": {
+        "skills_and_mcp_only": "O Onyx executa apenas skills e servidores MCP.",
+        "pastLimit": "O Onyx não leu este repositório.",
+        "external_repository_limit": "O Onyx sincroniza no máximo {limit} repositórios externos por marketplace.",
+        "external_repository_limit_without_login": "Conecte o GitHub para sincronizar mais de {limit} repositórios externos.",
+        "limitTitle": "Alguns plugins vêm de repositórios que o Onyx não leu"
+      },
+      "errors": {
+        "rateLimited": "O limite da API do GitHub foi atingido. Tente novamente em alguns minutos. Conecte o GitHub para aumentar o limite.",
+        "rateLimitedUntil": "O limite da API do GitHub foi atingido. Ele é redefinido às {time}. Conecte o GitHub para aumentar o limite."
+      }
     }
   },
   "integrations": {
-    "connectionState": "{state, select, connected {Conectada} not_connected {Não conectada} needs_reconnect {Requer reconexão} not_set_up {Não configurada} other {Desconhecido}}"
+    "connectionState": "{state, select, connected {Conectada} not_connected {Não conectada} needs_reconnect {Requer reconexão} not_set_up {Não configurada} other {Desconhecido}}",
+    "share": {
+      "title": "Compartilhar {name}",
+      "description": "Dê a pessoas específicas acesso para usar esta integração. O compartilhamento permite apenas o uso.",
+      "sharedSignIn": "{name} usa uma conta. As pessoas com acesso usam a conta que você conectou.",
+      "loadFailed": "Não foi possível carregar as pessoas com acesso.",
+      "empty": "Somente você tem acesso.",
+      "remove": {
+        "label": "Remover {name}"
+      },
+      "cancel": {
+        "label": "Cancelar"
+      },
+      "submit": {
+        "label": "Salvar",
+        "pendingLabel": "Salvando..."
+      },
+      "saved": "O acesso de {name} foi salvo.",
+      "failed": "Não foi possível salvar o acesso."
+    },
+    "memberState": {
+      "on": {
+        "label": "Ativada"
+      },
+      "turn_on": {
+        "label": "Ativar"
+      },
+      "sign_in": {
+        "label": "Entrar"
+      },
+      "no_access": {
+        "label": "Sem acesso",
+        "reason": "Sem acesso: esta integração não foi compartilhada com você.",
+        "reasonOwner": "Sem acesso: {owner} não compartilhou com você."
+      },
+      "turned_off": {
+        "label": "Desativada",
+        "reason": "Desativada por um administrador."
+      },
+      "switch": {
+        "label": "Usar {name}",
+        "required": "Seu administrador tornou esta integração obrigatória. Você não pode desativá-la.",
+        "failed": "Não foi possível alterar a integração."
+      }
+    },
+    "menu": {
+      "label": "Mais ações para {name}",
+      "share": "Compartilhar",
+      "publish": {
+        "label": "Publicar na organização",
+        "blocked": "Somente um usuário com a permissão Gerenciar ações em toda a organização pode publicar uma integração.",
+        "confirmTitle": "Publicar {name} na organização?",
+        "confirmMessage": "Depois, cada usuário da organização poderá ativá-la. Os administradores definem a configuração de instalação. As pessoas com quem você compartilhou mantêm o acesso.",
+        "done": "{name} agora está disponível para a organização.",
+        "failed": "Não foi possível publicar a integração."
+      }
+    },
+    "requiredGate": {
+      "title": "Conecte suas ferramentas de trabalho",
+      "description": "Seu administrador exige estas integrações. Conecte cada uma para continuar.",
+      "adminDescription": "Os membros precisam conectar estas integrações antes de usar o Onyx. Você pode continuar sem elas porque é administrador.",
+      "connected": "Conectada",
+      "progress": "{connected} de {total} conectadas",
+      "askAdmin": "Não consegue conectar {name}? Peça ajuda ao seu administrador. Você pode pular por enquanto.",
+      "skip": "Pular por enquanto",
+      "continue": "Continuar",
+      "signOut": "Sair",
+      "signOutFailed": "Não foi possível sair. Tente novamente."
+    }
+  },
+  "customize": {
+    "title": "Personalizar",
+    "tabs": {
+      "label": "Seções de personalização",
+      "skills": "Habilidades",
+      "integrations": "Integrações",
+      "plugins": "Plugins"
+    },
+    "skills": {
+      "loadFailed": "Não foi possível carregar suas habilidades.",
+      "filter": {
+        "label": "Filtrar",
+        "all": "Todas as habilidades",
+        "on": "Ativadas",
+        "off": "Desativadas"
+      },
+      "sort": {
+        "label": "Ordenar",
+        "updated": "Atualizadas recentemente",
+        "name": "Nome"
+      },
+      "add": {
+        "label": "Adicionar",
+        "upload": "Enviar habilidade",
+        "create": "Criar uma habilidade",
+        "uploadPlugin": "Enviar plugin",
+        "marketplace": "Adicionar marketplace",
+        "manageMarketplaces": "Gerenciar marketplaces"
+      },
+      "groups": {
+        "mine": "Criadas por você",
+        "organization": "Da sua organização",
+        "shared": "Compartilhadas com você",
+        "builtin": "Integradas",
+        "marketplace": "De marketplaces",
+        "private": "Privados de outros usuários"
+      },
+      "source": {
+        "mine": "por você",
+        "organization": "da sua organização",
+        "sharedBy": "compartilhada por {email}",
+        "shared": "compartilhada com você",
+        "builtin": "integrada",
+        "marketplace": "de {name} ({scope, select, personal {pessoal} other {empresa}})",
+        "privateTo": "privado de {email}"
+      },
+      "subtitle": "{source} · {description}",
+      "tag": {
+        "off": "Desativada",
+        "required": "Obrigatória",
+        "pending": "Aguardando revisão",
+        "invalid": "Inválida"
+      },
+      "open": "Abrir {name}",
+      "menu": {
+        "label": "Mais opções de {name}",
+        "turnOn": "Ativar",
+        "turnOff": "Desativar",
+        "share": "Compartilhar",
+        "remove": "Remover"
+      },
+      "empty": {
+        "title": "Nenhuma habilidade ainda",
+        "description": "Crie ou envie uma habilidade para ensinar uma tarefa ao assistente."
+      },
+      "noMatches": {
+        "title": "Nenhuma habilidade correspondente",
+        "description": "Tente outra pesquisa ou filtro.",
+        "clear": "Mostrar todas as habilidades"
+      }
+    },
+    "integrations": {
+      "title": "Integrações",
+      "loadFailed": "Não foi possível carregar suas integrações.",
+      "columns": {
+        "name": "Integração",
+        "type": "Tipo",
+        "authorization": "Autorização",
+        "status": "Status"
+      },
+      "status": {
+        "connected": "Conectada"
+      },
+      "add": {
+        "label": "Adicionar",
+        "integration": "Adicionar integração",
+        "manage": "Gerenciar integrações"
+      },
+      "open": "Abrir {name}",
+      "empty": {
+        "title": "Nenhuma integração ainda",
+        "description": "Peça ao seu administrador para adicionar uma integração."
+      },
+      "noMatches": {
+        "title": "Nenhuma integração correspondente",
+        "description": "Tente outra pesquisa."
+      }
+    },
+    "plugins": {
+      "loadFailed": "Não foi possível carregar seus plugins.",
+      "filter": {
+        "all": "Todos os plugins"
+      },
+      "empty": {
+        "title": "Nenhum plugin ainda",
+        "description": "Envie um plugin, adicione um marketplace do GitHub ou crie uma habilidade. Cada habilidade é um plugin.",
+        "upload": "Enviar plugin"
+      },
+      "noMatches": {
+        "title": "Nenhum plugin correspondente",
+        "clear": "Mostrar todos os plugins"
+      },
+      "intro": "Um plugin agrupa habilidades e as integrações de que elas precisam. Envie um plugin do Claude Code ou do Codex, adicione um marketplace do GitHub ou adicione uma habilidade. Um plugin que só contém um SKILL.md na raiz fica na aba Habilidades.",
+      "integrations": "{available} de {needed} integrações disponíveis",
+      "nameHeld": "Desativado: {names} usa o mesmo nome de habilidade"
+    },
+    "skillPage": {
+      "title": "Habilidade",
+      "back": "Habilidades",
+      "meta": "{owner} · v{version}{published, select, none {} other { · v{published} está ativa na sua organização}} · atualizada em {updated}",
+      "ownerYou": "por você",
+      "ownerEmail": "por {email}",
+      "ownerYouTitle": "Você",
+      "fromOrganization": "Da biblioteca da organização",
+      "copyLink": "Copiar link",
+      "share": "Compartilhar",
+      "menu": "Mais",
+      "edit": "Editar",
+      "remove": "Remover",
+      "add": "Adicionar",
+      "switch": "Usar {name}",
+      "loadFailed": "Esta habilidade não está disponível para você.",
+      "tabs": {
+        "overview": "Visão geral",
+        "contents": "Conteúdo",
+        "versions": "Versões",
+        "contentsCount": "Conteúdo · {count}"
+      },
+      "overview": {
+        "description": "Descrição",
+        "noDescription": "Sem descrição.",
+        "createdBy": "Criada por",
+        "access": "Acesso",
+        "accessValue": "{access, select, personal {Somente você} private {Somente o proprietário} shared {Compartilhada com pessoas ou grupos} other {Biblioteca da organização}}",
+        "tools": "Integrações e ações",
+        "instructionsOnly": "Só adiciona instruções para o agente"
+      },
+      "backAdmin": "Inventário de habilidades",
+      "contents": {
+        "version": "{name} v{version} · atual",
+        "edit": "Editar",
+        "cancel": "Cancelar",
+        "saveVersion": "Salvar versão",
+        "saving": "Salvando…",
+        "addFile": "Adicionar arquivo",
+        "removeFile": "Remover {name}",
+        "editorLabel": "SKILL.md",
+        "noPreview": "O Onyx mostra apenas o texto do SKILL.md. Este arquivo faz parte da habilidade.",
+        "addedFile": "Salvar versão adiciona este arquivo à habilidade.",
+        "errors": {
+          "frontmatter": "O SKILL.md deve começar com um bloco --- que contenha o nome e a descrição.",
+          "description": "Adicione uma descrição ao bloco --- do SKILL.md.",
+          "name": "O nome deve continuar \"{name}\".",
+          "skillMd": "Edite o SKILL.md no editor. Adicione aqui apenas arquivos de apoio."
+        },
+        "loadFailed": "Não foi possível carregar o conteúdo desta habilidade.",
+        "retry": "Tentar novamente",
+        "reloadFailed": "Não foi possível carregar a versão mais recente. Suas alterações foram mantidas. Tente Recarregar novamente."
+      },
+      "required": {
+        "label": "Obrigatória",
+        "tooltip": "Seu administrador exige esta habilidade, então você não pode desativá-la."
+      }
+    },
+    "integrationPage": {
+      "title": "Integração",
+      "back": "Integrações",
+      "loadFailed": "Esta integração não está disponível para você.",
+      "tabs": {
+        "overview": "Visão geral",
+        "configuration": "Configuração",
+        "actions": "Ações"
+      },
+      "overview": {
+        "description": "Descrição",
+        "noDescription": "Sem descrição.",
+        "type": "Tipo",
+        "signIn": "Login",
+        "url": "URL do servidor",
+        "owner": "Proprietário",
+        "organization": "Organização",
+        "status": "Status",
+        "switch": {
+          "title": "Usar Esta Integração",
+          "description": "Quando ativada, você pode usá-la nos chats e no Craft.",
+          "required": "Seu administrador tornou esta integração obrigatória. Você não pode desativá-la."
+        }
+      },
+      "configuration": {
+        "description": "{mode, select, individual {Sua conexão com esta integração. Só você a usa.} shared {A conta desta integração. Todos com acesso a usam.} other {Esta integração não precisa de login.}}"
+      }
+    },
+    "pluginPage": {
+      "tabs": {
+        "skills": "Habilidades · {count}",
+        "integrations": "Integrações · {count}"
+      }
+    },
+    "search": "Pesquisar"
+  },
+  "scheduledTasks": {
+    "unviewedResults": "Novos resultados",
+    "runStatus": "{status, select, QUEUED {Na fila} RUNNING {Em execução} AWAITING_APPROVAL {Aguardando aprovação} SUCCEEDED {Concluída} FAILED {Falhou} CANCELLED {Cancelada} SKIPPED {Ignorada} other {Desconhecido}}",
+    "taskStatus": "{status, select, ACTIVE {Ativa} other {Pausada}}",
+    "schedule": {
+      "cron": "Cron (UTC): {cron}",
+      "everyMinutes": "{count, plural, one {A cada minuto} other {A cada # minutos}}",
+      "everyHours": "{count, plural, one {A cada hora} other {A cada # horas}}",
+      "everyDays": "{count, plural, one {Todos os dias às {time}} other {A cada # dias às {time}}}",
+      "daily": "Todos os dias às {time}",
+      "weekly": "{days} às {time}"
+    },
+    "list": {
+      "title": "Tarefas agendadas",
+      "description": "Execute um prompt de acordo com um agendamento. Cada execução abre como um chat que você pode ler e continuar.",
+      "search": "Pesquisar tarefas",
+      "new": "Nova tarefa",
+      "never": "Nunca",
+      "notScheduled": "Não agendada",
+      "loadFailed": "Não foi possível carregar suas tarefas agendadas.",
+      "open": "Abrir {name}",
+      "columns": {
+        "name": "Nome",
+        "schedule": "Agendamento",
+        "lastRun": "Última execução",
+        "nextRun": "Próxima execução",
+        "status": "Status"
+      },
+      "empty": {
+        "title": "Nenhuma tarefa agendada ainda",
+        "description": "Crie uma tarefa para executar um prompt de acordo com um agendamento."
+      },
+      "noMatches": {
+        "title": "Nenhuma tarefa correspondente",
+        "description": "Tente outra pesquisa ou outro filtro."
+      },
+      "filter": {
+        "label": "Filtrar tarefas",
+        "all": "Todas as tarefas",
+        "unviewed": "Novos resultados"
+      }
+    },
+    "actions": {
+      "runNow": "Executar uma vez",
+      "pause": "Pausar",
+      "resume": "Retomar",
+      "edit": "Editar",
+      "delete": "Excluir",
+      "menu": "Ações para {name}",
+      "toasts": {
+        "runQueued": "Uma execução de \"{name}\" foi iniciada.",
+        "runFailed": "Não foi possível iniciar a execução.",
+        "resumed": "Tarefa retomada.",
+        "paused": "Tarefa pausada.",
+        "statusFailed": "Não foi possível alterar o status da tarefa.",
+        "deleted": "\"{name}\" excluída.",
+        "deleteFailed": "Não foi possível excluir a tarefa."
+      },
+      "confirmDelete": {
+        "title": "Excluir \"{name}\"?",
+        "description": "A tarefa deixa de ser executada e o histórico de execuções é removido.",
+        "submit": "Excluir"
+      }
+    },
+    "runs": {
+      "label": "Histórico de execuções",
+      "open": "Abrir a execução de {time}",
+      "loading": "Carregando execuções…",
+      "loadFailed": "Não foi possível carregar o histórico de execuções.",
+      "loadMore": "Carregar mais",
+      "markAllViewed": "Marcar tudo como visto",
+      "markAllViewedFailed": "Não foi possível marcar as execuções como vistas. Tente novamente.",
+      "trigger": "{source, select, MANUAL_RUN_NOW {Executar uma vez} other {Agendamento}}",
+      "errorClass": "{errorClass, select, superseded_by_next_fire {Cancelada: a próxima execução começou antes que alguém respondesse à aprovação.} approval_timeout {Cancelada: ninguém respondeu à aprovação em 24 horas.} user_cancelled {Interrompida por você.} agent_permission_required {Uma ação precisava de aprovação.} agent_exception {Falhou: a execução encontrou um erro.} stuck {Falhou: a execução não começou a tempo.} timeout {Falhou: a execução atingiu o limite de uma hora.} other {Falhou: {errorClass}}}",
+      "columns": {
+        "started": "Início",
+        "status": "Status",
+        "duration": "Duração",
+        "trigger": "Gatilho",
+        "detail": "Detalhes"
+      },
+      "closed": {
+        "queued": "Esta execução ainda não começou, então não há chat para abrir.",
+        "skipped": "Esta execução foi ignorada, então não há chat para abrir.",
+        "noChat": "Esta execução não tem um chat para abrir."
+      },
+      "empty": {
+        "title": "Nenhuma execução ainda",
+        "description": "A tarefa adiciona uma execução cada vez que dispara. Use Executar uma vez para iniciar uma agora."
+      }
+    },
+    "detail": {
+      "title": "Tarefa agendada",
+      "back": "Tarefas agendadas",
+      "loadFailed": "Não foi possível carregar esta tarefa agendada.",
+      "tabs": {
+        "runs": "Execuções",
+        "overview": "Visão geral"
+      },
+      "overview": {
+        "prompt": "Prompt",
+        "schedule": "Agendamento",
+        "nextRun": "Próxima execução",
+        "notScheduled": "Não agendada",
+        "lastRun": "Última execução",
+        "never": "Nunca"
+      },
+      "switch": {
+        "title": "Executar conforme o agendamento",
+        "label": "Executar {name} conforme o agendamento"
+      },
+      "menu": "Mais ações"
+    },
+    "editor": {
+      "newTitle": "Nova tarefa agendada",
+      "editTitle": "Editar tarefa agendada",
+      "description": "Cada execução envia o prompt para um novo chat com o agente padrão.",
+      "back": "Voltar",
+      "loadFailed": "Não foi possível carregar esta tarefa agendada.",
+      "save": "Salvar",
+      "saveAndRun": "Salvar e executar agora",
+      "errors": {
+        "nameRequired": "Insira um nome.",
+        "promptRequired": "Insira um prompt."
+      },
+      "toasts": {
+        "created": "Tarefa agendada criada.",
+        "createdAndRun": "Tarefa agendada criada. A primeira execução foi iniciada.",
+        "updated": "Tarefa agendada atualizada.",
+        "saveFailed": "Não foi possível salvar a tarefa agendada."
+      },
+      "fields": {
+        "name": {
+          "label": "Nome",
+          "placeholder": "Por exemplo, resumo semanal de escalonamentos de clientes"
+        },
+        "prompt": {
+          "label": "Prompt",
+          "description": "Cada execução envia esta mensagem para um novo chat.",
+          "placeholder": "Descreva o que fazer em cada execução"
+        },
+        "schedule": {
+          "label": "Agendamento"
+        }
+      }
+    },
+    "banner": {
+      "title": "Execução agendada de {task}",
+      "inFlight": "{status, select, AWAITING_APPROVAL {Esta execução aguarda sua aprovação abaixo.} other {Esta execução está em andamento.}}",
+      "startedAt": "Iniciada {time}",
+      "viewTask": "Ver tarefa"
+    }
+  },
+  "profile": {
+    "workRole": {
+      "marketing": {
+        "label": "Marketing"
+      },
+      "finance": {
+        "label": "Finanças"
+      },
+      "other": {
+        "label": "Outro"
+      },
+      "engineering": {
+        "label": "Engenharia"
+      },
+      "customerSupportSuccess": {
+        "label": "Suporte e sucesso do cliente"
+      },
+      "peopleHr": {
+        "label": "Pessoas e RH"
+      },
+      "dataAnalytics": {
+        "label": "Dados e análise"
+      },
+      "legal": {
+        "label": "Jurídico"
+      },
+      "design": {
+        "label": "Design"
+      },
+      "product": {
+        "label": "Produto"
+      },
+      "operations": {
+        "label": "Operações"
+      },
+      "sales": {
+        "label": "Vendas"
+      },
+      "leadership": {
+        "label": "Liderança"
+      }
+    }
   }
 }

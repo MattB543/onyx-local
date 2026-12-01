@@ -22,17 +22,18 @@ from pydantic import BaseModel, InstanceOf, ValidationError
 from sqlalchemy.orm import Session
 
 from onyx.configs.constants import DEFAULT_PERSONA_ID
-from onyx.db.enums import IntegrationActionPolicyValue
-from onyx.db.integration import list_integration_actions
+from onyx.db.enums import IntegrationActionPolicyValue, PluginInstallationPolicy
+from onyx.db.integration import list_integrations_by_ids
+from onyx.db.integration_access import load_user_integration_states
 from onyx.db.integration_policy import (
     get_chat_session_persona_id,
     get_policy_rows,
     get_session_granted_actions,
-    list_persona_plugin_links,
-    list_plugin_integrations,
+    list_in_flight_task_links,
+    list_persona_integration_links,
 )
 from onyx.db.models import Integration, IntegrationAction
-from onyx.db.plugin_access import load_user_plugin_states
+from onyx.integrations.actions import integration_actions
 from onyx.integrations.models import (
     ActionSettings,
     ApprovalMode,
@@ -55,20 +56,20 @@ STORED_TO_EFFECTIVE: dict[IntegrationActionPolicyValue, EffectivePolicy] = {
     IntegrationActionPolicyValue.BLOCKED: EffectivePolicy.BLOCKED,
 }
 
-_STRICTNESS: dict[EffectivePolicy, int] = {
-    EffectivePolicy.ALLOW: 0,
-    EffectivePolicy.ASK: 1,
-    EffectivePolicy.BLOCKED: 2,
-}
 
-
-class AgentIntegrationLinks(BaseModel):
-    """An integration that plugins of an agent hold, with each such plugin
-    and its agent settings."""
+class AgentIntegration(BaseModel):
+    """An integration that an agent uses for a user, with the settings of
+    the agent for it."""
 
     integration: InstanceOf[Integration]
-    plugin_ids: list[UUID] = []
-    settings: list[ActionSettings | None] = []
+    # The install setting for the user.
+    installation_policy: PluginInstallationPolicy
+    # The settings of the agent link. The default agent uses an integration
+    # with no link; each action then inherits.
+    settings: ActionSettings = ActionSettings()
+    # A task link of a scheduled run: the owner's saved Always allow choices
+    # do not turn its Ask into Allow.
+    task_link: bool = False
 
 
 def parse_action_settings(raw: Mapping[str, object] | None) -> ActionSettings:
@@ -109,7 +110,7 @@ def admin_blocked_actions(db_session: Session, integration_id: int) -> set[str]:
     rows = get_policy_rows(db_session, integration_id, None).admin
     return {
         action.key
-        for action in list_integration_actions(integration_id, db_session)
+        for action in integration_actions(integration_id, db_session)
         if admin_policy(rows, action.key, action) is EffectivePolicy.BLOCKED
     }
 
@@ -136,22 +137,18 @@ def decide_action_policy(
     rows: PolicyRows,
     *,
     users_can_save_always_allow: bool,
-    links: Sequence[ActionSettings],
+    link: ActionSettings | None,
     granted: bool,
     approval_mode: ApprovalMode,
 ) -> EffectivePolicy:
     """The policy of one action from the loaded values. ``action`` is None
-    for a key with no stored action. ``links`` are the settings of each link
-    that holds the integration; the strictest link wins, and no link
-    blocks."""
-    if not links:
+    for a key with no stored action. ``link`` is the settings of the agent or
+    task link of the integration; None (no link) blocks."""
+    if link is None:
         return EffectivePolicy.BLOCKED
     admin = admin_policy(rows.admin, key, action)
     locked = admin is EffectivePolicy.BLOCKED or not users_can_save_always_allow
-    policy = max(
-        (_with_link(admin, locked, link.value_for(key)) for link in links),
-        key=_STRICTNESS.__getitem__,
-    )
+    policy = _with_link(admin, locked, link.value_for(key))
 
     if policy is EffectivePolicy.ASK and not locked:
         user_value = rows.user.get(key, rows.user.get(DEFAULT_ACTION_KEY))
@@ -175,7 +172,7 @@ def resolve_action_policies(
     actions: Sequence[IntegrationAction],
     action_keys: Collection[str],
     user_id: UUID | None,
-    link_settings: Sequence[ActionSettings | None],
+    link_settings: ActionSettings | None,
     approval_mode: ApprovalMode,
     chat_session_id: UUID | None,
     policy_rows: PolicyRows | None = None,
@@ -184,11 +181,11 @@ def resolve_action_policies(
     """The policy of each action in ``action_keys`` for one run. ``actions``
     are the stored actions of the integration. ``user_id`` is the acting
     user (None for a caller with no user). ``link_settings`` are the
-    settings of each agent or task link that holds the integration: None
-    inherits each action, and an empty list blocks each action."""
+    settings of the agent or task link of the integration: empty settings
+    inherit each action, and None (no link) blocks each action."""
     if not action_keys:
         return {}
-    if not link_settings:
+    if link_settings is None:
         return dict.fromkeys(action_keys, EffectivePolicy.BLOCKED)
     by_key = {action.key: action for action in actions}
     rows = (
@@ -205,14 +202,13 @@ def resolve_action_policies(
             else set()
         )
     )
-    links = [settings or ActionSettings() for settings in link_settings]
     return {
         key: decide_action_policy(
             key,
             by_key.get(key),
             rows,
             users_can_save_always_allow=integration.users_can_save_always_allow,
-            links=links,
+            link=link_settings,
             granted=key in granted,
             approval_mode=approval_mode,
         )
@@ -220,62 +216,128 @@ def resolve_action_policies(
     }
 
 
-def agent_plugin_settings(
-    db_session: Session,
-    user_id: UUID,
-    persona_id: int,
-    links: Mapping[UUID, ActionSettings],
-    *,
-    published_only: bool = False,
-) -> dict[UUID, ActionSettings | None]:
-    """The plugins whose integrations a chat of the agent uses, with the
-    settings of the agent for each. The default agent uses each plugin the
-    user runs; another agent uses each linked plugin the user can see.
-    ``published_only`` keeps only the Organization library."""
-    states = load_user_plugin_states(
-        [user_id],
-        db_session,
-        plugin_ids=None if persona_id == DEFAULT_PERSONA_ID else list(links),
-    )
-    if published_only:
-        states = [state for state in states if state.published]
-    if persona_id == DEFAULT_PERSONA_ID:
-        return {
-            state.plugin_id: links.get(state.plugin_id)
-            for state in states
-            if state.enabled
-        }
-    visible = {state.plugin_id for state in states}
-    return {
-        plugin_id: settings
-        for plugin_id, settings in links.items()
-        if plugin_id in visible
-    }
-
-
 def agent_link_settings_by_integration(
     db_session: Session,
     user_id: UUID,
     persona_id: int,
-    links: Mapping[UUID, ActionSettings],
+    links: Mapping[int, ActionSettings],
     *,
-    published_only: bool = False,
-) -> dict[int, AgentIntegrationLinks]:
-    """Each integration that a plugin from ``agent_plugin_settings`` holds,
-    with the agent settings of each such plugin, in integration order."""
-    settings_by_plugin = agent_plugin_settings(
-        db_session, user_id, persona_id, links, published_only=published_only
+    for_everyone_only: bool = False,
+) -> dict[int, AgentIntegration]:
+    """Each integration that a chat of the agent uses for the user, in
+    integration order, with the settings of the agent for it. ``links`` are
+    the settings of the agent links by integration id. The default agent uses
+    each integration that the user turned on; a link only gives it settings.
+    Another agent uses each integration of its links that the user has
+    access to: the user's on/off choice does not apply. ``for_everyone_only``
+    keeps only the integrations that each user has."""
+    return linked_integrations(
+        db_session,
+        user_id,
+        links,
+        all_turned_on=persona_id == DEFAULT_PERSONA_ID,
+        for_everyone_only=for_everyone_only,
     )
-    by_integration: dict[int, AgentIntegrationLinks] = {}
-    for plugin_id, integration in list_plugin_integrations(
-        db_session, list(settings_by_plugin)
-    ):
-        held = by_integration.setdefault(
-            integration.id, AgentIntegrationLinks(integration=integration)
+
+
+def linked_integrations(
+    db_session: Session,
+    user_id: UUID,
+    links: Mapping[int, ActionSettings],
+    *,
+    all_turned_on: bool,
+    for_everyone_only: bool = False,
+    task_link: bool = False,
+) -> dict[int, AgentIntegration]:
+    """``all_turned_on``: each integration the user turned on, with the
+    settings of its link. Otherwise each linked integration the user has
+    access to, turned on or not."""
+    states = {
+        state.integration_id: state
+        for state in load_user_integration_states(
+            [user_id], db_session, None if all_turned_on else list(links)
         )
-        held.plugin_ids.append(plugin_id)
-        held.settings.append(settings_by_plugin[plugin_id])
-    return by_integration
+        if (state.turned_on or not all_turned_on)
+        and (state.for_everyone or not for_everyone_only)
+    }
+    return {
+        integration.id: AgentIntegration(
+            integration=integration,
+            installation_policy=states[integration.id].installation_policy,
+            settings=links.get(integration.id, ActionSettings()),
+            task_link=task_link,
+        )
+        for integration in list_integrations_by_ids(list(states), db_session)
+    }
+
+
+def agent_integration_ids(
+    db_session: Session,
+    user_id: UUID,
+    persona_id: int,
+    links: Mapping[int, ActionSettings],
+    *,
+    for_everyone_only: bool = False,
+) -> list[int]:
+    """The ids of the integrations of ``agent_link_settings_by_integration``,
+    in order. Tool options name an integration by its id."""
+    return sorted(
+        agent_link_settings_by_integration(
+            db_session,
+            user_id,
+            persona_id,
+            links,
+            for_everyone_only=for_everyone_only,
+        )
+    )
+
+
+def chat_integrations(
+    db_session: Session,
+    user_id: UUID,
+    persona_id: int,
+    persona_links: Mapping[int, ActionSettings],
+    chat_session_id: UUID | None,
+    *,
+    for_everyone_only: bool = False,
+) -> dict[int, AgentIntegration]:
+    """The integrations a chat can use. While a scheduled run is in flight in
+    the chat, these are the task's integrations with the task's settings.
+    The task's authority ends with the run; later turns use the agent."""
+    task_links = (
+        list_in_flight_task_links(db_session, chat_session_id)
+        if chat_session_id is not None
+        else None
+    )
+    if task_links is not None:
+        return linked_integrations(
+            db_session,
+            user_id,
+            {
+                link.integration_id: parse_action_settings(link.action_settings)
+                for link in task_links
+            },
+            all_turned_on=False,
+            for_everyone_only=for_everyone_only,
+            task_link=True,
+        )
+    return agent_link_settings_by_integration(
+        db_session,
+        user_id,
+        persona_id,
+        persona_links,
+        for_everyone_only=for_everyone_only,
+    )
+
+
+def persona_link_settings(
+    db_session: Session, persona_id: int
+) -> dict[int, ActionSettings]:
+    """The settings of each integration link of the agent."""
+    return {
+        link.integration_id: parse_action_settings(link.action_settings)
+        for link in list_persona_integration_links(db_session, persona_id)
+    }
 
 
 def resolve_chat_action_policy(
@@ -288,19 +350,16 @@ def resolve_chat_action_policy(
 ) -> EffectivePolicy:
     """The current policy of one action for the agent of a chat, before the
     chat grants. The approval check uses it to see that an action is not
-    Blocked now. It reads the plugins that chat tool construction reads, so
-    a plugin the user cannot use does not change the result, and an action
-    that no such plugin holds is Blocked."""
+    Blocked now. It reads the integrations that chat tool construction reads,
+    so an integration the user cannot use on the agent is Blocked."""
     persona_id = get_chat_session_persona_id(db_session, chat_session_id)
     held = (
-        agent_link_settings_by_integration(
+        chat_integrations(
             db_session,
             user_id,
             persona_id,
-            {
-                link.plugin_id: parse_action_settings(link.action_settings)
-                for link in list_persona_plugin_links(db_session, persona_id)
-            },
+            persona_link_settings(db_session, persona_id),
+            chat_session_id,
         ).get(integration.id)
         if persona_id is not None
         else None
@@ -308,10 +367,10 @@ def resolve_chat_action_policy(
     return resolve_action_policies(
         db_session,
         integration=integration,
-        actions=list_integration_actions(integration.id, db_session),
+        actions=integration_actions(integration.id, db_session),
         action_keys=[action_key],
-        user_id=user_id,
-        link_settings=held.settings if held is not None else [],
+        user_id=None if held is not None and held.task_link else user_id,
+        link_settings=held.settings if held is not None else None,
         approval_mode=ApprovalMode.INTERACTIVE,
         chat_session_id=None,
     )[action_key]

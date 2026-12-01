@@ -78,7 +78,7 @@ from tests.external_dependency_unit.code_mode_helpers import (
 )
 from tests.external_dependency_unit.conftest import MakeTestUser
 from tests.external_dependency_unit.integration_helpers import (
-    hold_in_plugin,
+    give_access,
     link_persona,
     make_mcp_integration,
     set_policy,
@@ -211,7 +211,8 @@ def _persona_with_mcp_tool(
             "required": ["result"],
         },
     )
-    plugin = hold_in_plugin(db_session, [integration])
+    integration.description = "Greets people by name.\nSends no email."
+    give_access(db_session, [integration])
     persona = Persona(
         name=f"Code Mode Persona {uuid4().hex[:8]}",
         description="Persona with one MCP tool",
@@ -229,7 +230,7 @@ def _persona_with_mcp_tool(
     )
     db_session.add(persona)
     db_session.flush()
-    link_persona(db_session, persona.id, plugin.id)
+    link_persona(db_session, persona.id, integration.id)
     # These tests run programs, not approvals, so the tools run without asking.
     for name in tool_names:
         set_policy(db_session, integration.id, name, IntegrationActionPolicyValue.ALLOW)
@@ -1132,13 +1133,18 @@ def test_a_program_finds_a_deferred_mcp_function_with_tool_search(
     )
     assert final_answer(send(chat_session.id, user, llm, "Say hi.")) == "Found it."
 
-    # MCP functions are deferred: the description names their group, not the stub.
+    # MCP functions are deferred: the description lists their namespace with
+    # the first line of the integration's description, not the stub.
     [description] = [
         tool["function"]["description"]
         for tool in llm.requests[0]["tools"]
         if tool["function"]["name"] == "execute_code"
     ]
-    assert f"the tool group `{namespace}`" in description
+    assert (
+        f"call each by the name in its stub):\n  - {namespace}: Greets people "
+        "by name.\n" in description
+    )
+    assert "Sends no email." not in description
     assert f"{namespace}__hello" not in description
 
     text = last_tool_text(llm, "find")

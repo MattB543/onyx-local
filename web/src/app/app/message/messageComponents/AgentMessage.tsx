@@ -20,9 +20,13 @@ import { FullChatState } from "@/app/app/message/messageComponents/types";
 import { FeedbackType } from "@/app/app/types";
 import { Section } from "@opal/layouts";
 import { HumanMessageBubble } from "@/app/app/message/HumanMessage";
-import type { TurnGroup } from "@/lib/timeline/chat/transformers";
+import type {
+  TransformedStep,
+  TurnGroup,
+} from "@/lib/timeline/chat/transformers";
 import type {
   GroupedPacket,
+  PlacedImage,
   PlacedPublishedFile,
 } from "@/lib/timeline/chat/hooks/packetProcessor";
 import { handleCopy } from "@/app/app/message/copyingUtils";
@@ -43,8 +47,10 @@ import { LlmDescriptor, LlmManager } from "@/lib/hooks";
 import { Message } from "@/app/app/types";
 import { Text } from "@opal/components";
 import { AgentTimeline } from "@/lib/timeline/chat/AgentTimeline";
+import { responseCursorItem } from "@/lib/timeline/components/ResponseCursor";
 import {
   Response,
+  ResponseCursorScope,
   type ResponseItem,
 } from "@/lib/timeline/components/Response";
 import { useVoiceMode } from "@/providers/VoiceModeProvider";
@@ -90,7 +96,7 @@ interface ResponseSection {
   /** Text that a later step of this section follows. */
   interimGroups: GroupedPacket[];
   displayGroups: GroupedPacket[];
-  images: GeneratedImage[];
+  images: PlacedImage[];
   publishedFiles: PlacedPublishedFile[];
   authErrors: AuthError[];
   toolRequests: ToolRequestRecord[];
@@ -552,127 +558,184 @@ const AgentMessage = React.memo(function AgentMessage({
   let nextAnswerRef = 0;
 
   return (
-    <div
-      className="flex flex-col gap-3"
-      data-testid={isComplete ? "onyx-ai-message" : undefined}
+    // One cursor for the whole turn, across its sections. It stays until the
+    // answer has finished, and hides while the turn waits for the user to
+    // approve a tool call or answer a question.
+    <ResponseCursorScope
+      working={!isComplete}
+      hidden={toolRequests.awaiting !== null}
     >
-      {sections.map((section, sectionIndex) => {
-        const isLastSection = sectionIndex === sections.length - 1;
-        return (
-          <React.Fragment key={section.userMessage?.id ?? "initial"}>
-            {section.userMessage && (
-              <Section height="fit" alignItems="end" gap={0}>
-                <HumanMessageBubble
-                  content={section.userMessage.message}
-                  mentions={section.userMessage.mentions}
-                />
-              </Section>
-            )}
+      <div
+        className="flex flex-col gap-3"
+        data-testid={isComplete ? "onyx-ai-message" : undefined}
+      >
+        {sections.map((section, sectionIndex) => {
+          const isLastSection = sectionIndex === sections.length - 1;
+          const ended = !isLastSection || isComplete;
+          const sectionSegments = buildSectionSegments(
+            section,
+            toolTurnGroups,
+            ended
+          );
+          return (
+            <React.Fragment key={section.userMessage?.id ?? "initial"}>
+              {section.userMessage && (
+                <Section height="fit" alignItems="end" gap={0}>
+                  <HumanMessageBubble
+                    content={section.userMessage.message}
+                    mentions={section.userMessage.mentions}
+                  />
+                </Section>
+              )}
 
-            <Response
-              items={[
-                ...buildSectionSegments(section, toolTurnGroups).map(
-                  (segment, index, segments): ResponseItem => {
-                    switch (segment.kind) {
-                      case "text": {
-                        const textIndex = nextAnswerRef++;
-                        const { group } = segment;
-                        return {
-                          kind: "text",
-                          key: `text-${segment.key}`,
-                          node: (
-                            <div
-                              ref={(element) => {
-                                answerRefs.current[textIndex] = element;
-                              }}
-                              className="overflow-x-visible focus:outline-hidden select-text cursor-text"
-                              onCopy={(e) => {
-                                handleCopy(e, { current: e.currentTarget });
-                              }}
-                            >
-                              <RendererComponent
-                                packets={group.packets}
-                                nestedCalls={group.nestedCalls}
-                                streamPackets={group.streamPackets}
-                                chatState={effectiveChatState}
-                                messageNodeId={nodeId}
-                                hasTimelineThinking={
-                                  section.toolGroups.length > 0
-                                }
-                                onComplete={() => {
-                                  // The hook checks finalAnswerComing itself.
-                                  if (group === lastAnswerGroup)
-                                    onRenderComplete();
+              <Response
+                items={[
+                  ...sectionSegments
+                    .map((segment, index, segments): ResponseItem | null => {
+                      switch (segment.kind) {
+                        case "text": {
+                          const textIndex = nextAnswerRef++;
+                          const { group } = segment;
+                          return {
+                            kind: "text",
+                            key: `text-${segment.key}`,
+                            node: (
+                              <div
+                                ref={(element) => {
+                                  answerRefs.current[textIndex] = element;
                                 }}
-                                restoredTextLength={visibleGroups.get(
-                                  segment.key
-                                )}
-                                animate={!stopPacketSeen && isLastSection}
-                                stopPacketSeen={stopPacketSeen}
-                                stopReason={stopReason}
+                                className="overflow-x-visible focus:outline-hidden select-text cursor-text"
+                                onCopy={(e) => {
+                                  handleCopy(e, { current: e.currentTarget });
+                                }}
                               >
-                                {(results) => (
-                                  <>
-                                    {results.map((r, i) => (
-                                      <div key={i}>{r.content}</div>
-                                    ))}
-                                  </>
-                                )}
-                              </RendererComponent>
-                            </div>
-                          ),
-                        };
-                      }
-                      case "record":
-                        return {
-                          kind: "card",
-                          key:
-                            segment.record.kind === "approval"
-                              ? segment.record.request.approval_id
-                              : segment.record.request.question_request_id,
-                          node:
-                            segment.record.kind === "approval" ? (
-                              <ToolApprovalCard approval={segment.record} />
-                            ) : (
-                              <ToolQuestionCard question={segment.record} />
+                                <RendererComponent
+                                  packets={group.packets}
+                                  nestedCalls={group.nestedCalls}
+                                  chatState={effectiveChatState}
+                                  messageNodeId={nodeId}
+                                  hasTimelineThinking={
+                                    section.toolGroups.length > 0
+                                  }
+                                  onComplete={() => {
+                                    // The hook checks finalAnswerComing itself.
+                                    if (group === lastAnswerGroup)
+                                      onRenderComplete();
+                                  }}
+                                  restoredTextLength={visibleGroups.get(
+                                    segment.key
+                                  )}
+                                  animate={!stopPacketSeen && isLastSection}
+                                  stopPacketSeen={stopPacketSeen}
+                                  stopReason={stopReason}
+                                >
+                                  {(results) => (
+                                    <>
+                                      {results.map((r, i) => (
+                                        <div key={i}>{r.content}</div>
+                                      ))}
+                                    </>
+                                  )}
+                                </RendererComponent>
+                              </div>
                             ),
-                        };
-                      case "extras":
-                        return {
-                          kind: "card",
-                          key: "extras",
-                          node: (
-                            <div className="flex flex-col gap-3">
-                              {/* Generated images lead the answer. */}
-                              {section.images.length > 0 && (
-                                <GeneratedImageGrid images={section.images} />
-                              )}
-                              {section.authErrors.map((authError, i) => (
-                                <CustomToolAuthCard
-                                  key={`auth-error-${i}`}
-                                  toolName={authError.toolName}
-                                  toolId={authError.toolId}
+                          };
+                        }
+                        case "record":
+                          return {
+                            kind: "card",
+                            key:
+                              segment.record.kind === "approval"
+                                ? segment.record.request.approval_id
+                                : segment.record.request.question_request_id,
+                            node:
+                              segment.record.kind === "approval" ? (
+                                <ToolApprovalCard approval={segment.record} />
+                              ) : (
+                                <ToolQuestionCard question={segment.record} />
+                              ),
+                          };
+                        case "images":
+                          return {
+                            kind: "card",
+                            key: segment.key,
+                            node: (
+                              <GeneratedImageGrid images={segment.images} />
+                            ),
+                          };
+                        case "extras":
+                          return {
+                            kind: "card",
+                            key: "extras",
+                            node: (
+                              <div className="flex flex-col gap-3">
+                                {section.authErrors.map((authError, i) => (
+                                  <CustomToolAuthCard
+                                    key={`auth-error-${i}`}
+                                    toolName={authError.toolName}
+                                    toolId={authError.toolId}
+                                  />
+                                ))}
+                              </div>
+                            ),
+                          };
+                        case "files":
+                          return {
+                            kind: "card",
+                            key: "files",
+                            node: (
+                              <PublishedFileCards
+                                files={section.publishedFiles}
+                              />
+                            ),
+                          };
+                        case "run": {
+                          const awaitingUser = isLastSection
+                            ? toolRequests.awaiting
+                            : null;
+                          // Before its first step, a working response shows
+                          // the cursor, as in Craft. A wait for the user and a
+                          // running program keep their card.
+                          if (
+                            segment.turnGroups.length === 0 &&
+                            awaitingUser === null &&
+                            !(isLastSection && codeModeWorking)
+                          ) {
+                            // After images, the trailing cursor is the one.
+                            const working =
+                              isLastSection &&
+                              !stopPacketSeen &&
+                              !segments.some((s) => s.kind === "text") &&
+                              !endsWithRun(segments);
+                            return working ? responseCursorItem() : null;
+                          }
+                          const isLiveRun =
+                            segments.findLastIndex((s) => s.kind === "run") ===
+                            index;
+                          if (!isLiveRun) {
+                            // A run that text follows has settled. A run that
+                            // an image split off can still have a running
+                            // parallel step, which keeps its own status; only
+                            // the live run's header works.
+                            const settled =
+                              !isLastSection ||
+                              segments
+                                .slice(index + 1)
+                                .some((s) => s.kind === "text");
+                            return {
+                              kind: "run",
+                              key: `run-${segment.key}`,
+                              node: (
+                                <AgentTimeline
+                                  turnGroups={segment.turnGroups}
+                                  chatState={effectiveChatState}
+                                  stopPacketSeen={stopPacketSeen || settled}
+                                  hasDisplayContent
+                                  finalAnswerComing
                                 />
-                              ))}
-                            </div>
-                          ),
-                        };
-                      case "files":
-                        return {
-                          kind: "card",
-                          key: "files",
-                          node: (
-                            <PublishedFileCards
-                              files={section.publishedFiles}
-                            />
-                          ),
-                        };
-                      case "run": {
-                        const isLiveRun =
-                          segments.findLastIndex((s) => s.kind === "run") ===
-                          index;
-                        if (!isLiveRun) {
-                          // A run that text follows has settled.
+                              ),
+                            };
+                          }
                           return {
                             kind: "run",
                             key: `run-${segment.key}`,
@@ -680,95 +743,111 @@ const AgentMessage = React.memo(function AgentMessage({
                               <AgentTimeline
                                 turnGroups={segment.turnGroups}
                                 chatState={effectiveChatState}
-                                stopPacketSeen
-                                hasDisplayContent
-                                finalAnswerComing
+                                stopPacketSeen={
+                                  stopPacketSeen || !isLastSection
+                                }
+                                stopReason={
+                                  isLastSection ? stopReason : undefined
+                                }
+                                // The empty run of a text-only section comes after
+                                // the text, which still counts.
+                                hasDisplayContent={(segment.turnGroups
+                                  .length === 0
+                                  ? segments
+                                  : segments.slice(index + 1)
+                                ).some((s) => s.kind === "text")}
+                                processingDurationSeconds={
+                                  processingDurationSeconds
+                                }
+                                finalAnswerComing={
+                                  !isLastSection || pacedFinalAnswerComing
+                                }
+                                toolProcessingDuration={toolProcessingDuration}
+                                codeModeWorking={
+                                  isLastSection && codeModeWorking
+                                }
+                                awaitingUser={awaitingUser}
                               />
                             ),
                           };
                         }
-                        return {
-                          kind: "run",
-                          key: `run-${segment.key}`,
-                          node: (
-                            <AgentTimeline
-                              turnGroups={segment.turnGroups}
-                              chatState={effectiveChatState}
-                              stopPacketSeen={stopPacketSeen || !isLastSection}
-                              stopReason={
-                                isLastSection ? stopReason : undefined
-                              }
-                              // The empty run of a text-only section comes after
-                              // the text, which still counts.
-                              hasDisplayContent={(segment.turnGroups.length ===
-                              0
-                                ? segments
-                                : segments.slice(index + 1)
-                              ).some((s) => s.kind === "text")}
-                              processingDurationSeconds={
-                                processingDurationSeconds
-                              }
-                              generatedImageCount={section.images.length}
-                              finalAnswerComing={
-                                !isLastSection || pacedFinalAnswerComing
-                              }
-                              toolProcessingDuration={toolProcessingDuration}
-                              codeModeWorking={isLastSection && codeModeWorking}
-                              awaitingUser={
-                                isLastSection ? toolRequests.awaiting : null
-                              }
-                            />
-                          ),
-                        };
                       }
-                    }
-                  }
-                ),
-                ...statusLines(isLastSection),
-              ]}
-            />
-          </React.Fragment>
-        );
-      })}
+                    })
+                    .filter((item): item is ResponseItem => item !== null),
+                  ...(isLastSection &&
+                  !stopPacketSeen &&
+                  toolRequests.awaiting === null &&
+                  endsWithRun(sectionSegments)
+                    ? [responseCursorItem()]
+                    : []),
+                  ...statusLines(isLastSection),
+                ]}
+              />
+            </React.Fragment>
+          );
+        })}
 
-      {/* Feedback buttons - only show when streaming and rendering complete */}
-      {isComplete && !hideFooter && (
-        <MessageToolbar
-          nodeId={nodeId}
-          messageId={messageId}
-          includeMessageSwitcher={includeMessageSwitcher}
-          currentMessageInd={currentMessageInd}
-          otherMessagesCanSwitchTo={otherMessagesCanSwitchTo}
-          getPreviousMessage={getPreviousMessage}
-          getNextMessage={getNextMessage}
-          onMessageSelection={onMessageSelection}
-          rawPackets={rawPackets}
-          answerRefs={answerRefs}
-          currentFeedback={currentFeedback}
-          onRegenerate={onRegenerate}
-          parentMessage={parentMessage}
-          llmManager={llmManager}
-          onBranch={onBranch}
-          currentModelName={chatState.overriddenModel}
-          currentModelProvider={chatState.overriddenModelProvider}
-          citations={citations}
-          documentMap={documentMap}
-        />
-      )}
-    </div>
+        {/* Feedback buttons - only show when streaming and rendering complete */}
+        {isComplete && !hideFooter && (
+          <MessageToolbar
+            nodeId={nodeId}
+            messageId={messageId}
+            includeMessageSwitcher={includeMessageSwitcher}
+            currentMessageInd={currentMessageInd}
+            otherMessagesCanSwitchTo={otherMessagesCanSwitchTo}
+            getPreviousMessage={getPreviousMessage}
+            getNextMessage={getNextMessage}
+            onMessageSelection={onMessageSelection}
+            rawPackets={rawPackets}
+            answerRefs={answerRefs}
+            currentFeedback={currentFeedback}
+            onRegenerate={onRegenerate}
+            parentMessage={parentMessage}
+            llmManager={llmManager}
+            onBranch={onBranch}
+            currentModelName={chatState.overriddenModel}
+            currentModelProvider={chatState.overriddenModelProvider}
+            citations={citations}
+            documentMap={documentMap}
+          />
+        )}
+      </div>
+    </ResponseCursorScope>
   );
 }, arePropsEqual);
 
 export default AgentMessage;
+
+/**
+ * The section ends with a run, or with the images a run's last step made:
+ * the turn's cursor waits under them, while the steps run and until what
+ * comes next. Its slot stays as an image arrives, so it moves down with the
+ * image instead of fading out over it.
+ */
+function endsWithRun(segments: SectionSegment[]): boolean {
+  // Auth cards that arrive before the answer sit after the run; the run
+  // still ends the section, so the cursor keeps its slot under them.
+  // An empty run renders nothing once text or images precede it.
+  const last = segments.findLast(
+    (s) =>
+      s.kind !== "extras" && !(s.kind === "run" && s.turnGroups.length === 0)
+  );
+  return (
+    last?.kind === "images" ||
+    (last?.kind === "run" && last.turnGroups.length > 0)
+  );
+}
 
 type SectionSegment =
   | { kind: "run"; key: string; turnGroups: TurnGroup[] }
   | { kind: "text"; key: string; group: GroupedPacket }
   /** An approval or a question card. */
   | { kind: "record"; record: ToolRequestRecord }
-  /** Generated images and auth cards, which lead the section's answer. */
+  /** The images that one turn's image step generated, right after it. */
+  | { kind: "images"; key: string; images: GeneratedImage[] }
+  /** Auth cards, which lead the section's answer. */
   | { kind: "extras" }
-  /** Files from every publish_files call, which follow the section's answer. */
+  /** Files from every publish_files call, after the ended section's answer. */
   | { kind: "files" };
 
 /** The packet turn of a timeline turn; code mode renumbers timeline turns. */
@@ -782,15 +861,20 @@ const LIVE_RUN_KEY = "live";
 
 /**
  * Lays out one response section the way Craft lays out a turn: steps, text,
- * and approval and question cards in arrival (turn) order. Consecutive steps
- * form one run. Text between steps shows once every earlier step of the
+ * generated images, and approval and question cards in arrival (turn) order.
+ * Consecutive steps form one run; an image ends its step's run, so it shows
+ * exactly where it was generated. Text between steps shows once every earlier step of the
  * section is revealed, so it never appears ahead of the steps before it; an
  * earlier section's steps never gate it. The last run holds the live header;
- * a section with no run gets an empty one for the waiting state.
+ * a section with no run gets an empty one, which shows the cursor while the
+ * response works, and a card while a program runs or it waits for the user.
+ * The files that the section published show last, once it `ended`: its
+ * response stopped and its answer rendered, or a later section began.
  */
 function buildSectionSegments(
   section: ResponseSection,
-  allTurnGroups: TurnGroup[]
+  allTurnGroups: TurnGroup[],
+  ended: boolean
 ): SectionSegment[] {
   const revealed = new Set(
     section.toolGroups.flatMap((group) => group.steps.map((step) => step.key))
@@ -804,25 +888,57 @@ function buildSectionSegments(
     )
   );
 
-  // At one turn, a step comes before its text, and text before its card.
+  // Each image follows the step that made it: a direct call's step is keyed
+  // by its turn and tab, a code mode program's call by the program's key and
+  // the call's sub-turn. An image whose step is not shown yet follows its
+  // turn instead.
+  const stepKeys = new Set(
+    section.toolGroups.flatMap((group) => group.steps.map((step) => step.key))
+  );
+  const imagesByStep = new Map<string, GeneratedImage[]>();
+  const imagesByTurn = new Map<number, GeneratedImage[]>();
+  for (const image of section.images) {
+    const callKey = getToolKey(image.turnIndex, image.tabIndex);
+    const stepKey =
+      image.subTurnIndex === null
+        ? callKey
+        : `${callKey}-${image.subTurnIndex}`;
+    if (stepKeys.has(stepKey)) {
+      imagesByStep.set(stepKey, [...(imagesByStep.get(stepKey) ?? []), image]);
+    } else {
+      imagesByTurn.set(image.turnIndex, [
+        ...(imagesByTurn.get(image.turnIndex) ?? []),
+        image,
+      ]);
+    }
+  }
+
+  // At one turn, a step comes before its images, then its text, then its
+  // card.
   type Item =
     | { turn: number; rank: 0; group: TurnGroup }
-    | { turn: number; rank: 1; text: GroupedPacket }
-    | { turn: number; rank: 2; record: ToolRequestRecord };
+    | { turn: number; rank: 1; images: GeneratedImage[] }
+    | { turn: number; rank: 2; text: GroupedPacket }
+    | { turn: number; rank: 3; record: ToolRequestRecord };
   const items: Item[] = [
     ...section.toolGroups.map((group) => ({
       turn: packetTurn(group),
       rank: 0 as const,
       group,
     })),
+    ...Array.from(imagesByTurn, ([turn, images]) => ({
+      turn,
+      rank: 1 as const,
+      images,
+    })),
     ...[...interim, ...section.displayGroups].map((text) => ({
       turn: text.turn_index,
-      rank: 1 as const,
+      rank: 2 as const,
       text,
     })),
     ...section.toolRequests.map((record) => ({
       turn: record.turnIndex,
-      rank: 2 as const,
+      rank: 3 as const,
       record,
     })),
   ].sort((a, b) => a.turn - b.turn || a.rank - b.rank);
@@ -835,25 +951,46 @@ function buildSectionSegments(
         key: getToolKey(item.text.turn_index, item.text.tab_index),
         group: item.text,
       });
+    } else if ("images" in item) {
+      segments.push({
+        kind: "images",
+        key: `images-${item.turn}`,
+        images: item.images,
+      });
     } else if ("record" in item) {
       segments.push({ kind: "record", record: item.record });
     } else {
-      const last = segments[segments.length - 1];
-      if (last?.kind === "run") last.turnGroups.push(item.group);
-      else
-        segments.push({
-          kind: "run",
-          // The first run keeps the waiting card's key, so "Thinking..."
-          // becomes that run's card instead of being replaced by a new one.
-          key: segments.some((s) => s.kind === "run")
-            ? (item.group.steps[0]?.key ?? String(item.turn))
-            : LIVE_RUN_KEY,
-          turnGroups: [item.group],
-        });
+      const pushRun = (group: TurnGroup) => {
+        const last = segments[segments.length - 1];
+        if (last?.kind === "run") last.turnGroups.push(group);
+        else
+          segments.push({
+            kind: "run",
+            // The first run keeps the waiting card's key, so a wait for the
+            // user becomes that run's card instead of being replaced by a
+            // new one.
+            key: segments.some((s) => s.kind === "run")
+              ? (group.steps[0]?.key ?? String(item.turn))
+              : LIVE_RUN_KEY,
+            turnGroups: [group],
+          });
+      };
+      // A step that made images ends its run there: its images follow it,
+      // and the group's later steps start a new run.
+      let steps: TransformedStep[] = [];
+      for (const step of item.group.steps) {
+        steps.push(step);
+        const images = imagesByStep.get(step.key);
+        if (images === undefined) continue;
+        pushRun({ ...item.group, steps });
+        segments.push({ kind: "images", key: `images-${step.key}`, images });
+        steps = [];
+      }
+      if (steps.length > 0) pushRun({ ...item.group, steps });
     }
   }
 
-  if (section.images.length > 0 || section.authErrors.length > 0) {
+  if (section.authErrors.length > 0) {
     // The extras lead the answer: the text after the last run.
     const lastRun = segments.findLastIndex((s) => s.kind === "run");
     const answer = segments.findIndex(
@@ -866,7 +1003,7 @@ function buildSectionSegments(
   if (!segments.some((s) => s.kind === "run")) {
     segments.push({ kind: "run", key: LIVE_RUN_KEY, turnGroups: [] });
   }
-  if (section.publishedFiles.length > 0) {
+  if (ended && section.publishedFiles.length > 0) {
     segments.push({ kind: "files" });
   }
   return segments;

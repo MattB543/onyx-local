@@ -29,7 +29,6 @@ export function useAdminNavLabels(): Record<AdminNavItemId, string> {
       craftPreferences: t("adminNav.items.craftPreferences.label"),
       customAnalytics: t("adminNav.items.customAnalytics.label"),
       agents: t("adminNav.items.agents.label"),
-      plugins: t("adminNav.items.plugins.label"),
       integrations: t("adminNav.items.integrations.label"),
       indexingStatus: t("adminNav.items.indexingStatus.label"),
       connectors: t("adminNav.items.connectors.label"),
@@ -52,6 +51,7 @@ export function useAdminNavLabels(): Record<AdminNavItemId, string> {
       queryHistory: t("adminNav.items.queryHistory.label"),
       tracing: t("adminNav.items.tracing.label"),
       exportLogs: t("adminNav.items.exportLogs.label"),
+      serviceStatus: t("adminNav.items.serviceStatus.label"),
       upgradePlan: t("adminNav.items.upgradePlan.label"),
     }),
     [t]

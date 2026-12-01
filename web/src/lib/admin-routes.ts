@@ -13,6 +13,7 @@ import {
   SvgClipboard,
   SvgCpu,
   SvgDownload,
+  SvgHardDrive,
   SvgEmpty,
   SvgFileText,
   SvgFiles,
@@ -233,12 +234,12 @@ export const ADMIN_ROUTES = {
     requiredTier: null,
     visibleWhen: null,
   },
-  PLUGINS: {
-    path: "/admin/plugins",
-    icon: SvgPlug,
-    title: "Plugins",
-    sidebarLabel: "Plugins",
-    requiredPermission: Permission.MANAGE_ACTIONS,
+  SKILLS: {
+    path: "/admin/skills",
+    icon: SvgBlocks,
+    title: "Skills",
+    sidebarLabel: "Skills",
+    requiredPermission: Permission.FULL_ADMIN_PANEL_ACCESS,
     section: "Agents & Plugins",
     requiredTier: null,
     visibleWhen: null,
@@ -252,16 +253,6 @@ export const ADMIN_ROUTES = {
     section: "Agents & Plugins",
     requiredTier: null,
     visibleWhen: null,
-  },
-  SKILLS: {
-    path: "/admin/skills",
-    icon: SvgBlocks,
-    title: "Skills",
-    sidebarLabel: "Skills",
-    requiredPermission: Permission.FULL_ADMIN_PANEL_ACCESS,
-    section: "Agents & Plugins",
-    requiredTier: null,
-    visibleWhen: (f: FeatureFlags) => f.craftAvailable,
   },
 
   // ── Documents & Knowledge ─────────────────────────────────────────
@@ -526,6 +517,17 @@ export const ADMIN_ROUTES = {
     requiredPermission: Permission.FULL_ADMIN_PANEL_ACCESS,
     section: "Usage",
     requiredTier: Tier.ENTERPRISE,
+    visibleWhen: (f: FeatureFlags) => !f.enableCloud,
+  },
+  // Cloud shares the search cluster across tenants, so it has no status page.
+  SERVICE_STATUS: {
+    path: "/admin/service-status",
+    icon: SvgHardDrive,
+    title: "Service Status",
+    sidebarLabel: "Service Status",
+    requiredPermission: Permission.FULL_ADMIN_PANEL_ACCESS,
+    section: "Usage",
+    requiredTier: Tier.BUSINESS,
     visibleWhen: (f: FeatureFlags) => !f.enableCloud,
   },
 

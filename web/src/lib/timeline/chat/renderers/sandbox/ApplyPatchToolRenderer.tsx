@@ -1,70 +1,26 @@
 import { type ComponentProps, useMemo } from "react";
 import { useTranslations } from "next-intl";
-import { Section } from "@opal/layouts";
-import { Text, type TextColor } from "@opal/components";
+import { codeSpan, markdown, stripBidiControls } from "@opal/utils";
 import { STEP_ICONS } from "@/lib/timeline/icons";
 import {
   ApplyPatchEnd,
   ApplyPatchFileChange,
+  ApplyPatchStart,
   ApplyPatchToolPacket,
+  FileToolProgress,
   PacketType,
 } from "@/app/app/services/streamingModels";
 import { MessageRenderer } from "@/app/app/message/messageComponents/types";
-import ExpandableTextDisplay from "@/refresh-components/texts/ExpandableTextDisplay";
-import {
-  SandboxCallContent,
-  SandboxCallError,
-} from "@/lib/timeline/chat/renderers/sandbox/sandboxCall";
+import { SandboxCallContent } from "@/lib/timeline/chat/renderers/sandbox/sandboxCall";
+import { CommandBody } from "@/lib/timeline/components/bodies/CommandBody";
 import { useSandboxCallStatus } from "@/lib/sandbox/hooks";
 
 // git-style status letters for the changed files
 const CHANGE_MARKERS = {
-  add: { marker: "A", color: "status-success-05" },
-  update: { marker: "M", color: "status-warning-05" },
-  delete: { marker: "D", color: "status-error-05" },
-} satisfies Record<
-  ApplyPatchFileChange["change"],
-  { marker: string; color: TextColor }
->;
-
-const COLLAPSED_PATCH_LINES = 6;
-// Lines that get their own colored element. The rest of a larger patch shows
-// as one plain block, so even a 1 MiB patch opens quickly.
-const MAX_COLORED_PATCH_LINES = 2000;
-
-function renderPatchLines(text: string) {
-  const patch = text.endsWith("\n") ? text.slice(0, -1) : text;
-  const coloredLines = patch.split("\n", MAX_COLORED_PATCH_LINES);
-  const plainRest = patch.slice(
-    coloredLines.reduce((length, line) => length + line.length + 1, 0)
-  );
-  return (
-    <div className="whitespace-pre-wrap wrap-break-word">
-      {coloredLines.map((line, index) => (
-        <Text
-          key={index}
-          font="secondary-mono"
-          color={
-            line.startsWith("+")
-              ? "status-success-05"
-              : line.startsWith("-")
-                ? "status-error-05"
-                : line.startsWith("***") || line.startsWith("@@")
-                  ? "text-02"
-                  : "text-04"
-          }
-        >
-          {`${line}\n`}
-        </Text>
-      ))}
-      {plainRest && (
-        <Text font="secondary-mono" color="text-04">
-          {plainRest}
-        </Text>
-      )}
-    </div>
-  );
-}
+  add: "A",
+  update: "M",
+  delete: "D",
+} satisfies Record<ApplyPatchFileChange["change"], string>;
 
 type ApplyPatchToolRendererProps = ComponentProps<
   MessageRenderer<ApplyPatchToolPacket, {}>
@@ -79,19 +35,23 @@ export function ApplyPatchToolRenderer({
   children,
 }: ApplyPatchToolRendererProps) {
   const t = useTranslations("chat.messages.timeline");
-  const { patch, end } = useMemo(() => {
-    let patch = "";
+  const { start, end, progress } = useMemo(() => {
+    let start: ApplyPatchStart | null = null;
     let end: ApplyPatchEnd | null = null;
+    let progress: FileToolProgress | null = null;
     for (const { obj } of packets) {
       if (obj.type === PacketType.APPLY_PATCH_START) {
-        patch = obj.patch;
+        start = obj;
       } else if (obj.type === PacketType.APPLY_PATCH_END) {
         end = obj;
+      } else if (obj.type === PacketType.FILE_TOOL_PROGRESS) {
+        progress = obj;
       }
     }
-    return { patch, end };
+    return { start, end, progress };
   }, [packets]);
-  const { error, stopped } = useSandboxCallStatus(
+  const patch = start?.patch ?? "";
+  const { isComplete, error, stopped } = useSandboxCallStatus(
     packets,
     end,
     stopPacketSeen,
@@ -101,14 +61,15 @@ export function ApplyPatchToolRenderer({
   // The collapsed view gets one line more than it shows, so it detects the
   // cut, and never lays out the whole patch. That line is never blank: a
   // blank last line would render as nothing and hide the cut.
-  const patchHead = useMemo(() => {
-    let lineEnd = -1;
-    for (let line = 0; line < COLLAPSED_PATCH_LINES; line++) {
-      lineEnd = patch.indexOf("\n", lineEnd + 1);
-      if (lineEnd === -1) return patch;
-    }
-    return lineEnd + 1 < patch.length ? `${patch.slice(0, lineEnd)}\n…` : patch;
-  }, [patch]);
+  // While the model writes the arguments, their progress names the step; the
+  // start packet replaces it with the card that replay shows. A call that
+  // ends without a start shows only how it ended.
+  const liveProgress = start !== null || isComplete ? null : progress;
+  const [progressPath] = liveProgress?.paths ?? [];
+  const pathCode =
+    progressPath === undefined
+      ? null
+      : codeSpan(stripBidiControls(progressPath));
 
   const status = stopped
     ? t("sandbox.stopped.status")
@@ -116,48 +77,53 @@ export function ApplyPatchToolRenderer({
       ? t("sandbox.patch.failed.status")
       : end !== null
         ? t("sandbox.patch.edited.status", { count: end.files.length })
-        : t("header.editingFiles.label");
+        : liveProgress === null
+          ? t("header.editingFiles.label")
+          : liveProgress.tool_name === "apply_patch"
+            ? t("sandbox.patch.progress.patching.status", {
+                count: liveProgress.paths.length,
+              })
+            : pathCode === null
+              ? t("sandbox.patch.progress.unnamed.status", {
+                  tool: liveProgress.tool_name,
+                })
+              : markdown(
+                  t("sandbox.patch.progress.named.status", {
+                    tool: liveProgress.tool_name,
+                    path: pathCode,
+                  })
+                );
 
+  // The changed files, once the patch applied: a change marker (A, M or D)
+  // and the path, with its new path when it moved.
+  const changedFiles =
+    end !== null && error === null
+      ? end.files
+          .map(
+            (file) =>
+              `${CHANGE_MARKERS[file.change]} ${stripBidiControls(file.path)}${
+                file.move_path !== null
+                  ? ` → ${stripBidiControls(file.move_path)}`
+                  : ""
+              }`
+          )
+          .join("\n")
+      : "";
+
+  // One panel: the patch as a diff, then the output band, which waits with a
+  // loading shimmer while the patch applies, then lists the changed files or
+  // shows the error.
   const content = (
     <SandboxCallContent renderType={renderType}>
-      {end !== null && end.files.length > 0 && (
-        <Section gap={1} alignItems="start" height="fit">
-          {end.files.map((file) => (
-            <Section
-              key={file.path}
-              flexDirection="row"
-              justifyContent="start"
-              alignItems="start"
-              gap={2}
-              height="fit"
-            >
-              <Text
-                font="secondary-mono"
-                color={CHANGE_MARKERS[file.change].color}
-              >
-                {CHANGE_MARKERS[file.change].marker}
-              </Text>
-              <Text font="secondary-mono" color="text-04" wordWrap="break-all">
-                {file.move_path
-                  ? `${file.path} → ${file.move_path}`
-                  : file.path}
-              </Text>
-            </Section>
-          ))}
-        </Section>
-      )}
-
-      {error !== null && <SandboxCallError error={error} />}
-
-      {patch && (
-        <ExpandableTextDisplay
-          title={t("sandbox.patch.title")}
-          content={patch}
-          displayContent={patchHead}
-          maxLines={COLLAPSED_PATCH_LINES}
-          renderContent={renderPatchLines}
-        />
-      )}
+      <CommandBody
+        command={patch}
+        diff
+        title={t("sandbox.patch.title")}
+        output={changedFiles}
+        error={error ?? undefined}
+        outputLoading={!isComplete}
+        emptyLabel=""
+      />
     </SandboxCallContent>
   );
 
@@ -165,8 +131,13 @@ export function ApplyPatchToolRenderer({
     {
       icon: STEP_ICONS.edit,
       status,
+      // The live progress updates in place; only the end of the call swaps
+      // the title.
+      statusKey: liveProgress === null ? undefined : "progress",
       supportsCollapsible: true,
-      content,
+      // Nothing to open until the patch, its end or an error arrives; until
+      // then the step shows a loading shimmer.
+      content: patch || end !== null || error !== null ? content : null,
     },
   ]);
 }

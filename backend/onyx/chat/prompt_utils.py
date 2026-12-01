@@ -79,6 +79,7 @@ from onyx.prompts.user_info import (
     ORGANIZATION_PROFILE_PROMPT,
     QUERY_LANGUAGE_PROMPT,
     TEAM_INFORMATION_PROMPT,
+    USER_FULL_NAME_PROMPT,
     USER_INFORMATION_FRAMING,
     USER_INFORMATION_HEADER,
     USER_LANGUAGE_PROMPT,
@@ -434,9 +435,16 @@ def build_user_information_prompt(user_memory_context: UserMemoryContext | None)
             )
             if role_line:
                 role_line = "\n" + role_line
+            full_name = ctx.user_info.full_name
+            full_name_line = (
+                "\n" + USER_FULL_NAME_PROMPT.format(user_full_name=full_name).strip()
+                if full_name and full_name != ctx.user_info.name
+                else ""
+            )
             sections.append(
                 BASIC_INFORMATION_PROMPT.format(
                     user_name=ctx.user_info.name or "",
+                    user_full_name=full_name_line,
                     user_email=ctx.user_info.email or "",
                     user_role=role_line,
                 )
@@ -809,23 +817,25 @@ def _create_file_tool_metadata_message(
             for meta in metas
         ]
 
+    lines = []
+    remaining = file_metadata
     if SearchTool.NAME in offered:
-        lines = [
-            "These files are attached but too large to include in full. Their "
-            "contents are indexed — use internal search to find the relevant "
-            "passages. Do not guess them or search the web for them:",
-            *_entries(file_metadata),
-        ]
-        return _finalize_file_metadata_message(lines, token_counter)
+        # Only indexed files can be found by search; the rest fall through.
+        searchable = [meta for meta in file_metadata if meta.indexed]
+        remaining = [meta for meta in file_metadata if not meta.indexed]
+        if searchable:
+            lines.append(
+                "These files are attached but too large to include in full. Their "
+                "contents are indexed — use internal search to find the relevant "
+                "passages. Do not guess them or search the web for them:"
+            )
+            lines.extend(_entries(searchable))
 
     python_offered = PythonTool.NAME in offered
-    staged = [
-        meta for meta in file_metadata if python_offered and meta.staged_for_tools
-    ]
+    staged = [meta for meta in remaining if python_offered and meta.staged_for_tools]
     unreadable = [
-        meta for meta in file_metadata if not (python_offered and meta.staged_for_tools)
+        meta for meta in remaining if not (python_offered and meta.staged_for_tools)
     ]
-    lines = []
     if staged:
         lines.append(
             "These files are attached but too large to include in full. The "

@@ -2,6 +2,7 @@ import React, { JSX, memo } from "react";
 import {
   ChatPacket,
   isCodeInterpreterToolType,
+  IMAGE_GENERATION_TOOL_TYPE,
   Packet,
   PacketType,
   ReasoningPacket,
@@ -18,11 +19,7 @@ import {
 import { MessageTextRenderer } from "@/app/app/message/messageComponents/renderers/MessageTextRenderer";
 import { ImageToolRenderer } from "@/app/app/message/messageComponents/renderers/ImageToolRenderer";
 import { PythonToolRenderer } from "@/lib/timeline/chat/renderers/code/PythonToolRenderer";
-import { CodingAgentRenderer } from "@/lib/timeline/chat/renderers/code/CodingAgentRenderer";
-import {
-  isCodingAgentPackets,
-  NestedCall,
-} from "@/lib/timeline/chat/packetHelpers";
+import { NestedCall } from "@/lib/timeline/chat/packetHelpers";
 import { ReasoningRenderer } from "@/lib/timeline/chat/renderers/reasoning/ReasoningRenderer";
 import CustomToolRenderer from "@/app/app/message/messageComponents/renderers/CustomToolRenderer";
 import { ExecToolRenderer } from "@/lib/timeline/chat/renderers/sandbox/ExecToolRenderer";
@@ -62,7 +59,12 @@ function isInternalSearchPacket(packet: Packet): boolean {
 }
 
 function isImageToolPacket(packet: Packet) {
-  return packet.obj.type === PacketType.IMAGE_GENERATION_TOOL_START;
+  return (
+    packet.obj.type === PacketType.IMAGE_GENERATION_TOOL_START ||
+    (packet.obj.type === PacketType.TOOL_CALL_ARGUMENT_DELTA &&
+      (packet.obj as ToolCallArgumentDelta).tool_type ===
+        IMAGE_GENERATION_TOOL_TYPE)
+  );
 }
 
 function isPythonToolPacket(packet: Packet) {
@@ -91,7 +93,10 @@ function isExecToolPacket(packet: Packet) {
 }
 
 function isApplyPatchToolPacket(packet: Packet) {
-  return packet.obj.type === PacketType.APPLY_PATCH_START;
+  return (
+    packet.obj.type === PacketType.APPLY_PATCH_START ||
+    packet.obj.type === PacketType.FILE_TOOL_PROGRESS
+  );
 }
 
 function isPublishFilesToolPacket(packet: Packet) {
@@ -173,9 +178,6 @@ export function findRenderer(
   if (packets.some(isResearchAgentPacket)) {
     return ResearchAgentRenderer;
   }
-  if (isCodingAgentPackets(packets)) {
-    return CodingAgentRenderer;
-  }
   if (packets.some(isWebSearchPacket)) {
     return WebSearchToolRenderer;
   }
@@ -228,7 +230,6 @@ export function findRenderer(
 interface RendererComponentProps {
   packets: Packet[];
   nestedCalls: NestedCall[];
-  streamPackets: Packet[];
   chatState: FullChatState;
   messageNodeId?: number;
   hasTimelineThinking?: boolean;
@@ -248,7 +249,6 @@ function areRendererPropsEqual(
   return (
     prev.packets === next.packets &&
     prev.nestedCalls === next.nestedCalls &&
-    prev.streamPackets === next.streamPackets &&
     prev.stopPacketSeen === next.stopPacketSeen &&
     prev.stopReason === next.stopReason &&
     prev.animate === next.animate &&
@@ -263,7 +263,6 @@ function areRendererPropsEqual(
 export const RendererComponent = memo(function RendererComponent({
   packets,
   nestedCalls,
-  streamPackets,
   chatState,
   messageNodeId,
   hasTimelineThinking,
@@ -284,7 +283,6 @@ export const RendererComponent = memo(function RendererComponent({
     <RendererFn
       packets={packets}
       nestedCalls={nestedCalls}
-      streamPackets={streamPackets}
       state={chatState}
       messageNodeId={messageNodeId}
       hasTimelineThinking={hasTimelineThinking}

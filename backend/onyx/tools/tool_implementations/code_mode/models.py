@@ -9,14 +9,13 @@ from typing import Annotated, Literal, Self, get_args
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, SerializeAsAny
 from pydantic_monty import FunctionSnapshot, FutureSnapshot
 
-from onyx.agents.tools import ToolInvocation
+from onyx.agents.tools import NestedInputRequest, ToolInvocation
 from onyx.context.search.models import SearchDocsResponse
 from onyx.llm.models import Message, ToolResultMessage
 from onyx.tools.file_snapshot import SavedChatFile
 from onyx.tools.models import (
     CustomToolCallSummary,
     FileReadResult,
-    LlmBashExecutionResult,
     LlmPythonExecutionResult,
     MemoryUpdated,
     ToolExecutionError,
@@ -26,8 +25,10 @@ from onyx.tools.tool_implementations.sandbox.models import (
     ApplyPatchResult,
     PublishedFiles,
     SandboxExecResult,
+    SpilledOutput,
 )
 from onyx.tools.tool_implementations.search.models import SearchPlanningResult
+from onyx.utils.pydantic_util import OMITTED_WHEN_NONE
 
 # Durable details of the tools that programs can call.
 CodeModeCallDetails = Annotated[
@@ -35,7 +36,6 @@ CodeModeCallDetails = Annotated[
     | CustomToolCallSummary
     | FinalImageGenerationResponse
     | FileReadResult
-    | LlmBashExecutionResult
     | LlmPythonExecutionResult
     | MemoryUpdated
     | ToolExecutionError
@@ -256,6 +256,9 @@ class CodeModeExecutionResult(CellWindow):
     closing: CellClosing | None = None
     # Set on observation 0 of the first program after the store dropped commits.
     lost_store_writes: LostStoreWrites | None = None
+    # Set, with no `stdout` or `result`, when the observation's output went to
+    # the sandbox VM (sandbox/spill.py).
+    spilled: Annotated[SpilledOutput | None, OMITTED_WHEN_NONE] = None
 
     def windows(self) -> list[CellWindow]:
         """The observation's window, then its closing record's."""
@@ -342,8 +345,8 @@ class SandboxLimits(BaseModel):
     lifetime_seconds: float = Field(default=900.0, gt=0)
     max_tool_calls: int = Field(default=100, gt=0)
     # Characters of printed text, the result and the error collected for one
-    # observation, cut in the middle; bounds host memory and the text that the
-    # output budget tokenizes. About 16 times the default output budget.
+    # observation, cut in the middle; bounds host memory. 16 times the default
+    # output budget (tools/constants.py:DEFAULT_MAX_OUTPUT_CHARS).
     max_output_chars: int = Field(default=640_000, gt=0)
     # Bytes of compact JSON in the host copy of the last expression's value;
     # bounds host memory before the copy's repr() is cut to max_output_chars.
@@ -596,13 +599,13 @@ class CellObserver(BaseModel):
 
     invocation: ToolInvocation
     number: int
-    # Tokens of output that the observation returns.
-    max_tokens: int
+    # Characters of output that the observation returns.
+    max_chars: int
 
 
 class ObservationCut(BaseModel):
     """An ended observation, taken under the cell lock and formatted after it, so
-    tokenizing large output does not hold up the cell."""
+    cutting large output does not hold up the cell."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -610,7 +613,7 @@ class ObservationCut(BaseModel):
     # The parts as collected; `saved` holds them cut for saving.
     details: CodeModeExecutionResult
     saved: CodeModeExecutionResult
-    max_tokens: int
+    max_chars: int
     # Every call of the cell, earlier observations' included, in index order.
     cell_calls: list[CodeModeCall]
     # Set when the observation reports the program's end.
@@ -619,9 +622,18 @@ class ObservationCut(BaseModel):
     elided_chars: int
 
 
+class SavedObserver(BaseModel):
+    """The observation of a saved cell that waits for the user's input: its
+    call, number and output budget."""
+
+    call_id: str
+    number: int
+    max_chars: int
+
+
 class SavedCodeCell(BaseModel):
-    """A cell whose program parked while an observation of it waits for the
-    user's input, saved with the suspended run (`CodeCells.saved`)."""
+    """A cell whose program parked for the user's input, saved with the
+    suspended run (`CodeCells.saved`)."""
 
     cell_id: int
     # The execute_code call that started the cell; nested call ids use it.
@@ -630,13 +642,12 @@ class SavedCodeCell(BaseModel):
     limits: SandboxLimits
     observations: int
     window: int
-    # The observation that waits: its call, number and output budget.
-    observer_call_id: str
-    observer_number: int
-    observer_max_tokens: int
+    # None for a program that waits in the background, which no observation
+    # waits for.
+    observer: SavedObserver | None
     calls: list[CellCallRecord]
     # The input request that each waiting call waits for, by call index.
-    requests: dict[int, str]
+    requests: dict[int, NestedInputRequest]
     saved_chars: int
     # The printed text of the current window.
     stdout: str

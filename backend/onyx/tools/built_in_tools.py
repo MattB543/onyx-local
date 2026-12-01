@@ -3,9 +3,6 @@ from typing import Type, Union
 from onyx.tools.tool_implementations.calendar.search_calendar_tool import (
     SearchCalendarTool,
 )
-from onyx.tools.tool_implementations.coding_agent.coding_agent_tool import (
-    CodingAgentTool,
-)
 from onyx.tools.tool_implementations.crm.crm_create_tool import CrmCreateTool
 from onyx.tools.tool_implementations.crm.crm_get_tool import CrmGetTool
 from onyx.tools.tool_implementations.crm.crm_list_tool import CrmListTool
@@ -40,7 +37,6 @@ BUILT_IN_TOOL_TYPES = Union[
     PythonTool,
     FileReaderTool,
     MemoryTool,
-    CodingAgentTool,
     CrmSearchTool,
     CrmCreateTool,
     CrmUpdateTool,
@@ -59,7 +55,6 @@ BUILT_IN_TOOL_MAP: dict[str, Type[BUILT_IN_TOOL_TYPES]] = {
     PythonTool.__name__: PythonTool,
     FileReaderTool.__name__: FileReaderTool,
     MemoryTool.__name__: MemoryTool,
-    CodingAgentTool.__name__: CodingAgentTool,
     CrmSearchTool.__name__: CrmSearchTool,
     CrmCreateTool.__name__: CrmCreateTool,
     CrmUpdateTool.__name__: CrmUpdateTool,

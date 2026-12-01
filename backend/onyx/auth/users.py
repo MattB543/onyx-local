@@ -38,7 +38,6 @@ from fastapi_users import (
 from fastapi_users.authentication import (
     AuthenticationBackend,
     BearerTransport,
-    CookieTransport,
     JWTStrategy,
     RedisStrategy,  # ty: ignore[possibly-missing-import]
     Strategy,
@@ -95,7 +94,9 @@ from onyx.auth.session_tokens import (
     build_session_token_value,
     build_session_tombstone_value,
     classify_session_token_value,
+    clear_unrecognized_session_cookie,
     compute_session_expires_at,
+    cookie_transport,
     may_be_session_token,
     physical_session_ttl_seconds,
     record_session_rejection,
@@ -154,9 +155,11 @@ from onyx.db.sandbox import (
 )
 from onyx.db.sso_provider import lock_sso_provider_for_share
 from onyx.db.users import (
+    UserDeleteCleanup,
     assign_user_to_default_groups__no_commit,
     delete_user_from_db__no_commit,
     fetch_user_by_id,
+    finish_user_delete,
     get_user_by_email,
     get_user_by_oauth_account,
     get_user_from_async_session,
@@ -619,6 +622,12 @@ async def resolve_tenant_for_user(email: str, request: Request | None = None) ->
     )(email=email, request=request)
 
 
+def finish_user_delete_in_own_session(cleanup: UserDeleteCleanup) -> None:
+    """File store and sandbox calls block, so they run off the event loop."""
+    with get_session_with_current_tenant() as db_session:
+        finish_user_delete(cleanup, db_session)
+
+
 class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
     reset_password_token_secret = USER_AUTH_SECRET
     verification_token_secret = USER_AUTH_SECRET
@@ -637,10 +646,11 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
         purge_targets = await self.user_db.session.run_sync(
             partial(get_sandbox_purge_targets, user_id=user.id)
         )
-        await self.user_db.session.run_sync(
+        cleanup = await self.user_db.session.run_sync(
             partial(delete_user_from_db__no_commit, user)
         )
         await self.user_db.session.commit()
+        await asyncio.to_thread(finish_user_delete_in_own_session, cleanup)
         await asyncio.to_thread(delete_sandbox_blobs_best_effort, sandbox_blob_paths)
         await asyncio.to_thread(purge_harness_sandboxes, purge_targets)
         await self.on_after_delete(user, request)
@@ -1763,15 +1773,6 @@ async def get_user_manager(
     yield UserManager(user_db)
 
 
-# The cookie outlives the logical expiry by the grace window so a dead token is
-# still presented and can be classified (expired/terminated) instead of the
-# browser silently dropping it.
-cookie_transport = CookieTransport(
-    cookie_max_age=SESSION_EXPIRE_TIME_SECONDS + SESSION_TOKEN_GRACE_PERIOD_SECONDS,
-    cookie_secure=WEB_DOMAIN.startswith("https"),
-    cookie_name=FASTAPI_USERS_AUTH_COOKIE_NAME,
-)
-
 # Native mobile clients can't use the HttpOnly auth cookie above, so they
 # authenticate with the SAME stateful session token returned/refreshed as a
 # Bearer value (Authorization header) via this transport. `tokenUrl` is only
@@ -2590,8 +2591,6 @@ def get_anonymous_user() -> User:
         is_superuser=False,
         account_type=AccountType.ANONYMOUS,
         effective_permissions=[Permission.BASIC_ACCESS.value],
-        use_memories=False,
-        enable_memory_tool=False,
     )
     return user
 
@@ -2645,9 +2644,16 @@ async def current_limited_user(
 
 
 async def current_chat_accessible_user(
+    response: Response,
     user: User | None = Depends(optional_user),
 ) -> AsyncGenerator[User, None]:
+    """
+    Endpoints that return their own ``Response`` (streaming) do not carry the
+    unrecognized-cookie clear; ``/me`` on the next page load clears it.
+    """
     tenant_id = get_current_tenant_id()
+    if user is None:
+        clear_unrecognized_session_cookie(response)
     user = await double_check_user(
         user, allow_anonymous_access=anonymous_user_enabled(tenant_id=tenant_id)
     )
