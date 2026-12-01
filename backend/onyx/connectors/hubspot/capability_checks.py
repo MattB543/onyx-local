@@ -21,7 +21,6 @@ from onyx.connectors.capability_checks.models import (
     CapabilityCheck,
     CapabilityCheckContext,
     CheckOutput,
-    CheckRowText,
     CredentialCapability,
     form_config,
     sign_in_timeout_text,
@@ -54,7 +53,11 @@ from onyx.connectors.hubspot.source_operations import (
     HubSpotConnectionError,
     HubSpotSourceOperations,
 )
-from onyx.connectors.models import ConnectorMissingCredentialError
+from onyx.connectors.models import (
+    CheckRowText,
+    ConnectorMissingCredentialError,
+    counted,
+)
 from onyx.connectors.source_operations import SourceOperations
 from onyx.utils.logger import setup_logger
 
@@ -78,6 +81,8 @@ _INDEXED_TYPES_REMEDIATION = (
 )
 _TOKEN_CHECK_ID = "hubspot_token"
 _USERS_CHECK_ID = "hubspot_users"
+_ASSOCIATIONS_CHECK_ID = "hubspot_associations"
+_NOTES_CHECK_ID = "hubspot_notes"
 # What the gateway raises for a call HubSpot refused or never answered.
 _GATEWAY_ERRORS = (
     HubSpotApiError,
@@ -90,19 +95,22 @@ def _read_check_id(object_type: HubSpotObjectType) -> str:
     return f"hubspot_{object_type.value}_readable"
 
 
-# check_id to the checks it runs after. The linked-record and notes checks run
-# after the sign-in only: they sample any readable type, so an empty or denied
-# type does not stop them.
+_READ_CHECK_IDS: tuple[str, ...] = tuple(
+    _read_check_id(object_type) for object_type in HubSpotObjectType
+)
+_SAMPLE_CHECK_IDS: tuple[str, ...] = (_ASSOCIATIONS_CHECK_ID, _NOTES_CHECK_ID)
+# check_id to the checks it runs after.
 _DEPENDS_ON: dict[str, tuple[str, ...]] = {
-    **{
-        _read_check_id(object_type): (_TOKEN_CHECK_ID,)
-        for object_type in HubSpotObjectType
-    },
-    "hubspot_associations": (_TOKEN_CHECK_ID,),
-    "hubspot_notes": (_TOKEN_CHECK_ID,),
+    **dict.fromkeys(_READ_CHECK_IDS, (_TOKEN_CHECK_ID,)),
+    **dict.fromkeys(_SAMPLE_CHECK_IDS, (_TOKEN_CHECK_ID,)),
     _USERS_CHECK_ID: (_TOKEN_CHECK_ID,),
     "hubspot_record_viewers": (_USERS_CHECK_ID,),
 }
+# The linked-record and notes checks sample any readable type, so one selected
+# type that reads is enough for them to run.
+_DEPENDS_ON_ANY: dict[str, tuple[str, ...]] = dict.fromkeys(
+    _SAMPLE_CHECK_IDS, _READ_CHECK_IDS
+)
 
 
 def _gateway(context: CapabilityCheckContext) -> HubSpotSourceOperations:
@@ -130,11 +138,6 @@ def _read_scope(object_type: HubSpotObjectType) -> str:
 
 def _noun(object_type: HubSpotObjectType) -> str:
     return HUBSPOT_OBJECT_SPECS[object_type].document_noun
-
-
-def _counted(count: int | str, noun: str, plural: str) -> str:
-    """``count`` with its noun: "1 ticket", "3 tickets", "100+ users"."""
-    return f"{count} {noun if str(count) == '1' else plural}"
 
 
 def _need(scope: str) -> str:
@@ -307,6 +310,7 @@ class _HubSpotCheck(CapabilityCheck[HubSpotConnectorConfig]):
             check_id=check_id,
             display_name=display_name,
             depends_on=_DEPENDS_ON.get(check_id, ()),
+            depends_on_any=_DEPENDS_ON_ANY.get(check_id, ()),
             required=required,
             requires_connector_instance=False,
             remediation=remediation,
@@ -446,7 +450,7 @@ class _RecordsReadableCheck(_HubSpotCheck):
             return CheckOutput(summary=f"Read {object_type.value}")
         return CheckOutput(
             summary=(
-                f"Found {_counted(search.total, _noun(object_type), object_type.value)}"
+                f"Found {counted(search.total, _noun(object_type), object_type.value)}"
             )
         )
 
@@ -486,7 +490,7 @@ class _AssociationsCheck(_HubSpotCheck):
 
     def __init__(self) -> None:
         super().__init__(
-            check_id="hubspot_associations",
+            check_id=_ASSOCIATIONS_CHECK_ID,
             display_name="List linked records",
             required=False,
             remediation=_INDEXED_TYPES_REMEDIATION,
@@ -527,7 +531,7 @@ class _NotesCheck(_HubSpotCheck):
 
     def __init__(self) -> None:
         super().__init__(
-            check_id="hubspot_notes",
+            check_id=_NOTES_CHECK_ID,
             display_name="Sample notes",
             required=False,
             remediation=_INDEXED_TYPES_REMEDIATION,
@@ -612,7 +616,7 @@ class _UsersCheck(_HubSpotCheck):
         count: int | str = (
             f"{len(page.items)}+" if page.next_after is not None else len(page.items)
         )
-        return CheckOutput(summary=f"{_counted(count, 'user', 'users')} found")
+        return CheckOutput(summary=f"{counted(count, 'user', 'users')} found")
 
 
 class _RecordViewersCheck(_HubSpotCheck):
@@ -648,7 +652,7 @@ class _RecordViewersCheck(_HubSpotCheck):
         count: int = len(viewers.get(record.id, set()))
         return CheckOutput(
             summary=(
-                f"{_counted(count, 'user', 'users')} can view a sample "
+                f"{counted(count, 'user', 'users')} can view a sample "
                 f"{_noun(object_type)}"
             )
         )

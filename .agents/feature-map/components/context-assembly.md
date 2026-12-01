@@ -69,7 +69,7 @@ its token math to the frontend:
 | `GEN_AI_NUM_RESERVED_OUTPUT_TOKENS` | `configs/model_configs.py` | Minimum output allowance `TokenBudget.output_allowance` will reserve before it gives up on a cycle. |
 | `COMPRESSION_TRIGGER_RATIO` | `configs/chat_configs.py` | Default 0.75. Compress when chat-history tokens exceed this fraction of available space (`compression.py:get_compression_params`). |
 | `RECENT_MESSAGES_RATIO` | `compression.py` | Default 0.2. Fraction of the current history tokens kept verbatim (never summarized) when compressing. |
-| `DISABLE_VECTOR_DB` | referenced in `process_message.py:extract_context_files` | Changes whether oversized files fall back to search or to `FileReaderTool` metadata. |
+| `DISABLE_VECTOR_DB` | referenced in `files.py:extract_context_files` | Changes whether oversized files fall back to search or to `FileReaderTool` metadata. |
 
 No admin-configured setting overrides prompt text directly; the base system
 prompt is DB-backed (see §4.1) and editable per deployment.
@@ -87,8 +87,8 @@ This component reads persona and project rows but does not own them
   the default persona is used inside a project
   (`chat_utils.py:get_custom_agent_prompt`).
 - `Memory` rows, surfaced through `db/memory.py:get_memories` into a
-  `UserMemoryContext`, feed the "User Information" section of the system prompt
-  (`prompt_utils.py:_build_user_information_section`).
+  `UserMemoryContext`, feed the per-user "User Information" message that follows
+  the system prompt (`prompt_utils.py:build_user_information_prompt`).
 - `ChatMessage.last_summarized_message_id` and a summary `ChatMessage` row
   (`parent_message_id` pointing at the branch tip) are how compression persists
   its result. See `COMPRESSION.md` and §4.9.
@@ -110,7 +110,11 @@ Per cycle, `llm_loop.py:construct_message_history` produces this order:
 
 ```
 [system]                     -- base prompt + dynamic sections, or persona's own
-                                 replacement prompt (§4.1)
+                                 replacement prompt (§4.1); identical for every
+                                 user with the same base prompt, tool set and
+                                 date, so its prompt-cache entry is shared
+[user information]           -- SYSTEM message with the per-user block (§4.1);
+                                 absent when the persona replaces the base prompt
 [history before last user]   -- truncated oldest-first, budget permitting (§4.6)
 [custom agent prompt]        -- USER message, moves here every cycle (§4.2)
 [context / project files]    -- JSON document block, moves here every cycle (§4.3-4.4)
@@ -127,6 +131,13 @@ once per turn. A turn that runs three tool cycles calls
 `construct_message_history` three times, each with a growing
 `[tool calls and responses]` section and a freshly recomputed reminder.
 
+The file helpers in `chat/files.py` serve the existing chat engines.
+Their result model lives in `chat/models.py`; pending and unavailable file
+notices live in `prompts/chat_prompts.py`.
+`chat/prompt_formatting.py` prepares shared runtime messages: it selects images,
+wraps reminders, and sets cache metadata. The existing engines still use
+`translate_history_to_llm_format`; switching engines is a separate change.
+
 ### 4.1 System prompt
 
 `prompt_utils.py:build_system_prompt` assembles the base prompt in this order:
@@ -137,10 +148,21 @@ once per turn. A turn that runs three tool cycles calls
    comes from `prompt_utils.py:get_default_base_system_prompt`, which reads the
    default persona's `system_prompt` from the DB, falling back to
    `prompts/chat_prompts.py:DEFAULT_SYSTEM_PROMPT`.
-2. `prompt_utils.py:_build_user_information_section`, itself ordered: Basic
-   Information, Organization Profile, Team/company context
-   (`prompts/prompt_utils.py:get_company_context`), Language, User Preferences,
-   Memories.
+2. The org-wide part of "User Information"
+   (`prompt_utils.py:_build_shared_user_information_section`): a framing
+   paragraph announcing the per-user message, then the Team/company context
+   (`prompts/prompt_utils.py:get_company_context`). The per-user part — Basic
+   Information, Organization Profile, Language, User Preferences, Memories
+   (`_build_user_specific_section`) — is **not** in the system message:
+   `run_llm_loop` emits it via `build_user_information_prompt` as a second
+   `MessageType.SYSTEM` message right after it (`user_info_prompt` in
+   `construct_message_history`). Keeping names, emails and memories out of the
+   system message makes it identical for every user with the same base
+   prompt, tool guidance (e.g. `enable_memory_tool` toggles the memory
+   section) and resolved date, so the head cache breakpoint
+   (`llm/prompt_cache`) is shared across those users instead of per user.
+   `include_user_info=True` (token estimation, tests) inlines the per-user part
+   into the returned string instead.
 3. Citation guidance (`prompts/chat_prompts.py:REQUIRE_CITATION_GUIDANCE`, then
    `ANSWER_COVERAGE_GUIDANCE`), only appended if the placeholder wasn't already
    present in the base prompt.
@@ -186,11 +208,11 @@ where it appeared in turn *N*'s history.
 
 The two kinds take different load paths, and the product intent differs. The
 code preserves it. Project files (and persona-attached files) load through
-`process_message.py:extract_context_files`. User uploads do not. Attached files
+`files.py:extract_context_files`. User uploads do not. Attached files
 become history messages in `chat_utils.py:convert_chat_history`, one message per
 text file, tagged with `file_id`.
 
-`chat_utils.py:load_all_chat_files` reads attachment token counts and processing
+`files.py:load_all_chat_files` reads attachment token counts and processing
 status on the caller thread before starting content workers. Workers receive
 scalar values, so they cannot share the caller's database session. Plaintext
 loading stays parallel, with at most 16 workers; raw bytes stay lazy. While a
@@ -207,7 +229,7 @@ canonical plaintext.
   way the custom agent prompt does, and `chat/README.md` states that they must
   not be dropped by history truncation. Project files that fit are injected.
   Oversized sets are routed to search or file metadata by
-  `process_message.py:extract_context_files`. They are assumed to be central to
+  `files.py:extract_context_files`. They are assumed to be central to
   what the user is doing, not a needle-in-a-haystack fact to search for.
 
 At upload, every file is token-counted with the target LLM's tokenizer where
@@ -607,3 +629,8 @@ cd backend && uv run pytest tests/integration -k chat
   actual tool set for the turn is known. It will overshoot the real prompt size
   on any turn that does not use every tool; this is intentional slack, not a
   bug to tighten.
+
+
+Shared file preparation uses public helpers in `chat/files.py`. Prompt formatting
+imports `PromptMetadata` from `chat/models.py`, so callers share the data type
+without importing the formatter to access its definition.

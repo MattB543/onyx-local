@@ -29,6 +29,8 @@ function buildFallbackAuthTypeMetadata(): AuthTypeMetadata {
     oauthEnabled: false,
     passwordAuthEnabled: true,
     ssoProviders: [],
+    // No workspace language known: pages before sign-in use the browser's.
+    defaultLanguage: undefined,
   };
 }
 
@@ -61,6 +63,7 @@ export async function getAuthTypeMetadataSS(): Promise<AuthTypeMetadata> {
         provider_type: SSOProviderType;
         authorize_url: string;
       }[];
+      default_language?: string | null;
     };
 
     const fallback = buildFallbackAuthTypeMetadata();
@@ -115,6 +118,10 @@ export async function getAuthTypeMetadataSS(): Promise<AuthTypeMetadata> {
         providerType: provider.provider_type,
         authorizeUrl: provider.authorize_url,
       })),
+      defaultLanguage:
+        typeof data.default_language === "string"
+          ? data.default_language
+          : undefined,
     };
   } catch (error) {
     console.warn("getAuthTypeMetadataSS exception; using fallback.", error);

@@ -32,17 +32,19 @@ from typing import NoReturn, TypeVar
 
 from onyx.connectors.capability_checks.findings import bounded_count
 from onyx.connectors.capability_checks.form_state import FormState
+from onyx.connectors.capability_checks.microsoft_check_text import grant_line, sign_in
 from onyx.connectors.capability_checks.models import (
     MAX_FINDING_OPTIONS,
     CapabilityCheck,
     CapabilityCheckContext,
     CheckAdvisory,
     CheckFindingKey,
+    CheckNotApplicableError,
     CheckOutput,
-    CheckRowText,
     CheckStep,
     CountFinding,
     CredentialCapability,
+    MicrosoftSignIn,
     sign_in_timeout_text,
 )
 from onyx.connectors.exceptions import (
@@ -52,19 +54,12 @@ from onyx.connectors.exceptions import (
     UnexpectedValidationError,
     ValidationError,
 )
-from onyx.connectors.microsoft_utils.check_text import (
-    grant_line,
-)
 from onyx.connectors.microsoft_utils.entra import EntraGroup
 from onyx.connectors.microsoft_utils.graph_errors import (
     MicrosoftGraphError as OutlookGraphError,
 )
-from onyx.connectors.microsoft_utils.models import (
-    MicrosoftAccountLabels,
-    MicrosoftRowText,
-    MicrosoftSignIn,
-)
-from onyx.connectors.microsoft_utils.sign_in import sign_in
+from onyx.connectors.microsoft_utils.models import MicrosoftAccountLabels
+from onyx.connectors.models import CheckRowText, fit_summary
 from onyx.connectors.outlook.config import OutlookConnectorConfig
 from onyx.connectors.outlook.errors import (
     CALENDAR_READ_REMEDIATION,
@@ -79,7 +74,6 @@ from onyx.connectors.outlook.errors import (
 from onyx.connectors.outlook.mailboxes import (
     configured_addresses,
     configured_groups,
-    describe_group_mismatch,
     describe_unavailable_groups,
     describe_unavailable_mailboxes,
     resolve_mailbox_for_validation,
@@ -117,8 +111,6 @@ _CANDIDATE_PAGES = 20
 # A bound on the pages the mailbox count reads. Pages hold up to 999 users, so
 # the count reaches its cap long before this unless Graph sends empty pages.
 _COUNT_PAGES = 20
-# The longest row line the card shows.
-_MAX_LINE = 40
 _LOCKED_STATUS = 423
 _SAMPLED_MAILBOX = "a sampled mailbox"
 
@@ -143,9 +135,15 @@ _SIGN_IN_CHECK_ID = "outlook_token_auth"
 _LISTING_CHECK_ID = "outlook_mailbox_listing"
 _CONFIGURED_MAILBOXES_CHECK_ID = "outlook_configured_mailboxes"
 _CONFIGURED_GROUPS_CHECK_ID = "outlook_configured_groups"
-# Not the selected mailboxes and groups: those need a config, and a
-# config-less run still samples a tenant mailbox.
-_SAMPLE_DEPENDS_ON: tuple[str, ...] = (_LISTING_CHECK_ID,)
+# The selected mailboxes and groups too, so one unreachable scope fails one
+# row. A check that does not apply does not stop the samples. A config-less
+# run selects nothing, so those two checks do not apply there and the samples
+# run.
+_SAMPLE_DEPENDS_ON: tuple[str, ...] = (
+    _LISTING_CHECK_ID,
+    _CONFIGURED_MAILBOXES_CHECK_ID,
+    _CONFIGURED_GROUPS_CHECK_ID,
+)
 # check_id to the checks it runs after, in run order.
 _DEPENDS_ON: dict[str, tuple[str, ...]] = {
     _LISTING_CHECK_ID: (_SIGN_IN_CHECK_ID,),
@@ -157,19 +155,12 @@ _DEPENDS_ON: dict[str, tuple[str, ...]] = {
 }
 
 
-def _line(prefix: str, name: str, suffix: str = "") -> str:
-    """``prefix``, ``name`` and ``suffix``, with the name cut to fit the row."""
-    room: int = _MAX_LINE - len(prefix) - len(suffix)
-    cut: str = name if len(name) <= room else name[: room - 1] + "…"
-    return f"{prefix}{cut}{suffix}"
-
-
-def _row(summary: str, description: str) -> MicrosoftRowText:
-    return MicrosoftRowText(summary=summary, description=description)
+def _row(summary: str, description: str) -> CheckRowText:
+    return CheckRowText(summary=summary, description=description)
 
 
 def _raise_row(
-    error_class: type[ValidationError], message: str, row: MicrosoftRowText
+    error_class: type[ValidationError], message: str, row: CheckRowText
 ) -> NoReturn:
     raise error_class(message, summary=row.summary, description=row.description)
 
@@ -214,24 +205,24 @@ def _calendar_denied(mailbox: OutlookMailbox) -> str:
     return f"The app cannot read the calendar of `{mailbox.address}`."
 
 
-def _mail_denied_row(name: str) -> MicrosoftRowText:
+def _mail_denied_row(name: str) -> CheckRowText:
     return _row(
-        _line("No permission to read mail in ", name),
+        fit_summary("No permission to read mail in ", name),
         f"The app cannot open this mailbox.\n{_MAIL_GRANT}",
     )
 
 
-def _unusable_mailbox_row(name: str) -> MicrosoftRowText:
+def _unusable_mailbox_row(name: str) -> CheckRowText:
     return _row(
-        _line("No usable mailbox for ", name),
+        fit_summary("No usable mailbox for ", name),
         "The user exists but has no mailbox the app can open: no Exchange "
         "license, or the mailbox is locked or archived.",
     )
 
 
-def _mailbox_not_found_row(address: str) -> MicrosoftRowText:
+def _mailbox_not_found_row(address: str) -> CheckRowText:
     return _row(
-        _line("Mailbox not found: ", address),
+        fit_summary("Mailbox not found: ", address),
         "No user has this address.\nUse the user principal name or primary SMTP "
         "address in Mailboxes.",
     )
@@ -244,8 +235,8 @@ def _raise_for_mailbox_error(
     *,
     message: str | None = None,
     remediation: str = EXCHANGE_SCOPE_REMEDIATION,
-    denied_row: MicrosoftRowText | None = None,
-    unending_row: MicrosoftRowText | None = None,
+    denied_row: CheckRowText | None = None,
+    unending_row: CheckRowText | None = None,
     request: str = "the mailbox read",
 ) -> NoReturn:
     raise_for_graph_error(
@@ -315,21 +306,22 @@ class _Candidates:
         are skipped: "Find selected groups" reports them. None usable FAILS
         with the first one's row."""
         group_ids: list[str] = []
+        first_problem: GroupProblem | None = None
         for name in self._group_names:
             matches: list[EntraGroup] = self._gateway.resolve_groups(identifier=name)
             if len(matches) == 1:
                 group_ids.append(matches[0].id)
+            elif first_problem is None:
+                first_problem = GroupProblem(identifier=name, match_count=len(matches))
         if group_ids:
             return group_ids
-        first: str = self._group_names[0]
+        problem: GroupProblem = first_problem or GroupProblem(
+            identifier=self._group_names[0], match_count=0
+        )
         _raise_row(
             ConnectorValidationError,
-            f"{describe_group_mismatch(first, 0)}. {GROUP_UNAVAILABLE_REMEDIATION}",
-            _row(
-                _line("Group not found: ", first),
-                "A Mailbox Groups entry does not name exactly one Entra group.\n"
-                "Use the group's object ID in Mailbox Groups.",
-            ),
+            f"{problem.describe()}. {GROUP_UNAVAILABLE_REMEDIATION}",
+            _group_problem_row(problem),
         )
 
     def pages(self) -> Generator[OutlookMailboxPage, None, None]:
@@ -366,10 +358,10 @@ def _first_mailbox_that(
     denied_one: Callable[[OutlookMailbox], str],
     denied_all: str,
     *,
-    denied_all_row: MicrosoftRowText,
-    nothing_to_probe: MicrosoftRowText,
+    denied_all_row: CheckRowText,
+    nothing_to_probe: CheckRowText,
     remediation: str = EXCHANGE_SCOPE_REMEDIATION,
-    unending_row: MicrosoftRowText | None = None,
+    unending_row: CheckRowText | None = None,
 ) -> tuple[OutlookMailbox, T]:
     """Walk the candidates one user at a time until ``opens`` returns
     something on a mailbox, and return that mailbox with what it opened.
@@ -685,7 +677,7 @@ class _MailReadCheck(_ConfigReadingCheck):
                 unending_row=_MESSAGES_UNENDING_ROW,
                 request="the message read",
             )
-        passed: str = _line("Read mail in ", sample.name)
+        passed: str = fit_summary("Read mail in ", sample.name)
         if message is None:
             # A mailbox the walk sampled stays unnamed.
             subject: str = (
@@ -696,7 +688,7 @@ class _MailReadCheck(_ConfigReadingCheck):
             raise InconclusiveValidationError(
                 f"{subject} holds no messages, so the check did not verify that "
                 "the app can read message bodies and attachments.",
-                summary=_line("No mail found in ", sample.name),
+                summary=fit_summary("No mail found in ", sample.name),
                 description=(
                     "The mailbox is empty.\nAdd a mailbox that has mail to "
                     "Mailboxes, then run the checks again."
@@ -724,7 +716,7 @@ class _MailReadCheck(_ConfigReadingCheck):
             if e.status == _LOCKED_STATUS:
                 raise ConnectorValidationError(
                     f"`{mailbox.address}` refused the attachment read ({e.code}).",
-                    summary=_line("Mailbox is locked: ", sample.name),
+                    summary=fit_summary("Mailbox is locked: ", sample.name),
                     description="The mailbox refused the attachment read.\nRe-run "
                     "the checks.",
                 ) from e
@@ -842,7 +834,7 @@ class _CalendarReadCheck(_ConfigReadingCheck):
                     "not verify that the app can read event bodies.",
                     _NO_EVENTS_ROW,
                 )
-            return CheckOutput(summary=_line("Read an event in ", sample.name))
+            return CheckOutput(summary=fit_summary("Read an event in ", sample.name))
         _first_mailbox_that(
             _Candidates(gateway, config),
             calendar_with_event,
@@ -856,21 +848,21 @@ class _CalendarReadCheck(_ConfigReadingCheck):
             remediation=CALENDAR_READ_REMEDIATION,
             unending_row=_EVENTS_UNENDING_ROW,
         )
-        return CheckOutput(summary=_line("Read an event in ", _SAMPLED_MAILBOX))
+        return CheckOutput(summary=fit_summary("Read an event in ", _SAMPLED_MAILBOX))
 
 
-def _calendar_denied_row(name: str) -> MicrosoftRowText:
+def _calendar_denied_row(name: str) -> CheckRowText:
     return _row(
-        _line("No permission to read calendar of ", name),
+        fit_summary("No permission to read calendar of ", name),
         f"The app cannot read this mailbox's calendar.\n{_CALENDAR_GRANT}",
     )
 
 
-def _mailbox_problem_row(problem: MailboxProblem) -> MicrosoftRowText:
+def _mailbox_problem_row(problem: MailboxProblem) -> CheckRowText:
     """The summary can cut the address, so the description starts with the
     full address and the reason."""
     if problem.status is None:
-        row: MicrosoftRowText = _mailbox_not_found_row(problem.address)
+        row: CheckRowText = _mailbox_not_found_row(problem.address)
     elif problem.status == 403:
         row = _mail_denied_row(problem.address)
     else:
@@ -881,14 +873,14 @@ def _mailbox_problem_row(problem: MailboxProblem) -> MicrosoftRowText:
 class _ConfiguredMailboxesCheck(_ConfigReadingCheck):
     """Resolves and probes every explicitly configured mailbox. Some
     unreachable is INCOMPLETE, and the samples open the reachable ones; none
-    reachable FAILS."""
+    reachable FAILS. With no mailbox selected, also on a config-less run, it
+    does not apply."""
 
     def __init__(self) -> None:
         super().__init__(
             check_id=_CONFIGURED_MAILBOXES_CHECK_ID,
             display_name="Find selected mailboxes",
             remediation=f"{MAILBOX_UNAVAILABLE_REMEDIATION} {EXCHANGE_SCOPE_REMEDIATION}",
-            requires_connector_config=True,
         )
 
     def applies(self, form_state: FormState[OutlookConnectorConfig]) -> bool:
@@ -896,6 +888,8 @@ class _ConfiguredMailboxesCheck(_ConfigReadingCheck):
 
     def run(self, context: CapabilityCheckContext) -> CheckOutput:
         addresses = configured_addresses(self.config(context))
+        if not addresses:
+            raise CheckNotApplicableError("No mailboxes are selected.")
         problems: list[MailboxProblem] = describe_unavailable_mailboxes(
             _gateway(context), addresses
         )
@@ -912,7 +906,7 @@ class _ConfiguredMailboxesCheck(_ConfigReadingCheck):
             + ", ".join(problem.describe() for problem in problems)
             + f". {MAILBOX_UNAVAILABLE_REMEDIATION} {EXCHANGE_SCOPE_REMEDIATION}"
         )
-        first: MicrosoftRowText = _mailbox_problem_row(problems[0])
+        first: CheckRowText = _mailbox_problem_row(problems[0])
         if len(problems) == len(addresses):
             _raise_row(
                 ConnectorValidationError,
@@ -941,23 +935,26 @@ class _ConfiguredMailboxesCheck(_ConfigReadingCheck):
         )
 
 
-def _group_problem_row(problem: GroupProblem) -> MicrosoftRowText:
+def _group_problem_row(problem: GroupProblem) -> CheckRowText:
+    prefix: str = (
+        "Group not found: " if problem.match_count == 0 else "Group name not unique: "
+    )
     return _row(
-        _line("Group not found: ", problem.identifier),
+        fit_summary(prefix, problem.identifier),
         f"{problem.describe()}.\nUse the group's object ID in Mailbox Groups.",
     )
 
 
 class _ConfiguredGroupsCheck(_ConfigReadingCheck):
     """Each configured group names exactly one Entra group the app can read.
-    Some unusable is INCOMPLETE; none usable FAILS."""
+    Some unusable is INCOMPLETE; none usable FAILS. With no group selected,
+    also on a config-less run, it does not apply."""
 
     def __init__(self) -> None:
         super().__init__(
             check_id=_CONFIGURED_GROUPS_CHECK_ID,
             display_name="Find selected groups",
             remediation=f"{GROUP_UNAVAILABLE_REMEDIATION} {GROUP_LISTING_REMEDIATION}",
-            requires_connector_config=True,
         )
 
     def applies(self, form_state: FormState[OutlookConnectorConfig]) -> bool:
@@ -965,6 +962,8 @@ class _ConfiguredGroupsCheck(_ConfigReadingCheck):
 
     def run(self, context: CapabilityCheckContext) -> CheckOutput:
         groups = configured_groups(self.config(context))
+        if not groups:
+            raise CheckNotApplicableError("No mailbox groups are selected.")
         try:
             problems: list[GroupProblem] = describe_unavailable_groups(
                 _gateway(context), groups, denied_row=_GROUPS_DENIED_ROW
@@ -991,7 +990,7 @@ class _ConfiguredGroupsCheck(_ConfigReadingCheck):
             + ", ".join(problem.describe() for problem in problems)
             + f". {GROUP_UNAVAILABLE_REMEDIATION}"
         )
-        first: MicrosoftRowText = _group_problem_row(problems[0])
+        first: CheckRowText = _group_problem_row(problems[0])
         if len(problems) == len(groups):
             _raise_row(
                 ConnectorValidationError,

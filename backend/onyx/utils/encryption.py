@@ -21,7 +21,7 @@ from onyx.configs.app_configs import (
     SECRET_KEY_VERSION,
     SECRET_OLD_KEY_VERSIONS,
 )
-from onyx.configs.constants import MASK_CREDENTIAL_CHAR, MASK_CREDENTIAL_LONG_RE
+from onyx.configs.constants import MASK_CREDENTIAL_LONG_RE, MASK_CREDENTIAL_SHORT
 from onyx.connectors.google_utils.shared_constants import (
     DB_CREDENTIALS_AUTHENTICATION_METHOD,
 )
@@ -323,7 +323,7 @@ def mask_string(sensitive_str: str) -> str:
     min_masked_chars = 6
 
     if len(sensitive_str) < visible_start + visible_end + min_masked_chars:
-        return "••••••••••••"
+        return MASK_CREDENTIAL_SHORT
 
     return f"{sensitive_str[:visible_start]}...{sensitive_str[-visible_end:]}"
 
@@ -391,7 +391,8 @@ def is_masked_credential(value: str) -> bool:
     - Short strings (< 14 chars): "••••••••••••" (U+2022 BULLET)
     - Long strings (>= 14 chars): "abcd...wxyz" (first4 + "..." + last4)
     """
-    return MASK_CREDENTIAL_CHAR in value or bool(MASK_CREDENTIAL_LONG_RE.match(value))
+    # The whole placeholder, not any bullet: a real secret may contain one.
+    return value == MASK_CREDENTIAL_SHORT or bool(MASK_CREDENTIAL_LONG_RE.match(value))
 
 
 def reject_masked_credentials(credentials: dict[str, Any]) -> None:

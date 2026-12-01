@@ -716,6 +716,7 @@ class LitellmLLM(LLM):
         supports_reasoning: bool = False,
         supports_images: bool | None = None,
         is_router: bool = False,
+        model_configuration_id: int | None = None,
     ):
         # No instance-level timeout: invoke() and stream() each take their own,
         # so an instance default would be a second source of truth.
@@ -724,6 +725,7 @@ class LitellmLLM(LLM):
         self._model_provider = model_provider
         self._model_version = model_name
         self._is_router = is_router
+        self._model_configuration_id = model_configuration_id
         self._api_key = api_key
         self._deployment_name = deployment_name
         self._api_base = api_base
@@ -876,6 +878,7 @@ class LitellmLLM(LLM):
                     model=self._model_version,
                     served_model=routed_model,
                     provider=provider,
+                    model_configuration_id=self._model_configuration_id,
                     prompt_tokens=usage.prompt_tokens,
                     completion_tokens=usage.completion_tokens,
                     cache_read_tokens=usage.cache_read_input_tokens,
@@ -1174,20 +1177,17 @@ class LitellmLLM(LLM):
                 ReasoningParamStyle.ANTHROPIC_ADAPTIVE,
                 ReasoningParamStyle.ANTHROPIC_BUDGET,
             ):
-                # Mid tool loop, Anthropic requires the signed thinking block
-                # we may not have, so skip thinking there. LiteLLM's
-                # modify_params workaround doesn't cover all providers
-                # (notably Bedrock).
-                in_tool_loop = _prompt_in_tool_loop(prompt)
-
+                # Thinking is sent on every request of the tool loop. Anthropic
+                # and Bedrock accept a tool-call message without thinking
+                # blocks, and LiteLLM's drop of the param is patched out
+                # (_patch_anthropic_keeps_requested_thinking).
                 if reasoning_style is ReasoningParamStyle.ANTHROPIC_ADAPTIVE:
                     # No signed blocks to lose, and without it Claude 5 picks
                     # its own effort rather than ours.
                     optional_kwargs["output_config"] = {
                         "effort": ANTHROPIC_ADAPTIVE_REASONING_EFFORT[reasoning_effort],
                     }
-                    if not in_tool_loop:
-                        optional_kwargs["thinking"] = {"type": "adaptive"}
+                    optional_kwargs["thinking"] = {"type": "adaptive"}
                 else:
                     budget_tokens: int | None = ANTHROPIC_REASONING_EFFORT_BUDGET.get(
                         reasoning_effort
@@ -1195,10 +1195,8 @@ class LitellmLLM(LLM):
                     # thinking.type=enabled is rejected alongside a forced
                     # tool_choice (only adaptive thinking supports forced tool
                     # use), so skip thinking for a NamedToolChoice.
-                    if (
-                        budget_tokens is not None
-                        and not in_tool_loop
-                        and not isinstance(tool_choice, NamedToolChoice)
+                    if budget_tokens is not None and not isinstance(
+                        tool_choice, NamedToolChoice
                     ):
                         if max_tokens is not None:
                             response_reserve = max(1, GEN_AI_NUM_RESERVED_OUTPUT_TOKENS)
@@ -1409,16 +1407,18 @@ class LitellmLLM(LLM):
                 return min(read_timeout_s, remaining)
 
             def _call_litellm(opts: dict[str, Any], max_tokens_arg: int | None) -> Any:
-                timeout = _attempt_timeout()
                 # Injection disabled means no env writer exists anywhere in
                 # the process, so skip the rwlock entirely. Built per attempt
                 # because the context manager is single-use.
                 env_ctx: AbstractContextManager[None] = (
-                    temporary_env_and_lock(self._env_only_custom_config)
+                    temporary_env_and_lock(
+                        self._env_only_custom_config, deadline=deadline
+                    )
                     if env_injection_enabled
                     else nullcontext()
                 )
                 with env_ctx:
+                    timeout = _attempt_timeout()
                     check_cancelled()
                     return litellm.completion(
                         model=model,
@@ -1552,6 +1552,7 @@ class LitellmLLM(LLM):
             reasoning_effort_user_default=self._reasoning_effort_user_default,
             reasoning_effort_max=self._reasoning_effort_max,
             supports_reasoning=self._supports_reasoning,
+            model_configuration_id=self._model_configuration_id,
         )
 
     def _uses_isolated_client(self) -> bool:
@@ -1585,10 +1586,10 @@ class LitellmLLM(LLM):
         The caller owns the generation span. Use ``invoke`` for shared messages.
 
         Sends one plain request, so the socket read timeout is the whole budget.
-        The only exception is env injection of custom_config (self-hosted
-        default): the process-wide env lock must cover connection setup only,
-        not a whole inference, so we stream and reassemble. The deadline then
-        applies between chunks.
+        Calls that inject custom_config into the environment stream and reassemble
+        to release the write lock after connection setup. Other calls use a plain
+        request and hold a shared read lock when injection is enabled. The deadline
+        includes lock acquisition and applies between chunks for streamed calls.
         """
         from litellm import HTTPHandler
         from litellm import ModelResponse as LiteLLMModelResponse
@@ -1636,7 +1637,7 @@ class LitellmLLM(LLM):
         # they will realize that their OpenAI handling is not threadsafe. Hope they will just fix it.
         deadline = time.monotonic() + total_timeout_s
         env_injection_enabled = _env_injection_enabled()
-        use_stream = env_injection_enabled
+        use_stream = env_injection_enabled and bool(self._env_only_custom_config)
         read_timeout = max(1, math.ceil(total_timeout_s))
 
         client = None
@@ -2088,7 +2089,9 @@ class LitellmLLM(LLM):
 
 
 @contextmanager
-def temporary_env_and_lock(env_variables: dict[str, str]) -> Iterator[None]:
+def temporary_env_and_lock(
+    env_variables: dict[str, str], *, deadline: float | None = None
+) -> Iterator[None]:
     """
     Temporarily sets the environment variables to the given values while holding
     the exclusive write side of _env_rwlock, so no concurrent LLM call can
@@ -2098,21 +2101,24 @@ def temporary_env_and_lock(env_variables: dict[str, str]) -> Iterator[None]:
     concurrently with each other and only block while a writer has env vars
     injected.
     """
-    if not env_variables:
-        with _env_rwlock.gen_rlock():
+    lock = _env_rwlock.gen_wlock() if env_variables else _env_rwlock.gen_rlock()
+    timeout = -1 if deadline is None else max(0, deadline - time.monotonic())
+    if not lock.acquire(timeout=timeout):
+        raise LLMTimeoutError("LLM call timed out waiting for the environment lock")
+    try:
+        if not env_variables:
             yield
-        return
+            return
 
-    masked_env = {
-        key: mask_env_value_for_logging(key, value)
-        for key, value in env_variables.items()
-    }
-    logger.info(
-        "temporary_env_and_lock setting custom_config env var(s): %s",
-        masked_env,
-    )
-    start_time = time.monotonic()
-    with _env_rwlock.gen_wlock():
+        masked_env = {
+            key: mask_env_value_for_logging(key, value)
+            for key, value in env_variables.items()
+        }
+        logger.info(
+            "temporary_env_and_lock setting custom_config env var(s): %s",
+            masked_env,
+        )
+        start_time = time.monotonic()
         logger.debug("Acquired env write lock in temporary_env_and_lock")
         # Store original values (None if key didn't exist)
         original_values: dict[str, str | None] = {
@@ -2128,7 +2134,9 @@ def temporary_env_and_lock(env_variables: dict[str, str]) -> Iterator[None]:
                 else:
                     os.environ[key] = original_value  # Restore original value
 
-    logger.info(
-        "temporary_env_and_lock write section took %.3f seconds",
-        time.monotonic() - start_time,
-    )
+        logger.info(
+            "temporary_env_and_lock write section took %.3f seconds",
+            time.monotonic() - start_time,
+        )
+    finally:
+        lock.release()

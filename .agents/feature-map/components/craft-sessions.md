@@ -24,10 +24,9 @@ document (see [[craft-admin]])
 `backend/onyx/server/features/build/sandbox/user_library.py`
 
 **Read first:** `.agents/feature-map/components/core-chat-loop.md` for the
-contrast (Craft is a parallel turn engine, not the chat loop), `docs/craft/
-craft-main-plan.md` for the product overview, and `docs/craft/features/
-streaming/preserve-opencode-sessions.md` for opencode history durability,
-which this document leans on heavily in §4.5 and §9.
+contrast (Craft is a parallel turn engine, not the chat loop), and
+`[[craft-sandboxes]]` for opencode history durability, which this document
+leans on heavily in §4.5 and §9.
 
 This document does **not** own: sandbox provisioning and pod lifecycle
 mechanics (`[[craft-sandboxes]]`), parsing the opencode event stream itself
@@ -155,6 +154,7 @@ protects.
 | `OPENCODE_PROMPT_INACTIVITY_TIMEOUT_SECONDS` | env-configured | A single opencode step going silent this long aborts that step; the executor re-prompts (see §4.2). |
 | `SANDBOX_APPROVAL_WAIT_TIMEOUT_SECONDS` | env-configured | How long the sandbox proxy parks on an `ASK` request before treating it as expired; also the "live" window `list_live_approvals` uses. |
 | `SESSION_FLOW_LOCK_LEASE_SECONDS` | derived from provisioning deadlines | Lease on the per-user session-creation lock. |
+| `SANDBOX_CLEANUP_DEADLINE_SECONDS` | 6000 | Application deadline for a cleanup sweep. Ownership checks stop later operations after expiry. |
 | `ENABLE_OPENCODE_DEBUGGING` | false | Gates `debug.py`'s pod-log-stream endpoint; 404s (not 403) when off. |
 
 ---
@@ -190,6 +190,14 @@ ActionReceipt  ── gated_app, approval (nullable, SET NULL on delete)
 against stale provisioning attempts), `skills_hash`, `mcp_config_hash`,
 `encrypted_pat`. Owned in depth by `[[craft-sandboxes]]`; this document only
 reads it to decide whether a turn can run.
+`cleanup_checkpoint` records committed cleanup proof for one attempt, workspace storage instance, and heartbeat.
+Idle and FAILED cleanup commit this proof before deleting runtime resources that hold prior work.
+FAILED cleanup skips the proof for runtimes from the current attempt and when no workspace storage identity exists.
+Retries reuse it only while the runtime is absent and all three values match.
+The reaper can resume deletion after runtime loss. New provisioning and successful sleep clear this proof.
+Heartbeat updates clear it too. Uploads and file deletions commit that update before changing files.
+Upload and file deletion endpoints hold `session_creation_lock` during the mutation.
+The reaper holds the same lock during its final checkpoint commit and runtime termination.
 
 ### `Artifact` (`backend/onyx/db/models.py:Artifact`)
 
@@ -197,6 +205,8 @@ One mutable row per `(session_id, path)`, upserted at turn end
 (`db/artifact.py:upsert_artifact`). `source_revision` stores the observed filesystem revision;
 Changes advance `version` and invalidate `archive_file_id`.
 Unchanged files keep their producing `turn_index`. `viewed_revision` records the session owner's last viewed version.
+Chat file links and uploaded attachment Expand actions open the file in the output panel.
+The panel provides Download for unsupported attachments. The output panel owns file-view acknowledgements, including updates while a file stays active.
 `deleted=True` retains the row so chat can display an unavailable card.
 
 ### `ActionReceipt` (`backend/onyx/db/models.py:ActionReceipt`)
@@ -249,10 +259,12 @@ Session and sandbox identities are **committed before external
 provisioning**: "reserve, then reconcile, then finalize"
 (`session/api.py`, comment on `create_session`). A failed or
 interrupted attempt leaves durable, repairable state instead of rolling back
-to nothing; a later request converges on the same IDs. The Redis lock only
-reduces duplicate provisioning work under concurrency; correctness comes
-from the committed reservation plus the sandbox's
-`provisioning_attempt_number` fence (owned by `[[craft-sandboxes]]`).
+to nothing; a later request converges on the same IDs. Periodic cleanup also
+marks abandoned attempts FAILED and collects owned runtime resources.
+The backend provisioning lock uses `CacheBackend` and serializes creation and cleanup.
+Committed reservations and `provisioning_attempt_number` fence database writes.
+Cleanup also checks observed resource identities before deletion.
+These controls are owned by `[[craft-sandboxes]]`.
 
 A session becomes runnable through `ensure_session_ready`
 (`session/session_ready.py:ensure_session_ready`), called both from the
@@ -462,23 +474,25 @@ Readiness polling survives a successor load for the same session instance and sa
 Readiness updates preserve the newer turn and require the same session instance and sandbox.
 Cached skill notices accept server state only if no newer skill-state update or skill reload intervened.
 
-Two distinct persistence surfaces, per `docs/craft/features/streaming/
-preserve-opencode-sessions.md` and confirmed against
-`session/sandbox_lifecycle.py`:
+Two distinct persistence surfaces (`session/sandbox_lifecycle.py`). They are
+separate because opencode keeps every session of a sandbox in one data store,
+which a per-session archive cannot represent safely:
 
 - **Per-session workspace snapshots** (`outputs/`, `attachments/`): created
   by `create_session_snapshot_keep_latest`
-  (`sandbox_lifecycle.py`), restored by `ensure_session_ready`. Owned in
-  depth by `[[craft-sandboxes]]`.
+  (`sandbox_lifecycle.py`), restored by `ensure_session_ready`. The new archive's
+  database reference commits before old archives are pruned. A failed commit
+  preserves the previous committed snapshot. Owned in depth by `[[craft-sandboxes]]`.
 - **Sandbox-global opencode history** (`.opencode-data/`, shared by every
   `BuildSession` in one sandbox): captured by
   `sandbox_manager.create_opencode_history_snapshot`, which is called from
-  three places (owned in depth by `[[craft-sandboxes]]` §4.5):
+  four automatic paths (owned in depth by `[[craft-sandboxes]]` §4.5):
   1. `sleep_sandbox` (`sandbox_lifecycle.py`, comment: "Chat
      history lives outside session workspaces; capture it before the
-     [terminate]"), before putting an idle sandbox to sleep. If the snapshot
-     fails but the pod still passes a health check, the reap is skipped
-     rather than sleeping a healthy sandbox without fresh history.
+     [terminate]"), before putting an idle sandbox to sleep. Snapshot or workspace
+     discovery failure aborts sleep, including on unhealthy or unreachable runtimes.
+     Confirmed missing storage skips checkpoint calls. Incomplete deletion leaves
+     session ports allocated and does not mark the sandbox SLEEPING.
   2. `cleanup_idle_sandboxes_task` (`background/celery/tasks/build/tasks.py`),
      a periodic background sweep: any sandbox with a session whose latest
      snapshot is older than `idle_timeout / SNAPSHOT_INTERVAL_DIVISOR` (15
@@ -487,6 +501,12 @@ preserve-opencode-sessions.md` and confirmed against
   3. `snapshot_opencode_history_before_recovery`
      (`sandbox_lifecycle.py`), best-effort, before terminating an
      **unhealthy** sandbox during recovery.
+  4. `_checkpoint_failed_runtime` (`session/resource_cleanup.py`), before collecting
+     a FAILED owner's runtime that can contain prior session work. It captures
+     opencode history only when the manager sets
+     `supports_opencode_history_persistence`. Checkpoint
+     failure preserves those resources for retry. Fresh Kubernetes pods with current
+     attempt labels do not require this checkpoint. Retained Docker volumes do.
 
 **There is no per-turn capture.** The background sweep (`cleanup_idle_sandboxes_task`)
 tries to keep opencode history fresh, with a target of
@@ -506,6 +526,18 @@ State this precisely: `BuildMessage` history (what the user sees on reload)
 is never lost; opencode's own resumable-agent-state can be, within the
 background-sweep bound. See `[[craft-sandboxes]]` for the reaper, sweep, and
 recovery mechanics this depends on.
+
+The saved `opencode_session_id` is used optimistically:
+
+- `OpencodeServeClient.ensure_session` reuses the id on `200`. On `404` (the
+  restored history does not contain it), it creates a new opencode session,
+  and the caller saves the new id. The new session does not get the earlier
+  `BuildMessage` history. Any other lookup error fails the turn, so an
+  outage cannot silently replace the session.
+- Session delete (`SessionManager.delete_session`) tries to delete the live
+  opencode session when the sandbox is running. A failure does not block the
+  delete. It never changes the durable opencode history archive, so opencode
+  rows for deleted sessions can remain in that archive.
 
 ### 4.6 Approvals
 
@@ -630,12 +662,13 @@ files):
    `SandboxProvisionPhase.HYDRATE_MANAGED_CONTENT`) pushes both to the
    sandbox, the library to `USER_LIBRARY_MOUNT_PATH`.
 
-`docs/craft/features/user-library-sync.md` describes this same three-layer
-architecture (HTTP/DB/sandbox-sync) correctly, but names a function,
-`hydrate_user_library`, that **does not exist** in the current code (nor does
-`create_session__no_commit`, which the doc also cites); the actual call sites
-are the two above. Treat the doc's architecture as current and its specific
-function names as stale.
+Files live in the default file store (`get_default_file_store()`), not a
+Craft-specific bucket. Each push sends the full set and swaps the mount
+atomically, so an empty set clears deleted files. `build_user_library_fileset`
+strips the leading `/` from each path because the push daemon rejects
+absolute paths. `store_user_file` saves the new blob first and returns the
+old blob id. Call `cleanup_old_blobs` only after the final commit: if the
+commit fails after the delete, the row points at a deleted blob.
 
 ### 4.9 Model selection
 
@@ -747,11 +780,11 @@ A directory scan reports current files, not exact per-turn provenance.
    `session_runtime_intact` is the fast-path check; anything that fails it
    must route through `ensure_session_ready` under the user's
    `session_creation_lock`, never rebuild a workspace ad hoc.
-5. **History must reach durable storage before a healthy sandbox can be reaped.**
-   `sleep_sandbox` aborts the reap when a workspace snapshot fails or when
-   the opencode history snapshot fails on a pod that passes `health_check`.
-   If the pod is unreachable, `sleep_sandbox` logs a warning and sleeps the
-   sandbox without a fresh history snapshot. See §4.5 for this gap.
+5. **History must reach durable storage before recoverable storage is reaped.**
+   `sleep_sandbox` aborts after workspace discovery, workspace snapshot, or
+   opencode history snapshot failure. An unhealthy endpoint does not prove storage
+   loss. Only confirmed missing storage skips checkpoint calls. Sleep finalization
+   requires successful deletion of the observed resources and the same database attempt.
 6. **A `client_request_id` makes `send-message` idempotent**, not merely
    deduplicated at the HTTP layer: `get_turn_for_request` returns the
    existing turn for a repeated id rather than creating a second one.
@@ -812,7 +845,7 @@ A directory scan reports current files, not exact per-turn provenance.
 | changes session state (`BuildSession` columns, `session_ready.py`) | `session_runtime_intact`'s fast-path check; `reconcile_session_llm_config`'s short-circuit comparison; any snapshot/restore path in `[[craft-sandboxes]]` that reads these columns |
 | changes artifact upsert or hashing | the FE artifact list/version display; `export_docx`/`download_artifact`, which read the live workspace, not the DB row's cached bytes |
 | changes user library sync | both trigger sets (upload/delete synchronous sync via `sync_user_library_to_active_sandboxes`, and session-provisioning sync via `build_managed_content_payload`/`push_managed_content`); the shared `Document`/cc-pair machinery other ingestion consumers also read |
-| changes opencode history capture points | `[[craft-sandboxes]]`'s reaper, background-sweep, and recovery paths that are the three callers; the manual `/opencode-history-snapshot` endpoint, if you wire up a per-turn caller for the first time |
+| changes opencode history capture points | `[[craft-sandboxes]]`'s reaper, background-sweep, recovery, and failed-runtime cleanup paths; the manual `/opencode-history-snapshot` endpoint, if you wire up a per-turn caller for the first time |
 
 ---
 
@@ -852,14 +885,12 @@ env. `backend/tests/integration/common_utils/managers/build_session.py` and
 ### Local dev
 
 Craft sandboxes are real Kubernetes pods; there is no non-cluster shortcut
-for interactive session/turn work. `docs/craft/dev/local-kubernetes.md` is
-the canonical setup: a local `kind` cluster pinned to Kubernetes `>= 1.33`
-(native restartable init sidecar containers require it), `telepresence` for
-DNS/VPN into the cluster, and the vscode debugger attached to
-`api_server`/`celery`/`web`. Use `docs/craft/dev/local-compose-craft.md`
-instead only when the change is in the docker sandbox backend or
-`sandbox-proxy` specifically (`SANDBOX_BACKEND=docker`); it is slower for
-general Craft work.
+for interactive session/turn work. The canonical setup is a local `kind`
+cluster pinned to Kubernetes `>= 1.33` (native restartable init sidecar
+containers require it), with `telepresence` for DNS/VPN into the cluster (see
+`[[craft-sandboxes]]` and the `onyx-craft-dev` skill). Use the Docker backend
+(`SANDBOX_BACKEND=docker`) only when the change is in the docker sandbox
+backend or `sandbox-proxy`; it is slower for general Craft work.
 `deployment/helm/dev/k8s-up.sh` removes Kindnet's CPU limit and waits for its
 rollout on both new and existing clusters. CPU requests and memory settings stay
 unchanged. This prevents the container's CPU quota from throttling network-policy
@@ -903,8 +934,8 @@ processing and blocking sandbox egress during OpenCode startup.
 - **`/build/sessions/{id}/opencode-history-snapshot` is a manual capture
   hook.** Tests and operators call it. No frontend code calls it. Do not
   assume a per-turn or per-send history capture happens. The automatic
-  capture points are idle-reap sleep, the periodic background sweep, and
-  best-effort pre-recovery (§4.5).
+  capture points are idle-reap sleep, the periodic background sweep,
+  best-effort pre-recovery, and cleanup of FAILED runtimes with prior session work (§4.5).
 - **Subagent messages skip the interactive-turn queue entirely.**
   `send_subagent_message` (`session/messages.py`) streams synchronously
   through `SessionManager.send_subagent_message` →
@@ -923,20 +954,15 @@ processing and blocking sandbox egress during OpenCode startup.
   a crash between the write and the dispose; a config that looks correct on
   disk can still be running against a stale instance until the marker is
   cleared.
-- **The `/compact` slash command described in
-  `docs/craft/features/compact-command.md` is a design doc, not (yet) wired
-  up in the frontend picker or a backend `kind="compact"` turn** at the time
-  of writing; the `CompactionPacket`/`CompactionMarker` rendering path it
-  builds on **is** implemented (automatic compaction renders today), but the
-  manual trigger is not. Verify against code before citing this doc as
-  current behaviour.
-- **The subagents-view redesign in
-  `docs/craft/features/subagents/2026-05-28-subagents-view-design.md` is
-  also a plan, not current behaviour.** Today's subagent UI is the single
-  collapsible `TaskBody` card
-  (`web/src/app/craft/components/tool-cards/TaskBody.tsx`); the doc's
-  side-panel live-transcript view depends on an unshipped "universal panel"
-  refactor.
+- **There is no manual `/compact` command.** Only opencode's automatic
+  compaction shows in the transcript: `session.compacted` becomes a
+  `CompactionPacket`, and the text of the `summary: true` message is not
+  streamed (`translate_opencode_event`). A manual trigger must run as a full
+  streaming turn. A bare `POST /session/{id}/summarize` produces events that
+  no consumer reads, so nothing renders.
+- **Sub-agent activity has no stream of its own.** `SubagentView.tsx` and
+  `AgentSwitcher.tsx` render child-session events that arrive on the parent
+  turn stream; see `[[craft-streaming]]` §9.
 - **User library files are ordinary ingestion `Document` rows**, not a
   Craft-only table. A change to generic document/connector logic (deletion,
   metadata handling, permission sync) can silently affect Craft's user

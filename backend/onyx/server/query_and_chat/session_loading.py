@@ -46,11 +46,9 @@ from onyx.server.query_and_chat.streaming_models import (
     CrmUpdateToolStart,
     CustomToolArgs,
     CustomToolDelta,
-    CustomToolErrorInfo,
     CustomToolStart,
     FileReaderResult,
     FileReaderStart,
-    GeneratedImage,
     ImageGenerationFinal,
     ImageGenerationToolStart,
     IntermediateReportDelta,
@@ -72,6 +70,7 @@ from onyx.server.query_and_chat.streaming_models import (
     SearchToolStart,
     SectionEnd,
 )
+from onyx.tools.results import CustomToolErrorInfo, GeneratedImage
 from onyx.tools.tool_implementations.calendar.search_calendar_tool import (
     SearchCalendarTool,
 )

@@ -138,6 +138,14 @@ def test_system_one_protocol(
     "provider,url",
     [
         (DecisionProvider.OPENAI, "https://api.openai.com/v1/decisions"),
+        (
+            DecisionProvider.ZOOM_AI,
+            "https://api.zoom.us/v2/aiservices/decisions/decide",
+        ),
+        (
+            DecisionProvider.VERCEL_AI_GATEWAY,
+            "https://ai-gateway.vercel.sh/v1/decisions",
+        ),
     ],
 )
 def test_array_protocol_preserves_refusals(
@@ -180,7 +188,11 @@ def test_array_protocol_preserves_refusals(
                     {"type": "refusal", "name": "team"},
                     {"type": "refusal", "name": "severity"},
                 ],
-                "usage": {"input_tokens": 42, "output_tokens": 0},
+                "usage": (
+                    {"input_units": 42, "output_units": 0, "unit_type": "tokens"}
+                    if provider == DecisionProvider.ZOOM_AI
+                    else {"input_tokens": 42, "output_tokens": 0}
+                ),
             },
         )
 
@@ -280,6 +292,46 @@ def test_openrouter_custom_base_uses_alpha() -> None:
 
 
 @pytest.mark.parametrize(
+    "api_base",
+    [
+        "https://proxy.example/api",
+        "https://proxy.example/api/v1",
+        "https://proxy.example/api/v1/",
+    ],
+)
+def test_gateway_custom_bases_use_versioned_decision_endpoint(api_base: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://proxy.example/api/v1/decisions"
+        return httpx.Response(
+            200,
+            json={
+                "model": "test-model",
+                "answers": [{"type": "predicate", "name": "check", "probability": 0.9}],
+            },
+        )
+
+    with closing(httpx.Client(transport=httpx.MockTransport(handler))) as transport:
+        with patch("onyx.llm.decisions.client.httpx.Client", return_value=transport):
+            result = DecisionClient(
+                DecisionProvider.VERCEL_AI_GATEWAY,
+                "test-model",
+                "test-key",
+                api_base=api_base,
+            ).decide(
+                DecisionRequest(
+                    input="Test",
+                    questions=[
+                        PredicateQuestion(name="check", instructions="Is this a test?")
+                    ],
+                ),
+                flow=LLMFlow.MODEL_VALIDATION,
+            )
+    assert result.model_dump()["answers"] == [
+        {"type": "predicate", "name": "check", "probability": 0.9}
+    ]
+
+
+@pytest.mark.parametrize(
     "mode", [TraceContentMode.FULL, TraceContentMode.METADATA_ONLY]
 )
 def test_traces_respect_content_mode(mode: TraceContentMode) -> None:
@@ -324,7 +376,9 @@ def test_traces_respect_content_mode(mode: TraceContentMode) -> None:
         assert span.span_data.output == [response]
 
 
-@pytest.mark.parametrize("provider", [DecisionProvider.OPENAI])
+@pytest.mark.parametrize(
+    "provider", [DecisionProvider.OPENAI, DecisionProvider.ZOOM_AI]
+)
 def test_array_protocol_returns_distributions(
     provider: DecisionProvider, decision_request: DecisionRequest
 ) -> None:

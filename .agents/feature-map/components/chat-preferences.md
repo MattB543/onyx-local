@@ -143,12 +143,17 @@ A schema change here is a KV-blob field addition, not a migration; see root
 
 ## 4. How it works
 
-Chat Preferences includes an always-visible Model selection section beneath the
-general chat behavior controls. It uses a smaller static header, without a
-disclosure control. `ChatTaskModelSettings` owns its model-provider fetch and
-shows Chat naming model and Search selection model immediately on page load.
-Both optional selectors show Use Default model
-when unset and save/reset independently from the page's workspace settings.
+Chat Preferences starts with two cards. The chat card holds Default Language,
+Chat Naming Model, Multi-Model Generation, Deep Research and Chat Auto-Scroll.
+The search card holds Search Selection Model, Search Mode and Auto-Detect
+Search Filters. Temperature Control and Reasoning Control are on Language
+Models. `ChatTaskModelSettings` exports one row component for each task model.
+Each row owns its model-provider fetch. Each selector starts with a Global
+Default row above a divider: "Chat Default", since an unset task runs on the
+chat's own model (search selection in the Search UI uses the workspace
+default instead).
+Global Default clears the designation. Each row saves independently from the
+page's workspace settings.
 CHAT_NAMING controls naming; SEARCH_SELECTION controls document selection and
 relevance checks. Neither changes query rewrites, and neither falls back to
 the other. Language Models retains provider configuration and the default chat
@@ -197,6 +202,7 @@ do it on the agent itself, not from chat-preferences.
 ### 4.2 Basic information and organization profile
 
 `db/memory.py:get_memories(user, db_session)` builds one `UserMemoryContext`
+from `backend/onyx/context/models.py`
 per turn (called from `process_message.py:build_chat_turn`, owned by
 [[core-chat-loop]]). It reads `user.personal_name`, `user.personal_role`,
 `user.email` for basic info, and calls
@@ -211,7 +217,7 @@ follows the identity provider.
 
 `process_message.py:build_chat_turn` strips memories from the assembled prompt
 when `user.use_memories` is `False`, via `user_memory_context.without_memories()`
-(`db/memory.py:UserMemoryContext.without_memories`), while keeping name, role,
+(`context/models.py:UserMemoryContext.without_memories`), while keeping name, role,
 and preferences intact. The **full** context (including memories) is still
 passed into `run_llm_loop` so the `MemoryTool` can still read and update
 existing memories mid-turn (`inject_memories_in_prompt=user.use_memories`,

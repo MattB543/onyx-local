@@ -1,6 +1,7 @@
 """Starting granular capability-check runs: mark the scope RUNNING, then enqueue."""
 
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -19,12 +20,8 @@ from onyx.configs.constants import (
 )
 from onyx.connectors.capability_checks.draft_runs import (
     DRAFT_RUN_QUEUE_EXPIRY_SECONDS,
-    DraftCheckPlan,
     DraftCheckRunSnapshot,
-    DraftCheckState,
-    DraftCheckStateKind,
     DraftRerunMode,
-    DraftRunPairScope,
     DraftRunStatus,
     StoredDraftRun,
     apply_cached_result,
@@ -43,6 +40,7 @@ from onyx.connectors.capability_checks.draft_runs import (
     save_draft_run,
     set_latest_draft_run,
     skip_draft_check,
+    stop_blocked_draft_checks,
     wait_for_dependencies,
 )
 from onyx.connectors.capability_checks.form_state import (
@@ -53,13 +51,17 @@ from onyx.connectors.capability_checks.models import (
     CapabilityCheck,
     CapabilityCheckContext,
     DraftCheckActions,
+    DraftCheckPlan,
+    DraftCheckState,
+    DraftCheckStateKind,
+    DraftRunPairScope,
 )
 from onyx.connectors.capability_checks.registry import (
     get_capability_checks,
     has_named_capability_checks,
 )
 from onyx.connectors.capability_checks.runner import (
-    capability_check_run_stale_after,
+    capability_check_run_lease,
 )
 from onyx.connectors.connector_config import ConnectorConfig
 from onyx.connectors.factory import assert_user_can_use_credential
@@ -86,6 +88,10 @@ logger = setup_logger()
 _ENQUEUE_MARGIN_SECONDS = 60
 # How long a draft start waits for a concurrent start of the same draft key.
 _DRAFT_START_LOCK_WAIT_SECONDS = 10
+# A manual run replaces a live run older than this. Double clicks and other
+# tabs re-trigger within seconds; a Re-run minutes later asks for a fresh run,
+# e.g. of a run a worker restart left behind.
+_MANUAL_RERUN_REPLACES_AFTER = timedelta(minutes=5)
 
 
 class CapabilityRunEnqueueError(Exception):
@@ -151,9 +157,10 @@ def start_capability_check_run(
     with the config the run uses; None only for system triggers. The caller
     authorizes the user for the connector's pair.
 
-    Returns the RUNNING row, or None when an unexpired run is already in flight
-    (nothing is enqueued then). Commits before enqueueing, so the worker can
-    only observe the RUNNING mark.
+    Returns the RUNNING row, or None when a live run is already in flight
+    (nothing is enqueued then). A manual trigger also replaces a live run older
+    than ``_MANUAL_RERUN_REPLACES_AFTER``. Commits before enqueueing, so the
+    worker can only observe the RUNNING mark.
 
     Raises:
         OnyxError: The user may not use the credential with this config.
@@ -174,7 +181,12 @@ def start_capability_check_run(
         connector_id=connector_id,
         source=source,
         trigger=trigger,
-        active_within=capability_check_run_stale_after(source),
+        lease=capability_check_run_lease(source),
+        active_within=(
+            _MANUAL_RERUN_REPLACES_AFTER
+            if trigger == CapabilityCheckTrigger.MANUAL
+            else None
+        ),
     )
     if row is None:
         return None
@@ -478,19 +490,22 @@ def start_draft_capability_check_run(
             checks[-1] = kept
 
     has_pending = any(check.state == DraftCheckStateKind.PENDING for check in checks)
+    snapshot = DraftCheckRunSnapshot(
+        run_id=uuid4(),
+        draft_key=draft_key,
+        source=source,
+        credential_id=credential.id,
+        access_type=access_type,
+        status=DraftRunStatus.RUNNING if has_pending else DraftRunStatus.COMPLETED,
+        form_errors=form_state.errors,
+        unknown_fields=sorted(form_state.unknown),
+        checks=checks,
+    )
+    # A reused result after a skipped or failed dependency is "Not run".
+    stop_blocked_draft_checks(snapshot, [check for check, _ in plan.checks])
     run = StoredDraftRun(
         user_id=user_id,
-        snapshot=DraftCheckRunSnapshot(
-            run_id=uuid4(),
-            draft_key=draft_key,
-            source=source,
-            credential_id=credential.id,
-            access_type=access_type,
-            status=DraftRunStatus.RUNNING if has_pending else DraftRunStatus.COMPLETED,
-            form_errors=form_state.errors,
-            unknown_fields=sorted(form_state.unknown),
-            checks=checks,
-        ),
+        snapshot=snapshot,
         result_cache_keys=result_cache_keys,
         first_check_id=actions.start_check_id,
         pair_scope=pair_scope,

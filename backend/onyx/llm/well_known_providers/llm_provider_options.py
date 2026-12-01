@@ -60,6 +60,7 @@ def _get_provider_to_models_map() -> dict[str, list[str]]:
     """
     return {
         LlmProviderNames.TYPESAFE: iter_models(LlmProviderNames.TYPESAFE),
+        LlmProviderNames.ZOOM_AI: iter_models(LlmProviderNames.ZOOM_AI),
         OPENAI_PROVIDER_NAME: get_openai_model_names(),
         BEDROCK_PROVIDER_NAME: [],  # Dynamic - fetched from AWS API
         ANTHROPIC_PROVIDER_NAME: get_anthropic_model_names(),
@@ -137,7 +138,7 @@ def get_openai_model_names() -> list[str]:
 
     # NOTE: We are explicitly excluding all "timestamped" models
     # because they are mostly just noise in the admin configuration panel
-    # e.g. gpt-4o-2025-07-16, gpt-3.5-turbo-0613, etc.
+    # e.g. gpt-6-sol-2025-07-16, gpt-3.5-turbo-0613, etc.
     date_pattern = re.compile(r"-\d{4}")
 
     def is_valid_model(model: str) -> bool:

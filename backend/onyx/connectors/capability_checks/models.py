@@ -8,7 +8,6 @@ from functools import cached_property
 from typing import Annotated, Any, Generic, Literal
 from urllib.parse import urlsplit
 
-import requests
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -25,6 +24,7 @@ from onyx.connectors.capability_checks.form_state import (
     FormState,
     validate_form_state,
 )
+from onyx.connectors.capability_checks.generic_row import http_response_in_chain
 from onyx.connectors.exceptions import (
     ConnectorValidationError,
     CredentialExpiredError,
@@ -37,11 +37,13 @@ from onyx.connectors.exceptions import (
     UnreachableValidationError,
 )
 from onyx.connectors.interfaces import BaseConnector
+from onyx.connectors.models import CheckRowText, InputType
 from onyx.connectors.registry import CONNECTOR_CLASS_MAP
 from onyx.connectors.source_operations import SourceOperations
 from onyx.db.enums import AccessType, CapabilityCheckTrigger
 from onyx.utils.logger import setup_logger
 from onyx.utils.redaction import scrub_sensitive_values
+from onyx.utils.text_processing import shorten
 
 logger = setup_logger()
 
@@ -67,6 +69,7 @@ class CheckFindingKey(str, Enum):
     SHARED_DRIVES = "shared_drives"
     VISIBLE_ORGANIZATION_USERS = "visible_organization_users"
     VISIBLE_SPACES = "visible_spaces"
+    VISIBLE_PAGES = "visible_pages"
     READABLE_CHANNELS = "readable_channels"
     READABLE_MAILBOXES = "readable_mailboxes"
     READABLE_DRIVES = "readable_drives"
@@ -139,9 +142,7 @@ class CheckAdvisory(BaseModel):
     @field_validator("message")
     @classmethod
     def _bounded(cls, message: str) -> str:
-        if len(message) <= MAX_ADVISORY_LENGTH:
-            return message
-        return message[: MAX_ADVISORY_LENGTH - 1] + "…"
+        return shorten(message, MAX_ADVISORY_LENGTH)
 
 
 class CheckOutput(BaseModel):
@@ -322,35 +323,23 @@ def _cut_for_redaction(text: str, secrets: list[str]) -> str:
 
 def _http_detail(error: BaseException) -> CheckErrorDetail | None:
     """The HTTP response of the first error in the chain that has one, with
-    the whole body: ``check_error_detail`` redacts it, then cuts it. The
-    chain follows the cause, else the context the traceback would show."""
-    seen: set[int] = set()
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        # A source error without response data can wrap the HTTP error.
-        if isinstance(current, SourceApiError) and (
-            current.status_code is not None or current.url is not None or current.body
-        ):
-            return CheckErrorDetail(
-                status_code=current.status_code,
-                request=_request_line(current.method, current.url),
-                response_excerpt=current.body or None,
-            )
-        if isinstance(current, requests.HTTPError) and current.response is not None:
-            response = current.response
-            return CheckErrorDetail(
-                status_code=response.status_code,
-                request=_request_line(
-                    response.request.method if response.request else None,
-                    response.url,
-                ),
-                response_excerpt=response.text or None,
-            )
-        current = current.__cause__ or (
-            None if current.__suppress_context__ else current.__context__
+    the whole body: ``check_error_detail`` redacts it, then cuts it."""
+    response = http_response_in_chain(error)
+    if response is None:
+        return None
+    if isinstance(response, SourceApiError):
+        return CheckErrorDetail(
+            status_code=response.status_code,
+            request=_request_line(response.method, response.url),
+            response_excerpt=response.body or None,
         )
-    return None
+    return CheckErrorDetail(
+        status_code=response.status_code,
+        request=_request_line(
+            response.request.method if response.request else None, response.url
+        ),
+        response_excerpt=response.text or None,
+    )
 
 
 def check_error_detail(
@@ -377,17 +366,8 @@ def check_error_detail(
     return detail if detail != CheckErrorDetail() else None
 
 
-class CheckRowText(BaseModel):
-    """A row's line and description. In a hang-guard text,
-    ``TIME_LIMIT_PLACEHOLDER`` in the description gives the guard's time
-    limit, e.g. "10 minutes"."""
-
-    model_config = ConfigDict(frozen=True)
-
-    summary: str
-    description: str
-
-
+# In a hang-guard text's description, gives the guard's time limit, e.g.
+# "10 minutes".
 TIME_LIMIT_PLACEHOLDER = "{time_limit}"
 
 
@@ -400,6 +380,14 @@ def sign_in_timeout_text(source_name: str) -> CheckRowText:
             f"check that {source_name} is reachable from Onyx."
         ),
     )
+
+
+class MicrosoftSignIn(BaseModel):
+    """What a passing Microsoft sign-in check shows: its line, and caveats."""
+
+    summary: str
+    description: str | None = None
+    caveats: list[str] = []
 
 
 class CheckNotRunReason(str, Enum):
@@ -553,11 +541,18 @@ class CapabilityCheck(ABC, Generic[ConfigT]):
       to make a permission-sync check apply to all of them.
     - ``applies``: a predicate on the form state, for anything the two
       declarations above cannot express.
+    - ``config_fields``: the config fields its result depends on, including
+      reads through helpers. A form run then reuses its cached result while
+      other fields change. Omitted or None, every field counts.
 
     ``validates_binding`` marks a check whose pass unlocks the rest of the
     create form: every source's sign-in check, and a check that proves the
     credential works with the credential-bound fields (e.g. it lists the
     site's spaces). Such a check may require only bound fields.
+
+    ``reports_field`` names the one config field the check judges (e.g.
+    Confluence's CQL query check judges ``cql_query``). The form shows the
+    check's failure as that field's error.
     """
 
     # The source's config model. None for checks that never read the config.
@@ -573,6 +568,7 @@ class CapabilityCheck(ABC, Generic[ConfigT]):
         requires_connector_instance: bool = True,
         requires_connector_config: bool = False,
         requires_fields: frozenset[str] = frozenset(),
+        config_fields: frozenset[str] | None = None,
         access_types: frozenset[AccessType] | None = None,
         timeout_seconds: float | None = None,
         is_fallback: bool = False,
@@ -582,9 +578,11 @@ class CapabilityCheck(ABC, Generic[ConfigT]):
         discovery: bool = False,
         fails_when_unreachable: bool = False,
         depends_on: tuple[str, ...] = (),
+        depends_on_any: tuple[str, ...] = (),
         row_id: str | None = None,
         step: CheckStep | None = None,
         timeout_text: CheckRowText | None = None,
+        reports_field: str | None = None,
     ) -> None:
         self.capability = capability
         self.check_id = check_id
@@ -604,6 +602,12 @@ class CapabilityCheck(ABC, Generic[ConfigT]):
             requires_fields
         )
         self.requires_fields = requires_fields
+        if config_fields is not None and not requires_fields <= config_fields:
+            raise ValueError(
+                f"{check_id} requires fields its config_fields leave out: "
+                f"{sorted(requires_fields - config_fields)}."
+            )
+        self.config_fields = config_fields
         self.access_types = (
             access_types
             if access_types is not None
@@ -622,6 +626,7 @@ class CapabilityCheck(ABC, Generic[ConfigT]):
         self.remediation = remediation
         self.docs_link = docs_link
         self.validates_binding = validates_binding
+        self.reports_field = reports_field
         # A sign-in check: on a form run, a timeout or an unreachable source
         # FAILS it, because Onyx cannot use the account. Other runs keep it
         # INCOMPLETE, so a slow source never holds indexing.
@@ -631,6 +636,11 @@ class CapabilityCheck(ABC, Generic[ConfigT]):
         # left out, so a check can list alternatives (e.g. both token types'
         # sign-in checks).
         self.depends_on = depends_on
+        # Alternatives: the check runs after all of them and needs only one
+        # to pass (or be partial). It stops only when every member that ran
+        # failed, is INCOMPLETE or was stopped. A member that does not apply,
+        # or that lacked its own config or instance, is left out.
+        self.depends_on_any = depends_on_any
         # The row the check shows on. Checks that share one are one row: the
         # variants of a probe (token types, deployments) and a probe's
         # discovery step. Defaults to the parent's check_id for a step, else
@@ -660,6 +670,12 @@ class CapabilityCheck(ABC, Generic[ConfigT]):
         passing check may return a ``CheckOutput``: findings (what the
         credential and config reach) and advisories (what it could not
         verify)."""
+
+    @property
+    def dependency_ids(self) -> tuple[str, ...]:
+        """Every check this check runs after: ``depends_on``, then the
+        any-of group."""
+        return self.depends_on + self.depends_on_any
 
     @property
     def reads_connector_config(self) -> bool:
@@ -941,3 +957,160 @@ class TwoStepRow(BaseModel):
     summary: str | None = None
     # The step did not finish.
     caveat: str | None = None
+
+
+class CheckReadinessKind(str, Enum):
+    NOT_APPLICABLE = "not_applicable"
+    MISSING_FIELDS = "missing_fields"
+    INVALID_FIELDS = "invalid_fields"
+    NEEDS_CONFIG = "needs_config"
+    NEEDS_INSTANCE = "needs_instance"
+    RUNNABLE = "runnable"
+
+
+class CheckReadiness(BaseModel):
+    """Whether a check can run in a context, and why not."""
+
+    kind: CheckReadinessKind
+    # The missing or invalid field names, for those kinds.
+    fields: frozenset[str] = frozenset()
+    message: str = ""
+
+
+class CheckOutcome(BaseModel):
+    """
+    Outcome of one check execution, before it is joined with the check's
+    metadata into a result row. Shared across checks with one check_id.
+    """
+
+    status: CapabilityCheckStatus
+    message: str = ""
+    error_type: str | None = None
+    error_kind: CheckErrorKind | None = None
+    error_detail: CheckErrorDetail | None = None
+    not_run_reason: CheckNotRunReason | None = None
+    blocked_by: str | None = None
+    partial: bool = False
+    summary: str | None = None
+    description: str | None = None
+    duration_ms: int | None = None
+    applicable: bool = True
+    findings: list[CheckFinding] = []
+    advisories: list[CheckAdvisory] = []
+
+
+class DraftCheckStateKind(str, Enum):
+    PENDING = "pending"
+    RUNNING = "running"
+    PASSED = "passed"
+    FAILED = "failed"
+    INCOMPLETE = "incomplete"
+    # Legacy: INCOMPLETE in runs started before it had its own value.
+    INDETERMINATE = "indeterminate"
+    SKIPPED = "skipped"
+    # A required check the admin skipped: it holds Create until it runs.
+    STOPPED = "stopped"
+    # A required field is missing or invalid; the check runs once it is valid.
+    WAITING = "waiting"
+    # The access type or the check's ``applies`` excludes it.
+    NOT_APPLICABLE = "not_applicable"
+
+
+class DraftCheckState(BaseModel):
+    check_id: str
+    # The row the check shows on (``CapabilityCheck.row_id``). None in runs
+    # started before rows, which read it as the check_id.
+    row_id: str | None = None
+    # Set on the second step of a two-step row; it names the parent.
+    step: CheckStep | None = None
+    display_name: str
+    capability: CredentialCapability
+    required: bool
+    state: DraftCheckStateKind
+    message: str = ""
+    # Exception class name of a failure, for support diagnosis.
+    error_type: str | None = None
+    error_kind: CheckErrorKind | None = None
+    error_detail: CheckErrorDetail | None = None
+    # Why a SKIPPED check did not run, and the dependency that stopped it.
+    not_run_reason: CheckNotRunReason | None = None
+    blocked_by: str | None = None
+    # An INCOMPLETE check that confirmed part of its scope.
+    partial: bool = False
+    # The row's short line and description.
+    summary: str | None = None
+    description: str | None = None
+    is_fallback: bool = False
+    missing_fields: list[str] = []
+    invalid_fields: list[str] = []
+    remediation: str | None = None
+    docs_link: str | None = None
+    duration_ms: int | None = None
+    from_cache: bool = False
+    # The config field whose error the check's failure is.
+    reports_field: str | None = None
+    # The check proves the credential works with the credential-bound fields.
+    validates_binding: bool = False
+    # A discovery check: it finds what the credential reaches and never
+    # gates the form.
+    discovery: bool = False
+    # What the check found, once it passed.
+    findings: list[CheckFinding] = []
+    advisories: list[CheckAdvisory] = []
+
+    @field_validator("findings", mode="before")
+    @classmethod
+    def _known_findings(cls, findings: Any) -> Any:
+        return parse_known_findings(findings)
+
+
+class DraftCheckPlan(BaseModel):
+    """The checks a draft run would hold for a form, each in its state before
+    anything runs: pending, waiting or not applicable."""
+
+    source: DocumentSource
+    access_type: AccessType | None
+    # Field name to error message, for the form.
+    form_errors: dict[str, str]
+    unknown_fields: list[str]
+    checks: list[DraftCheckState]
+
+
+class DraftRunPairScope(BaseModel):
+    """The existing cc-pair that a dry run proposes a state for."""
+
+    cc_pair_id: int
+    connector_id: int
+    input_type: InputType | None
+
+
+class CachedDraftResult(BaseModel):
+    state: DraftCheckStateKind
+    message: str
+    duration_ms: int | None
+    error_type: str | None = None
+    error_kind: CheckErrorKind | None = None
+    error_detail: CheckErrorDetail | None = None
+    summary: str | None = None
+    description: str | None = None
+    # Set only on the admin's own skip or stop (``cache_user_skip``).
+    not_run_reason: CheckNotRunReason | None = None
+    findings: list[CheckFinding] = []
+    advisories: list[CheckAdvisory] = []
+
+    @field_validator("findings", mode="before")
+    @classmethod
+    def _known_findings(cls, findings: Any) -> Any:
+        return parse_known_findings(findings)
+
+    @property
+    def skipped_by_user(self) -> bool:
+        return self.not_run_reason == CheckNotRunReason.SKIPPED_BY_USER
+
+
+class StoredRunProgress(BaseModel):
+    """The run's finished checks, and the checks still to finish in run
+    order: the first RUNNING, the rest PENDING."""
+
+    check_results: list[CapabilityCheckResult]
+    open_checks: list[DraftCheckState]

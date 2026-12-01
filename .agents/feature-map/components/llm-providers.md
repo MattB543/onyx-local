@@ -37,8 +37,12 @@ TypeSafe appears only on this page; shared OpenAI and OpenRouter connections
 remain available on Language Models. Dedicated decision-provider saves preserve shared
 chat settings, defaults, visibility, and access. New shared models stay hidden
 from chat. Clear the selected decision model before removing its model or provider.
-TypeSafe System One, OpenAI Decisions, and OpenRouter Decisions use the separate
+TypeSafe System One, Zoom AI Services, OpenAI Decisions, and OpenRouter Decisions use the separate
 client in `backend/onyx/llm/decisions/`.
+Vercel AI Gateway discovers `evaluation` catalog entries through the dedicated
+decision provider request. Its `language` entries remain chat models.
+Zoom decision requests carry a shared Zoom Scribe connection ID. Only full admins
+can validate or save this link. Each request signs with the current connection credentials.
 
 A user picks a model per chat session, or leaves it on the assistant's default,
 or leaves that on the workspace default. Whichever call actually reaches the
@@ -76,7 +80,7 @@ Admin router, prefix `/admin/llm`:
 | POST | `/admin/llm/default-vision` | `set_provider_as_default_vision` | Rejects a model that fails `model_supports_image_input`. |
 | POST/DELETE | `/admin/llm/default-chat-naming` | `set_provider_as_default_chat_naming` / `clear_default_chat_naming` | |
 | POST/DELETE | `/admin/llm/default-search-selection` | `set_provider_as_default_search_selection` / `clear_default_search_selection` | Independent optional model for selecting and checking retrieved sections. |
-| GET/POST/DELETE | `/admin/llm/decision-model` | `get_decision_model_configuration`, `set_decision_model`, `delete_decision_model` | Explicit selection only. GET includes all eligible configured models without pagination. |
+| GET/POST/DELETE | `/admin/llm/decision-model` | `get_decision_model_configuration`, `set_decision_model`, `delete_decision_model` | Decision Models page selection. Explicit opt-in only. GET includes all eligible configured models without pagination. |
 | POST/DELETE | `/admin/llm/default-craft` | `set_provider_as_default_craft` / `clear_default_craft` | Requires a chat-capable model; see §9. |
 | GET | `/admin/llm/built-in/options`, `/built-in/options/{provider_name}` | `fetch_llm_options`, `fetch_llm_provider_options` | The well-known-provider catalogue. |
 | GET | `/admin/llm/custom-provider-names` | `fetch_custom_provider_names` | Names for the custom provider option. |
@@ -134,19 +138,29 @@ It manages decision providers and an optional model selection. Shared provider
 modals use dedicated decision-provider requests for saves and tests.
 These saves preserve chat settings, defaults, model visibility, and provider access.
 Shared model settings link to Language Models instead of offering edits here.
-TypeSafe uses `decisionOnly` metadata to appear only on Decision Models.
+TypeSafe and Zoom use `decisionOnly` metadata to appear only on Decision Models.
 Decision-only provider cards have deletion controls. Clear the selected decision
 model before removing its provider, including through the provider API.
 
-`web/src/views/admin/LanguageModelsPage.tsx` owns provider configuration and the
-default chat model. Model selection for naming and search lives in Chat Preferences.
-`web/src/views/admin/ChatTaskModelSettings.tsx` renders Chat naming model and
-Search selection model inside the always-visible Model selection section.
-Its provider fetch starts on page load; the section has no disclosure control.
-Both selectors offer hidden models without changing visibility. Unset defaults
-show Use Default model inside each selector, without a separate status label.
-Each reset clears only its own designation. Each selector and reset stay
-disabled during their own save/reset, without blocking the other setting.
+Zoom uses `LLMProvider.zoom_voice_provider_id` to reference its shared connection.
+Its encrypted key and secret stay in the VoiceProvider record. Both pages reuse
+the same setup form. Only a Decision Models save creates the decision provider
+and its hidden decision models. A Voice save keeps an existing link in sync but
+never creates one. Decision setup does not activate Voice or choose a decision
+model. Removing Zoom from Decision Models deletes only the decision provider.
+
+`web/src/views/admin/LanguageModelsPage.tsx` owns provider configuration, the
+default chat model, model routing, and the Reasoning Control, Temperature
+Control and Hide Provider Grouping switches. Model selection for naming and
+search lives in Chat Preferences.
+`web/src/views/admin/ChatTaskModelSettings.tsx` renders the Chat Naming Model
+row (chat card) and the Search Selection Model row (search card).
+Neither selector offers hidden models; a hidden current value stays listed.
+Each starts
+with a "Chat Default" row (in the Search UI, unset selection uses the workspace
+default); picking it
+deletes that designation. Each selector stays disabled during its own save,
+without blocking the other setting.
 CHAT_NAMING handles chat naming; SEARCH_SELECTION handles document selection
 and relevance checks. Search rewrites and answers retain the primary model.
 An unset SEARCH_SELECTION falls directly back to the primary client, never
@@ -202,6 +216,12 @@ designation and endpoints have been removed.
 ---
 
 ## 4. How it works
+
+### Shared messages
+
+`backend/onyx/llm/models.py:MessageRole` gives shared messages enum-based roles.
+System, user, assistant, and tool-result messages accept and serialize the existing role strings.
+Provider request conversion keeps its existing wire format.
 
 ### 4.1 Resolving which model answers a turn: `get_llm_for_persona`
 
@@ -319,8 +339,8 @@ General saves preserve stored mappings. Discovery never selects additional model
 `decisions/client.py:DecisionClient.decide` accepts text input and typed predicate,
 choice, or score questions. It requires an operation `LLMFlow` and validates the
 provider response. It preserves probabilities, confidence, scores, and refusals.
-TypeSafe and OpenRouter use the System One request shape. OpenAI uses question
-arrays. Requests have a finite timeout and no automatic retries.
+TypeSafe and OpenRouter use the System One request shape. OpenAI and Zoom use
+question arrays. Requests have a finite timeout and no automatic retries.
 Image input and product use cases are outside this implementation.
 
 ### 4.4 The LiteLLM wrapper: `LitellmLLM`
@@ -332,6 +352,14 @@ and provider quirks (Ollama, Mistral, Vertex AI), and shapes `stream_options`,
 tool-calling params, and reasoning params accordingly. On a `BadRequestError`
 naming a rejected kwarg, a retry ladder (`_retry_attempts`) strips that kwarg
 and retries with a narrower request, up to the ladder's length.
+
+Claude thinking is sent on every request of a tool loop, so the configured
+reasoning setting holds for the whole chat and the prompt-cache prefix does not
+change. Anthropic and Bedrock accept a tool-call message without thinking
+blocks. LiteLLM would drop `thinking` there; a monkey patch
+(`_patch_anthropic_keeps_requested_thinking`) keeps it for the Anthropic API,
+Vertex, Azure and Bedrock Converse. Claude behind an OpenAI-style gateway still
+skips reasoning mid loop (`_prompt_in_tool_loop`).
 
 `LLMConfig.supports_images` records the resolved image capability. A configured
 `supports_image_input=True` overrides catalog values. Configured `False` permits
@@ -354,6 +382,14 @@ Later caller mutations do not change the client's captured settings.
 chunk with `model_response.py:from_litellm_model_response_stream` into a
 `ModelResponseStream`. `LitellmLLM.stream` feeds those chunks to
 `model_response.py:MessageAccumulator`, which emits the ordered events.
+`invoke_raw` uses a non-streaming request unless the call actually injects
+environment-only custom configuration. When injection is enabled, ordinary calls
+hold a shared read lock throughout the request. Injecting calls stream and
+reassemble the response, releasing the write lock after connection setup.
+Lock acquisition uses the invocation deadline; provider timeouts use the remaining
+budget after acquisition. Injecting calls can wait for active non-streaming readers.
+Explicit streaming calls keep their existing transport.
+
 The LLM gateway skips the event layer. It reads `stream_raw` chunks directly.
 
 `model_response.py:ModelResponseStream` carries `choice.delta.content`,
@@ -366,6 +402,12 @@ call fragments are keyed by `index`: an early chunk carries `id` and
 `ee/onyx/server/gateway/stream_bridge.py:merge_tool_call_delta` for raw chunks);
 reading any single chunk's `tool_calls` as complete
 truncates the call.
+
+Shared tool-call events contain incremental content. Starts carry the call ID and
+name; deltas carry only new `arguments_delta` text. Ends carry the finalized
+`ToolCall`. `apply_generation_event` retains unfinished text in `raw_arguments`.
+The accumulator parses arguments at completion. Consumers must wait for completion
+before executing a call. Raw provider streaming and its chat consumers are unchanged.
 
 Both response converters use `model_response.py:_usage_from_usage_data` to normalize
 usage for cost accounting and tracing. A missing or null `cache_read_input_tokens`
@@ -386,8 +428,9 @@ LiteLLM's stream wrapper overwrites chunk models with the requested name) and
 records it with `tracing/llm_utils.py:record_llm_routed_model` on the generation
 span. `_track_llm_cost` and the usage processors pass it as
 `compute_cost_cents(served_model=...)`: the catalog is priced by the served
-model, an admin cost override on the router name still wins, and the ledger key
-stays the router name.
+model, an admin cost override on the router's model configuration still wins
+(`compute_cost_cents(model_configuration_id=...)`), and the ledger key stays the
+router name.
 
 ### 4.6 Retries
 
@@ -497,6 +540,13 @@ separate `UserUsageTracingProcessor`, independent of Braintrust/Langfuse.
    settings, defaults, visibility, and provider access. New shared models stay
    hidden from chat. Loading a catalog must not select additional decision models
    on an existing connection.
+10. **Zoom Decisions use a linked Zoom Scribe connection.** Do not copy its
+    credentials into the LLM provider row or accept a custom destination. Each
+    request reads the linked credentials and signs a fresh token. Only full
+    admins can test or change a linked connection. Every `zoom_ai` provider must
+    be linked, and a link cannot move to another connection. Shared connection
+    saves are atomic and idempotent from either admin page. A failed validation must not
+    leave credentials or a paired provider behind.
 
 ---
 
@@ -581,9 +631,9 @@ See `backend/AGENTS.md` for authoritative commands and required env
 
 ### What "working" looks like
 
-- Chat Preferences shows Chat naming model and Search selection model inside
-  Model selection. Selecting a hidden model saves only its task default without
-  changing CHAT or visibility. Each reset independently returns to Use Default model.
+- Chat Preferences shows Chat Naming Model in the chat card and Search
+  Selection Model in the search card. Neither offers hidden models. Selecting
+  a model saves only its task default without changing CHAT or visibility.
   Language Models has no task-model controls. Configuring CHAT_NAMING alone
   must not change query rewrites or selection; setting SEARCH_SELECTION must
   change only selection and relevance classification.
@@ -629,6 +679,10 @@ See `backend/AGENTS.md` for authoritative commands and required env
   whenever it is available; a stale `model_configuration_id` falls back to
   the default LLM rather than attempting a name-based lookup, specifically to
   avoid picking a different same-named provider.
+- **Disconnecting Zoom on Voice also removes its linked decision provider.**
+  Clear the selected decision model first. The foreign key uses
+  `ON DELETE RESTRICT` to prevent dangling credential references outside this
+  shared deletion path.
 - **The tracing admin API and DB-backed tracing config are unavailable under
   `MULTI_TENANT`.** Env vars are the only configuration surface on cloud;
   `_reject_if_multi_tenant` enforces this at the endpoint level.

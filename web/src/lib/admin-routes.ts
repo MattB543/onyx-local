@@ -80,6 +80,7 @@ export interface FeatureFlags {
  *   visible (subject to the permission and tier checks above).** When
  *   provided, the predicate is evaluated against the resolved feature flags;
  *   returning `false` hides the route from the sidebar.
+ * - `beta`: Shows a Beta tag on the sidebar entry.
  */
 export interface AdminRouteEntry {
   path: string;
@@ -90,6 +91,7 @@ export interface AdminRouteEntry {
   section: string;
   requiredTier: Tier | null;
   visibleWhen: ((flags: FeatureFlags) => boolean) | null;
+  beta?: boolean;
 }
 
 export const ADMIN_ROUTES = {
@@ -103,6 +105,17 @@ export const ADMIN_ROUTES = {
     section: "",
     requiredTier: null,
     visibleWhen: null,
+  },
+  DECISION_MODELS: {
+    path: "/admin/decision-models",
+    icon: SvgUserCheck,
+    title: "Decision Models",
+    sidebarLabel: "Decision Models",
+    requiredPermission: Permission.MANAGE_LLMS,
+    section: "",
+    requiredTier: null,
+    visibleWhen: null,
+    beta: true,
   },
   WEB_SEARCH: {
     path: "/admin/web-search",
@@ -130,16 +143,6 @@ export const ADMIN_ROUTES = {
     title: "Voice",
     sidebarLabel: "Voice",
     requiredPermission: Permission.FULL_ADMIN_PANEL_ACCESS,
-    section: "",
-    requiredTier: null,
-    visibleWhen: null,
-  },
-  DECISION_MODELS: {
-    path: "/admin/decision-models",
-    icon: SvgUserCheck,
-    title: "Decision Models",
-    sidebarLabel: "Decision Models",
-    requiredPermission: Permission.MANAGE_LLMS,
     section: "",
     requiredTier: null,
     visibleWhen: null,

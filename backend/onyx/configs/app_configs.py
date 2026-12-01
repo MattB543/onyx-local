@@ -1257,7 +1257,8 @@ CELERY_WORKER_SCHEDULED_TASKS_CONCURRENCY = int(
 )
 
 # The maximum number of tasks that can be queued up to sync to the document index
-# in a single pass
+# in a single pass. Connector deletion queues its per-document cleanup in batches
+# of this size, so the broker holds at most one batch per cc_pair.
 DOCUMENT_INDEX_SYNC_MAX_TASKS = 8192
 
 DB_YIELD_PER_DEFAULT = 64
@@ -1566,6 +1567,8 @@ LEAVE_CONNECTOR_ACTIVE_ON_INITIALIZATION_FAILURE = (
 )
 
 DEFAULT_PRUNING_FREQ = 60 * 60 * 24 * 7  # 7 days
+# What the create form fills in for a new connector's schedule.
+DEFAULT_REFRESH_FREQ = 60 * 30  # 30 minutes
 
 ALLOW_SIMULTANEOUS_PRUNING = (
     os.environ.get("ALLOW_SIMULTANEOUS_PRUNING", "").lower() == "true"
@@ -1840,7 +1843,8 @@ MCP_TOOL_CALL_TIMEOUT_SECONDS = int(
 # Miscellaneous
 #####
 JOB_TIMEOUT = int(os.environ.get("JOB_TIMEOUT_SECONDS") or 60 * 60 * 6)  # default 6h
-# A full permission or group sync of a large source can take longer than other jobs
+# Group sync only: a full group sync of a large source can take longer than
+# other jobs. A doc permission sync has no time limit.
 PERMISSION_SYNC_TIMEOUT = int(
     os.environ.get("PERMISSION_SYNC_TIMEOUT_SECONDS") or JOB_TIMEOUT
 )
@@ -1977,7 +1981,7 @@ AZURE_IMAGE_API_BASE = os.environ.get("AZURE_IMAGE_API_BASE")
 AZURE_IMAGE_DEPLOYMENT_NAME = os.environ.get("AZURE_IMAGE_DEPLOYMENT_NAME")
 
 # configurable image model
-IMAGE_MODEL_NAME = os.environ.get("IMAGE_MODEL_NAME", "gpt-image-1")
+IMAGE_MODEL_NAME = os.environ.get("IMAGE_MODEL_NAME", "gpt-image-2.5-flare")
 IMAGE_MODEL_PROVIDER = os.environ.get("IMAGE_MODEL_PROVIDER", "openai")
 
 ENABLE_EMAIL_INVITES = os.environ.get("ENABLE_EMAIL_INVITES", "").lower() == "true"
@@ -2091,9 +2095,6 @@ SIGNUP_RATE_LIMIT_ENABLED = (
 )
 
 MOCK_CONNECTOR_FILE_PATH = os.environ.get("MOCK_CONNECTOR_FILE_PATH")
-
-
-DEFAULT_IMAGE_ANALYSIS_MAX_SIZE_MB = 20
 
 # Global limit on indexing embedding requests (see embedding_rate_limit.py).
 # The window is stored in Redis, one entry per request, so the request count

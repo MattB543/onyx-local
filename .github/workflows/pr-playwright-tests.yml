@@ -14,6 +14,8 @@ on:
     # workflow can race the real workflow's same-named status check under
     # branch protection.
   push:
+    paths-ignore:
+      - "documentation/**"
     tags:
       - "v*.*.*"
     branches:
@@ -151,6 +153,10 @@ jobs:
               - '.github/actions/dhi-base-images/**'
             mcp_oauth:
               - 'backend/onyx/server/features/mcp/**'
+              # A dependency bump (e.g. the mcp SDK) can change OAuth behaviour.
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - 'backend/requirements/**'
               - 'backend/tests/integration/mock_services/mcp_test_server/**'
               - 'web/tests/e2e/mcp/**'
               - 'web/tests/e2e/pages/ActionsPopover.ts'
@@ -205,6 +211,8 @@ jobs:
         with:
           docker-username: ${{ secrets.DOCKER_USERNAME }}
           docker-token: ${{ secrets.DOCKER_TOKEN }}
+          # A PR test image does not ship; build on the public bases if dhi.io is down.
+          required: "false"
 
       # SKIP_TYPE_CHECK cuts the build time of this image. Types are still checked
       # by the `typescript-check` prek hook in the Quality Checks PR workflow.
@@ -343,6 +351,8 @@ jobs:
           ecr-registry: ${{ vars.ECR_REGISTRY }}
           docker-username: ${{ secrets.DOCKER_USERNAME }}
           docker-token: ${{ secrets.DOCKER_TOKEN }}
+          # A PR test image does not ship; build on the public bases if dhi.io is down.
+          dhi-required: "false"
 
   airgap-health:
     needs: [changes, build-backend-image, build-model-server-image]

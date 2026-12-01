@@ -11,9 +11,14 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
+
+API_SELECTOR = "app=api-server,app.kubernetes.io/instance=onyx"
+# Time a new traffic agent gets to register with the traffic manager.
+AGENT_REGISTRATION_GRACE = timedelta(seconds=30)
 
 
 @dataclass(frozen=True)
@@ -71,7 +76,7 @@ class Cluster:
                 "get",
                 "deployments",
                 "-l",
-                "app=api-server,app.kubernetes.io/instance=onyx",
+                API_SELECTOR,
                 "-o",
                 "json",
             )
@@ -335,16 +340,9 @@ class Cluster:
             timeout=120,
         )
 
-    def intercept_active(self, name: str) -> bool:
-        """Check for an active API intercept in this cluster and namespace."""
-        status = json.loads(self.command("telepresence", "status", "--format", "json"))
-        user = status.get("user_daemon", {})
-        if (
-            user.get("kubernetes_context") != self.context
-            or user.get("namespace") != self.namespace
-        ):
-            return False
-        workloads = json.loads(
+    def telepresence_workloads(self) -> list[dict[str, Any]]:
+        """List workloads as the traffic manager sees them in the application namespace."""
+        return json.loads(
             self.command(
                 "telepresence",
                 "list",
@@ -354,12 +352,105 @@ class Cluster:
                 "json",
             )
         )
+
+    def intercept_active(self, name: str) -> bool:
+        """Check for an active API intercept in this cluster and namespace."""
+        status = json.loads(self.command("telepresence", "status", "--format", "json"))
+        user = status.get("user_daemon", {})
+        if (
+            user.get("kubernetes_context") != self.context
+            or user.get("namespace") != self.namespace
+        ):
+            return False
+        workloads = self.telepresence_workloads()
         # Telepresence's InterceptDispositionType.ACTIVE is protobuf enum value 1.
-        return any(
-            info.get("disposition") == 1 and info.get("spec", {}).get("name") == name
-            for workload in workloads
-            if workload.get("name") == name
-            for info in workload.get("intercept_info", [])
+        for workload in workloads:
+            if workload.get("name") != name:
+                continue
+            for info in workload.get("intercept_info", []):
+                spec = info.get("spec", {})
+                if spec.get("name") != name or info.get("disposition") != 1:
+                    continue
+                if (
+                    spec.get("target_host") not in ("127.0.0.1", "localhost", "::1")
+                    or spec.get("target_port") != 8080
+                    or spec.get("container_port") != 8080
+                ):
+                    raise ValueError(
+                        f"API intercept {name} must forward to localhost:8080 from container port 8080; "
+                        f"leave the incompatible intercept with 'telepresence leave {name}' first"
+                    )
+                return True
+        return False
+
+    def api_pods(self) -> list[dict[str, Any]]:
+        """List the API deployment's pods."""
+        return json.loads(self.kube("get", "pods", "-l", API_SELECTOR, "-o", "json"))[
+            "items"
+        ]
+
+    def agent_session_rejected(self, since: datetime) -> bool:
+        """Check the API traffic agents' logs since ``since`` for a session the manager rejected."""
+        try:
+            logs = self.kube(
+                "logs",
+                "-l",
+                API_SELECTOR,
+                "-c",
+                "traffic-agent",
+                f"--since-time={since.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%SZ}",
+                "--tail=-1",
+                "--prefix=true",
+            )
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            return False
+        return bool(
+            re.search(
+                r'code = NotFound desc = Session "agent:|code = PermissionDenied desc = agent session .*bound to another workload identity',
+                logs,
+            )
+        )
+
+    def api_agent_stale(self, name: str) -> bool:
+        """Check for a stale API traffic agent; a failed query defers to the intercept's own recovery."""
+        try:
+            return agent_stale(
+                name,
+                self.telepresence_workloads(),
+                self.api_pods(),
+                datetime.now(timezone.utc),
+            )
+        except (
+            subprocess.CalledProcessError,
+            subprocess.TimeoutExpired,
+            json.JSONDecodeError,
+        ):
+            return False
+
+    def restart_api(self, name: str) -> None:
+        """Restart the API deployment so Telepresence injects a fresh traffic agent."""
+        self.kube("rollout", "restart", f"deployment/{name}")
+        self.kube(
+            "rollout",
+            "status",
+            f"deployment/{name}",
+            "--timeout=120s",
+            "--request-timeout=130s",
+            timeout=135,
+        )
+
+    def create_intercept(self, name: str) -> None:
+        self.command(
+            "telepresence",
+            "intercept",
+            name,
+            "--namespace",
+            self.namespace,
+            "--port",
+            "8080:8080",
+            "--mount=false",
+            capture=False,
+            timeout=150,
         )
 
     def application_ready(self, frontend_url: str, timeout: float = 180) -> None:
@@ -370,79 +461,87 @@ class Cluster:
             )
         application_ready(frontend_url, timeout)
 
-    def intercept(self) -> None:
-        """Reuse or create the API intercept, recovering a known stale agent once."""
+    def intercept(self, ownership_file: Path | None = None) -> None:
+        """Reuse or create the API intercept, replacing a stale traffic agent first."""
         self.connect()
         name = self.api_workload()["metadata"]["name"]
-        if self.intercept_active(name):
+        reused = self.intercept_active(name)
+        if reused:
             print(f"Reusing API intercept {name}", flush=True)
         else:
+            restarted = False
+            if self.api_agent_stale(name):
+                print(
+                    f"Restarting {name}: its traffic agent is unknown to the traffic manager",
+                    flush=True,
+                )
+                self.restart_api(name)
+                restarted = True
+            attempt_started = datetime.now(timezone.utc)
             try:
-                self.command(
-                    "telepresence",
-                    "intercept",
-                    name,
-                    "--namespace",
-                    self.namespace,
-                    "--port",
-                    "8080:8080",
-                    "--mount=false",
-                    capture=False,
-                    timeout=150,
-                )
+                self.create_intercept(name)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-                # Retry once only for the known stale-agent identity failure.
-                try:
-                    logs = self.kube(
-                        "logs",
-                        "-l",
-                        "app=api-server,app.kubernetes.io/instance=onyx",
-                        "-c",
-                        "traffic-agent",
-                        "--since=2m",
-                        "--tail=1",
-                        "--prefix=true",
-                    )
-                except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-                    logs = ""
-                if not re.search(
-                    r'code = NotFound desc = Session "agent:|code = PermissionDenied desc = agent session .*bound to another workload identity',
-                    logs,
-                ):
+                # Retry once if the manager rejected an agent the list still reported.
+                if restarted or not self.agent_session_rejected(attempt_started):
                     raise
-                self.kube("rollout", "restart", f"deployment/{name}")
-                self.kube(
-                    "rollout",
-                    "status",
-                    f"deployment/{name}",
-                    "--timeout=120s",
-                    "--request-timeout=130s",
-                    timeout=135,
-                )
-                self.command(
-                    "telepresence",
-                    "intercept",
-                    name,
-                    "--namespace",
-                    self.namespace,
-                    "--port",
-                    "8080:8080",
-                    "--mount=false",
-                    capture=False,
-                    timeout=150,
-                )
-        self.kube(
-            "rollout",
-            "status",
-            f"deployment/{name}",
-            "--timeout=120s",
-            "--request-timeout=130s",
-            timeout=135,
-        )
+                self.restart_api(name)
+                self.create_intercept(name)
+        try:
+            if not reused and ownership_file is not None:
+                ownership_file.write_text(name + "\n")
+            self.kube(
+                "rollout",
+                "status",
+                f"deployment/{name}",
+                "--timeout=120s",
+                "--request-timeout=130s",
+                timeout=135,
+            )
+        except BaseException:
+            if not reused:
+                try:
+                    self.command(
+                        "telepresence", "leave", name, capture=False, timeout=10
+                    )
+                    if ownership_file is not None:
+                        ownership_file.write_text("")
+                except (OSError, subprocess.SubprocessError):
+                    print(
+                        f"Could not release API intercept {name}; leave it manually",
+                        file=sys.stderr,
+                    )
+            raise
         print(
             "API intercept ready. Start the local API, then run make craft-ready after starting the frontend.",
             flush=True,
         )
+
+
+def agent_stale(
+    name: str,
+    workloads: list[dict[str, Any]],
+    pods: list[dict[str, Any]],
+    now: datetime,
+) -> bool:
+    """Report a traffic agent that has run past its registration grace but is unknown to the traffic manager.
+
+    Telepresence sets ``agent_version`` only for agents with a live manager session.
+    An injected agent without one makes ``telepresence intercept`` hang or fail.
+    Agents that started within the grace period may still be registering.
+    """
+    has_agent = any(
+        status.get("name") == "traffic-agent"
+        and (started := status.get("state", {}).get("running", {}).get("startedAt"))
+        and now - datetime.fromisoformat(started) > AGENT_REGISTRATION_GRACE
+        for pod in pods
+        if not pod.get("metadata", {}).get("deletionTimestamp")
+        for status in pod.get("status", {}).get("containerStatuses", [])
+    )
+    known = any(
+        workload.get("name") == name and workload.get("agent_version")
+        for workload in workloads
+    )
+    return has_agent and not known
 
 
 def application_ready(frontend_url: str, timeout: float = 180) -> None:

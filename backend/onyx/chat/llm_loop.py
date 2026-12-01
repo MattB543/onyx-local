@@ -6,7 +6,6 @@ from typing import Any, Literal
 
 from onyx.chat.chat_state import ChatStateContainer
 from onyx.chat.chat_utils import (
-    build_python_chat_files_from_search_docs,
     count_message_replay_tokens,
     create_tool_call_failure_messages,
     create_tool_call_failure_response,
@@ -20,28 +19,30 @@ from onyx.chat.citation_utils import (
     update_citation_processor_from_tool_response,
 )
 from onyx.chat.emitter import Emitter
+from onyx.chat.files import build_python_chat_files_from_search_docs
 from onyx.chat.llm_step import extract_tool_calls_from_response_text, run_llm_step
 from onyx.chat.models import (
     ChatMessageSimple,
-    CitationMode,
-    ExtractedContextFiles,
-    FileToolMetadata,
     LlmStepResult,
     ToolCallSimple,
 )
 from onyx.chat.prompt_utils import (
     build_reminder_message,
     build_system_prompt,
+    build_user_information_prompt,
     get_default_base_system_prompt,
     process_prompt_template,
 )
+from onyx.chat.response_models import CitationMode
 from onyx.configs.app_configs import INTEGRATION_TESTS_MODE
 from onyx.configs.chat_configs import MAX_LLM_CYCLES
 from onyx.configs.constants import MessageType
+from onyx.context.models import UserMemoryContext
 from onyx.context.search.models import SearchDoc, SearchDocsResponse
 from onyx.db.engine.sql_engine import get_session_with_current_tenant
-from onyx.db.memory import UserMemoryContext, add_memory, update_memory_at_index
+from onyx.db.memory import add_memory, update_memory_at_index
 from onyx.db.models import Persona
+from onyx.file_store.models import ExtractedContextFiles, FileToolMetadata
 from onyx.llm.constants import LlmProviderNames
 from onyx.llm.exceptions import ClassifiedLLMError
 from onyx.llm.interfaces import LLM, LLMUserIdentity
@@ -67,14 +68,13 @@ from onyx.tools.constants import CITEABLE_TOOLS_NAMES, FILE_READER_TOOL_NAME
 from onyx.tools.interface import Tool
 from onyx.tools.models import (
     ChatFile,
-    CustomToolCallSummary,
-    CustomToolUserFileSnapshot,
     MemoryToolResponseSnapshot,
     PythonToolRichResponse,
-    ToolCallInfo,
     ToolCallKickoff,
     ToolResponse,
 )
+from onyx.tools.records import ToolCallInfo
+from onyx.tools.results import CustomToolCallSummary, CustomToolUserFileSnapshot
 from onyx.tools.tool_implementations.images.models import FinalImageGenerationResponse
 from onyx.tools.tool_implementations.memory.models import MemoryToolResponse
 from onyx.tools.tool_implementations.open_url.open_url_tool import OpenURLTool
@@ -331,6 +331,7 @@ def construct_message_history(
     reminder_message: ChatMessageSimple | None,
     context_files: ExtractedContextFiles | None,
     available_tokens: int,
+    user_info_prompt: ChatMessageSimple | None = None,
     last_n_user_messages: int | None = None,
     token_counter: Callable[[str], int] | None = None,
     all_injected_file_metadata: dict[str, FileToolMetadata] | None = None,
@@ -369,6 +370,7 @@ def construct_message_history(
 
     history_token_budget = available_tokens
     history_token_budget -= system_prompt.token_count if system_prompt else 0
+    history_token_budget -= user_info_prompt.token_count if user_info_prompt else 0
     history_token_budget -= (
         custom_agent_prompt.token_count if custom_agent_prompt else 0
     )
@@ -380,6 +382,10 @@ def construct_message_history(
 
     if system_prompt:
         system_prompt.should_cache = True
+    # Per-user, but stable across the turns of a chat. Kept out of the system
+    # message so that one stays byte-identical (and cache-shareable) across users.
+    if user_info_prompt:
+        user_info_prompt.should_cache = True
 
     # These are byte-stable across turns (persona task prompt, project file
     # contents), so keep them in the cacheable prefix.
@@ -391,6 +397,8 @@ def construct_message_history(
     # If no history, build minimal context
     if not simple_chat_history:
         result = [system_prompt] if system_prompt else []
+        if user_info_prompt:
+            result.append(user_info_prompt)
         if custom_agent_prompt:
             result.append(custom_agent_prompt)
         result.extend(project_messages)
@@ -537,6 +545,8 @@ def construct_message_history(
     # [last_user_message], [messages_after_last_user], [file_metadata_notices],
     # [reminder]
     result = [system_prompt] if system_prompt else []
+    if user_info_prompt:
+        result.append(user_info_prompt)
 
     # 1. Add truncated history before last user message
     result.extend(truncated_history_before)
@@ -872,6 +882,7 @@ def run_llm_loop(
                 prompt_db_session
             )
         system_prompt = None
+        user_info_prompt: ChatMessageSimple | None = None
         custom_agent_prompt_msg = None
 
         # Resolve author-controlled `{{user.<key>}}` placeholders in the
@@ -981,8 +992,8 @@ def run_llm_loop(
                     system_prompt_str = build_system_prompt(
                         base_system_prompt=default_base_system_prompt,
                         datetime_aware=persona_datetime_aware,
-                        user_memory_context=prompt_memory_context,
                         tools=tools,
+                        include_user_info=False,
                         timezone=timezone,
                     )
                     system_prompt = ChatMessageSimple(
@@ -990,6 +1001,15 @@ def run_llm_loop(
                         token_count=token_counter(system_prompt_str),
                         message_type=MessageType.SYSTEM,
                     )
+                    user_info_str = build_user_information_prompt(
+                        prompt_memory_context
+                    ).strip()
+                    if user_info_str:
+                        user_info_prompt = ChatMessageSimple(
+                            message=user_info_str,
+                            token_count=token_counter(user_info_str),
+                            message_type=MessageType.SYSTEM,
+                        )
                 else:
                     # If there is a custom agent prompt, it replaces the system prompt when the default system prompt is empty
                     processed_custom_agent_prompt = (
@@ -1047,6 +1067,7 @@ def run_llm_loop(
             truncated_message_history = construct_message_history(
                 system_prompt=system_prompt,
                 custom_agent_prompt=custom_agent_prompt_msg,
+                user_info_prompt=user_info_prompt,
                 simple_chat_history=simple_chat_history,
                 reminder_message=reminder_msg,
                 context_files=context_files,

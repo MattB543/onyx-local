@@ -23,6 +23,8 @@ export default function OpalStringsBridge({
       close: t("common.close"),
       loading: t("common.loading"),
       settingsHeaderCancel: t("settingsHeader.cancel"),
+      settingsBodyErrorTitle: (page) => t("settingsBody.error.title", { page }),
+      settingsBodyErrorDescription: t("settingsBody.error.description"),
       loadingPage: t("common.loadingPage"),
       copy: t("common.copy"),
       copied: t("common.copied"),
@@ -55,6 +57,7 @@ export default function OpalStringsBridge({
       remove: t("common.remove"),
       removeItem: (title) => t("common.removeItem", { title }),
       showFullMessage: t("common.showFullMessage"),
+      toastMoreCount: (count) => t("toast.moreCount", { count }),
       selectAnOption: t("common.selectAnOption"),
       openCalendar: t("common.openCalendar"),
       month: t("input.month"),
@@ -74,6 +77,8 @@ export default function OpalStringsBridge({
         t("collapsible.foldSection", { title }),
       collapsibleExpandSection: (title) =>
         t("collapsible.expandSection", { title }),
+      sidebarOpen: t("sidebar.open"),
+      sidebarClose: t("sidebar.close"),
       dividerViewAll: t("divider.viewAll"),
       contentOptional: t("common.optional"),
       previousPage: t("pagination.previousPage"),
@@ -127,6 +132,12 @@ export default function OpalStringsBridge({
       keyValueGroup: (keyTitle, valueTitle) =>
         t("keyValue.group", { keyTitle, valueTitle }),
       keyValueInput: (label, index) => t("keyValue.input", { label, index }),
+      inputNumberOutOfRange: (min, max) =>
+        min !== undefined && max !== undefined
+          ? t("inputNumber.outOfRange", { min, max })
+          : min !== undefined
+            ? t("inputNumber.belowMin", { min })
+            : t("inputNumber.aboveMax", { max: max ?? 0 }),
       keyValuePairFallback: t("keyValue.pairFallback"),
       keyValueRemovePair: (label, index) =>
         t("keyValue.removePair", { label, index }),

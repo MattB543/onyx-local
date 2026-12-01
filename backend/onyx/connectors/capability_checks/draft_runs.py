@@ -19,7 +19,7 @@ from enum import Enum
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, computed_field, field_validator
+from pydantic import BaseModel, computed_field
 from pydantic_core import to_jsonable_python
 
 from onyx.cache.factory import get_cache_backend
@@ -34,34 +34,32 @@ from onyx.connectors.capability_checks.findings_setting import (
 )
 from onyx.connectors.capability_checks.models import (
     TRANSIENT_ERROR_KINDS,
+    CachedDraftResult,
     CapabilityCheck,
     CapabilityCheckContext,
     CapabilityCheckResult,
     CapabilityCheckStatus,
     CapabilityVerdict,
-    CheckAdvisory,
-    CheckErrorDetail,
-    CheckErrorKind,
-    CheckFinding,
     CheckNotApplicableError,
     CheckNotRunReason,
-    CheckStep,
+    CheckReadinessKind,
     CredentialCapability,
+    DraftCheckState,
+    DraftCheckStateKind,
+    DraftRunPairScope,
     TwoStepEntry,
     TwoStepRow,
     compute_capability_verdicts,
-    parse_known_findings,
 )
 from onyx.connectors.capability_checks.runner import (
-    CheckReadinessKind,
     decide_check_readiness,
+    dependency_not_run_result,
     run_order,
 )
 from onyx.connectors.capability_checks.two_step import (
     two_step_rows,
 )
 from onyx.connectors.config_hash import compute_connector_config_hash
-from onyx.connectors.models import InputType
 from onyx.connectors.source_operations import get_source_operations_class
 from onyx.db.enums import AccessType
 
@@ -99,23 +97,6 @@ _USER_SKIP_REASONS = frozenset(
 )
 _SKIPPED_BY_USER_LINE = "Skipped by you"
 _STOPPED_BY_USER_LINE = "Not run: stopped by user"
-
-
-class DraftCheckStateKind(str, Enum):
-    PENDING = "pending"
-    RUNNING = "running"
-    PASSED = "passed"
-    FAILED = "failed"
-    INCOMPLETE = "incomplete"
-    # Legacy: INCOMPLETE in runs started before it had its own value.
-    INDETERMINATE = "indeterminate"
-    SKIPPED = "skipped"
-    # A required check the admin skipped: it holds Create until it runs.
-    STOPPED = "stopped"
-    # A required field is missing or invalid; the check runs once it is valid.
-    WAITING = "waiting"
-    # The access type or the check's ``applies`` excludes it.
-    NOT_APPLICABLE = "not_applicable"
 
 
 _STATE_BY_STATUS: dict[CapabilityCheckStatus, DraftCheckStateKind] = {
@@ -167,52 +148,6 @@ class DraftRerunMode(str, Enum):
     NONE = "none"
     FAILED = "failed"
     ALL = "all"
-
-
-class DraftCheckState(BaseModel):
-    check_id: str
-    # The row the check shows on (``CapabilityCheck.row_id``). None in runs
-    # started before rows, which read it as the check_id.
-    row_id: str | None = None
-    # Set on the second step of a two-step row; it names the parent.
-    step: CheckStep | None = None
-    display_name: str
-    capability: CredentialCapability
-    required: bool
-    state: DraftCheckStateKind
-    message: str = ""
-    # Exception class name of a failure, for support diagnosis.
-    error_type: str | None = None
-    error_kind: CheckErrorKind | None = None
-    error_detail: CheckErrorDetail | None = None
-    # Why a SKIPPED check did not run, and the dependency that stopped it.
-    not_run_reason: CheckNotRunReason | None = None
-    blocked_by: str | None = None
-    # An INCOMPLETE check that confirmed part of its scope.
-    partial: bool = False
-    # The row's short line and description.
-    summary: str | None = None
-    description: str | None = None
-    is_fallback: bool = False
-    missing_fields: list[str] = []
-    invalid_fields: list[str] = []
-    remediation: str | None = None
-    docs_link: str | None = None
-    duration_ms: int | None = None
-    from_cache: bool = False
-    # The check proves the credential works with the credential-bound fields.
-    validates_binding: bool = False
-    # A discovery check: it finds what the credential reaches and never
-    # gates the form.
-    discovery: bool = False
-    # What the check found, once it passed.
-    findings: list[CheckFinding] = []
-    advisories: list[CheckAdvisory] = []
-
-    @field_validator("findings", mode="before")
-    @classmethod
-    def _known_findings(cls, findings: Any) -> Any:
-        return parse_known_findings(findings)
 
 
 class DraftCheckRunSnapshot(BaseModel):
@@ -273,47 +208,65 @@ class DraftCheckRunSnapshot(BaseModel):
         )
 
 
+def _settled_result(check: DraftCheckState) -> CapabilityCheckResult:
+    return CapabilityCheckResult(
+        capability=check.capability,
+        check_id=check.check_id,
+        row_id=check.row_id,
+        display_name=check.display_name,
+        required=check.required,
+        status=_result_status(check.state),
+        message=check.message,
+        summary=check.summary,
+        error_kind=check.error_kind,
+        not_run_reason=check.not_run_reason,
+        blocked_by=check.blocked_by,
+        partial=check.partial,
+        applicable=check.state != DraftCheckStateKind.NOT_APPLICABLE,
+        discovery=check.discovery,
+    )
+
+
 def settled_results(snapshot: DraftCheckRunSnapshot) -> list[CapabilityCheckResult]:
     """The run's checks that are not PENDING or RUNNING, as result rows. A
     waiting check has not verified anything, so it is SKIPPED."""
     return [
-        CapabilityCheckResult(
-            capability=check.capability,
-            check_id=check.check_id,
-            row_id=check.row_id,
-            display_name=check.display_name,
-            required=check.required,
-            status=_result_status(check.state),
-            error_kind=check.error_kind,
-            not_run_reason=check.not_run_reason,
-            blocked_by=check.blocked_by,
-            partial=check.partial,
-            applicable=check.state != DraftCheckStateKind.NOT_APPLICABLE,
-            discovery=check.discovery,
-        )
+        _settled_result(check)
         for check in snapshot.checks
         if check.state not in _UNFINISHED_STATES
     ]
 
 
-class DraftCheckPlan(BaseModel):
-    """The checks a draft run would hold for a form, each in its state before
-    anything runs: pending, waiting or not applicable."""
-
-    source: DocumentSource
-    access_type: AccessType | None
-    # Field name to error message, for the form.
-    form_errors: dict[str, str]
-    unknown_fields: list[str]
-    checks: list[DraftCheckState]
-
-
-class DraftRunPairScope(BaseModel):
-    """The existing cc-pair that a dry run proposes a state for."""
-
-    cc_pair_id: int
-    connector_id: int
-    input_type: InputType | None
+def stop_blocked_draft_checks(
+    snapshot: DraftCheckRunSnapshot, checks: Sequence[CapabilityCheck[Any]]
+) -> None:
+    """Makes a settled check not run when a dependency stops it, as
+    ``stop_blocked_results`` does for a stored run. This reaches the results
+    the run reused from the cache or the latest run, which no runner decided.
+    A check is left until all its dependencies settled, so an any-of group is
+    decided on every member. The admin's own skips and stops stay. ``checks``
+    are the source's registered checks."""
+    state_by_key: dict[tuple[str, CredentialCapability], DraftCheckState] = {
+        (state.check_id, state.capability): state for state in snapshot.checks
+    }
+    unfinished_ids: set[str] = {
+        state.check_id for state in snapshot.checks if state.state in _UNFINISHED_STATES
+    }
+    result_by_check_id: dict[str, CapabilityCheckResult] = {}
+    for check in run_order(checks):
+        state = state_by_key.get((check.check_id, check.capability))
+        if state is None or state.state in _UNFINISHED_STATES:
+            continue
+        if (
+            # A check SKIPPED for its own reason keeps its result.
+            _result_status(state.state) != CapabilityCheckStatus.SKIPPED
+            and state.not_run_reason not in _USER_SKIP_REASONS
+            and unfinished_ids.isdisjoint((*check.depends_on, *check.depends_on_any))
+            and (not_run := dependency_not_run_result(check, result_by_check_id))
+        ):
+            apply_check_result(state, not_run)
+            state.from_cache = False
+        result_by_check_id[check.check_id] = _settled_result(state)
 
 
 class StoredDraftRun(BaseModel):
@@ -333,30 +286,6 @@ class StoredDraftRun(BaseModel):
 
     def renew_lease(self, seconds: float) -> None:
         self.lease_expires_at = datetime.now(timezone.utc) + timedelta(seconds=seconds)
-
-
-class CachedDraftResult(BaseModel):
-    state: DraftCheckStateKind
-    message: str
-    duration_ms: int | None
-    error_type: str | None = None
-    error_kind: CheckErrorKind | None = None
-    error_detail: CheckErrorDetail | None = None
-    summary: str | None = None
-    description: str | None = None
-    # Set only on the admin's own skip or stop (``cache_user_skip``).
-    not_run_reason: CheckNotRunReason | None = None
-    findings: list[CheckFinding] = []
-    advisories: list[CheckAdvisory] = []
-
-    @field_validator("findings", mode="before")
-    @classmethod
-    def _known_findings(cls, findings: Any) -> Any:
-        return parse_known_findings(findings)
-
-    @property
-    def skipped_by_user(self) -> bool:
-        return self.not_run_reason == CheckNotRunReason.SKIPPED_BY_USER
 
 
 def decide_draft_check_state(
@@ -380,6 +309,7 @@ def decide_draft_check_state(
         is_fallback=check.is_fallback,
         validates_binding=check.validates_binding,
         discovery=check.discovery,
+        reports_field=check.reports_field,
     )
     match readiness.kind:
         case CheckReadinessKind.RUNNABLE:
@@ -411,7 +341,8 @@ def wait_for_dependencies(
 ) -> None:
     """Makes a PENDING check wait while a check it depends on waits, for the
     same fields, so a chain of checks waits on the field its first check
-    needs."""
+    needs. Its any-of group makes it wait only while no member that applies
+    can run."""
     state_by_check_id: dict[str, DraftCheckState] = {}
     for check, state in planned:
         state_by_check_id.setdefault(check.check_id, state)
@@ -428,6 +359,16 @@ def wait_for_dependencies(
             if (dependency := state_by_check_id.get(dependency_id)) is not None
             and dependency.state == DraftCheckStateKind.WAITING
         ]
+        members: list[DraftCheckState] = [
+            member
+            for member_id in check.depends_on_any
+            if (member := state_by_check_id.get(member_id)) is not None
+            and member.state != DraftCheckStateKind.NOT_APPLICABLE
+        ]
+        if members and all(
+            member.state == DraftCheckStateKind.WAITING for member in members
+        ):
+            waiting.extend(members)
         if not waiting:
             continue
         state.state = DraftCheckStateKind.WAITING
@@ -450,30 +391,35 @@ def draft_result_cache_key(
     form_values: dict[str, Any] | None,
     cc_pair_id: int | None,
 ) -> str:
-    """The result cache key of one check. A check that reads the config,
-    directly or through a connector instance, keys on the validated form
-    values. Any other check keys on the form values that the source's gateway
-    reads, and on the credential. A dry run of a pair also keys on the pair."""
+    """The result cache key of one check. A check that reads the config
+    through a connector instance, or without declaring ``config_fields``, keys
+    on the validated form values. Any other check keys on its
+    ``config_fields`` and the form values that the source's gateway reads, and
+    on the credential. A dry run of a pair also keys on the pair."""
     config_hash = _CONFIG_INDEPENDENT_HASH
     if form_values is not None:
-        if check.reads_connector_config or check.requires_connector_instance:
+        if check.requires_connector_instance or (
+            check.reads_connector_config and check.config_fields is None
+        ):
             config_hash = _config_hash(form_values)
         else:
             gateway_class = get_source_operations_class(source)
             gateway_keys = (
                 gateway_class.config_keys if gateway_class is not None else frozenset()
             )
-            gateway_values = (
+            check_fields = check.config_fields or frozenset()
+            read_values = (
                 form_values
                 if gateway_keys is None
                 else {
                     key: value
                     for key, value in form_values.items()
-                    if key in gateway_keys and value not in (None, "")
+                    if key in check_fields
+                    or (key in gateway_keys and value not in (None, ""))
                 }
             )
-            if gateway_values:
-                config_hash = _config_hash(gateway_values)
+            if read_values:
+                config_hash = _config_hash(read_values)
     access = access_type.value if access_type is not None else "none"
     key = (
         f"{_DRAFT_RESULT_KEY_PREFIX}:{credential_id}:"
@@ -727,7 +673,8 @@ def kept_draft_state(
 ) -> DraftCheckState | None:
     """The check's result in ``prior``, the latest run of the draft key, for a
     run that does not run the check again. None when ``prior`` ran it on
-    another credential or form, or holds no result of its own for it."""
+    another credential or form, or holds no result of its own for it. A
+    SKIPPED discovery check runs again, as ``cache_draft_result`` drops it."""
     if prior is None or prior.result_cache_keys.get(check_state.check_id) != cache_key:
         return None
     for prior_state in prior.snapshot.checks:
@@ -736,6 +683,10 @@ def kept_draft_state(
             and prior_state.capability == check_state.capability
             and prior_state.state in _KEPT_STATES
             and prior_state.not_run_reason in (None, CheckNotRunReason.NOTHING_IN_SCOPE)
+            and not (
+                prior_state.discovery
+                and prior_state.state == DraftCheckStateKind.SKIPPED
+            )
         ):
             return prior_state.model_copy(update={"from_cache": True})
     return None

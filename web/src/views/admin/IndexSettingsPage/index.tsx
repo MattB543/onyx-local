@@ -7,7 +7,6 @@ import { markdown } from "@opal/utils";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { mutate } from "swr";
-import { PageLoader } from "@opal/loaders";
 import { SWR_KEYS } from "@/lib/swr-keys";
 import type { ErrorResponseBody } from "@/lib/fetcher";
 import { useConnectorIndexingStatusWithPagination } from "@/lib/hooks";
@@ -21,6 +20,7 @@ import { InputHorizontal } from "@opal/layouts";
 import {
   Button,
   Card,
+  Collapsible,
   Divider,
   InputTypeIn,
   LinkButton,
@@ -40,7 +40,6 @@ import {
   SvgClock,
   SvgCloud,
   SvgEmpty,
-  SvgExpand,
   SvgExternalLink,
   SvgFold,
   SvgPlusCircle,
@@ -72,8 +71,6 @@ import {
 import {
   CLOUD_BASED_PROVIDERS,
   CUSTOM_PROVIDER,
-  DEFAULT_IMAGE_ANALYSIS_MAX_SIZE_MB,
-  MAX_IMAGE_SIZE_OPTIONS,
   SELF_HOSTED_PROVIDERS,
 } from "@/lib/searchSettings/constants";
 import {
@@ -240,9 +237,12 @@ interface ProviderGroupProps {
    * `LiteLLMProviderModal` can preload its model-spec fields on edit.
    */
   existingModel?: EmbeddingModel;
+  /** Spec of the staged model when it belongs to THIS provider. */
+  stagedModel?: EmbeddingModel;
   /**
    * `customModel` is set only for providers with no pre-registered models
-   * (LiteLLM / Azure), where the user defines the spec in the connect modal.
+   * (LiteLLM / Azure / Bifrost), where the user defines the spec in the
+   * connect modal.
    */
   onSelectModel: (
     modelName: string,
@@ -258,11 +258,22 @@ function ProviderGroup({
   isCloud = false,
   existingCredentials,
   existingModel,
+  stagedModel,
   onSelectModel,
   onDeselectModel,
 }: ProviderGroupProps) {
   const t = useTranslations("admin.indexSettings");
-  const models = provider.embeddingModels;
+  // Bring-your-own models are not in the registry, so list the current and
+  // staged specs too. The first entry for a name wins, so a staged spec
+  // replaces the current spec of the same name.
+  const models = [
+    ...provider.embeddingModels,
+    ...(stagedModel ? [stagedModel] : []),
+    ...(existingModel ? [existingModel] : []),
+  ].filter(
+    (model, index, all) =>
+      all.findIndex((m) => m.modelName === model.modelName) === index
+  );
   const isBringYourOwn = isBringYourOwnProvider(provider.providerName);
   const isConfigured = isCloud ? !!existingCredentials : true;
   const disconnectModal = useCreateModal();
@@ -310,9 +321,11 @@ function ProviderGroup({
 
   const getModelState = useCallback(
     (model: EmbeddingModel): EmbeddingModelState => {
-      if (isCloud && !isConfigured) return "unconnected";
+      // Before the credential check: a model just staged from the connect
+      // modal can render before the refreshed provider list arrives.
       if (model.modelName === selectedModelName) return "selected";
       if (model.modelName === currentModelName) return "current";
+      if (isCloud && !isConfigured) return "unconnected";
       return "connected";
     },
     [isCloud, isConfigured, selectedModelName, currentModelName]
@@ -619,60 +632,6 @@ function EmbeddingModelCard({
   );
 }
 
-interface BringYourOwnSectionProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  description: string | RichStr;
-  children: React.ReactNode;
-}
-
-/**
- * Low-prominence, collapsible home for the bring-your-own options (LiteLLM,
- * Azure, Bifrost, custom self-hosted models), below the registry models.
- */
-function BringYourOwnSection({
-  open,
-  onOpenChange,
-  description,
-  children,
-}: BringYourOwnSectionProps) {
-  const t = useTranslations("admin.indexSettings");
-  return (
-    <GeneralLayouts.Section gap={1} alignItems="stretch">
-      <GeneralLayouts.Section
-        flexDirection="row"
-        justifyContent="start"
-        height="fit"
-        className="mt-2"
-      >
-        <Button
-          prominence="tertiary"
-          rightIcon={open ? SvgFold : SvgExpand}
-          aria-expanded={open}
-          onClick={() => onOpenChange(!open)}
-        >
-          {t("modelPicker.bringYourOwn.title")}
-        </Button>
-      </GeneralLayouts.Section>
-      {open && (
-        <>
-          <GeneralLayouts.Section
-            alignItems="start"
-            width="auto"
-            height="fit"
-            className="mx-2 mb-1"
-          >
-            <Text font="secondary-body" color="text-03" as="p">
-              {description}
-            </Text>
-          </GeneralLayouts.Section>
-          {children}
-        </>
-      )}
-    </GeneralLayouts.Section>
-  );
-}
-
 interface CustomModelGroupProps {
   onAddCustomModel: () => void;
 }
@@ -680,6 +639,7 @@ interface CustomModelGroupProps {
 /** Self-hosted models entered by hand ("Add Custom Model"). */
 function CustomModelGroup({ onAddCustomModel }: CustomModelGroupProps) {
   const t = useTranslations("admin.indexSettings");
+  const { appName } = useSettings();
   return (
     <GeneralLayouts.Section gap={1}>
       <GeneralLayouts.Section
@@ -722,6 +682,11 @@ function CustomModelGroup({ onAddCustomModel }: CustomModelGroupProps) {
           center
         />
       </SelectCard>
+      <div className="px-3 pt-1 pb-2">
+        <Text font="secondary-body" color="text-03" as="p">
+          {markdown(t("modelPicker.customModels.hint", { appName }))}
+        </Text>
+      </div>
     </GeneralLayouts.Section>
   );
 }
@@ -732,7 +697,6 @@ interface IndexSettingsFormValues extends EmbeddingModelSelection {
   vector_quantization: VectorQuantization;
   image_processing_enabled: boolean;
   image_processing_model_configuration_id: number | null;
-  image_processing_max_size_mb: number;
 }
 
 /**
@@ -762,6 +726,8 @@ interface IndexSettingsChanges {
   contextualToggleChanged: boolean;
   /** Contextual Retrieval goes from on to off. */
   contextualDisabled: boolean;
+  /** Contextual Retrieval goes from off to on with a model picked. */
+  contextualEnabled: boolean;
   /** Contextual Retrieval stays on and points at a different model. */
   contextualModelChanged: boolean;
   /** Part of the index mapping, so it always needs a re-index. */
@@ -775,22 +741,24 @@ function classifyChanges(
   values: IndexSettingsFormValues,
   initialValues: IndexSettingsFormValues
 ): IndexSettingsChanges {
-  // The model and the size only matter while the feature is on, so switching
-  // on, picking a model and switching back off stages nothing, and the pick
-  // survives in the form for a later re-enable.
+  // The model only matters while the feature is on, so switching on, picking
+  // a model and switching back off stages nothing, and the pick survives in
+  // the form for a later re-enable.
   const imageChanged =
     values.image_processing_enabled !==
       initialValues.image_processing_enabled ||
     (values.image_processing_enabled &&
-      (values.image_processing_model_configuration_id !==
-        initialValues.image_processing_model_configuration_id ||
-        values.image_processing_max_size_mb !==
-          initialValues.image_processing_max_size_mb));
+      values.image_processing_model_configuration_id !==
+        initialValues.image_processing_model_configuration_id);
   const embeddingChanged = !isSameModelSelection(values, initialValues);
   const contextualToggleChanged =
     values.enable_contextual_rag !== initialValues.enable_contextual_rag;
   const contextualDisabled: boolean =
     initialValues.enable_contextual_rag && !values.enable_contextual_rag;
+  const contextualEnabled: boolean =
+    !initialValues.enable_contextual_rag &&
+    values.enable_contextual_rag &&
+    values.contextual_rag_model_configuration_id !== null;
   const contextualModelChanged =
     values.enable_contextual_rag &&
     initialValues.enable_contextual_rag &&
@@ -803,6 +771,7 @@ function classifyChanges(
     embeddingChanged,
     contextualToggleChanged,
     contextualDisabled,
+    contextualEnabled,
     contextualModelChanged,
     quantizationChanged,
     imageChanged,
@@ -816,21 +785,41 @@ function classifyChanges(
 }
 
 /**
- * Which banner the staged changes get. Contextual Retrieval switched off, or
- * given a different model, can apply forward only. Image processing may skip
- * the re-index. Everything else needs one.
+ * Which banner the staged changes get. Contextual Retrieval switched off or
+ * on, or given a different model, can apply forward only. Image processing
+ * may skip the re-index. Everything else needs one.
  */
-type BannerMode =
-  | "reindex"
+type ContextualForwardMode =
   | "contextualDisableOnly"
-  | "contextualModelOnly"
-  | "imageOnly";
+  | "contextualEnableOnly"
+  | "contextualModelOnly";
+type BannerMode = "reindex" | ContextualForwardMode | "imageOnly";
+
+type ForwardModalKey =
+  | "disableForwardModal"
+  | "enableForwardModal"
+  | "forwardOnlyModal";
+
+/** The confirmation each forward-only mode opens. */
+const FORWARD_MODAL_KEYS: Record<ContextualForwardMode, ForwardModalKey> = {
+  contextualDisableOnly: "disableForwardModal",
+  contextualEnableOnly: "enableForwardModal",
+  contextualModelOnly: "forwardOnlyModal",
+};
+
+function isContextualForwardMode(
+  mode: BannerMode
+): mode is ContextualForwardMode {
+  return mode in FORWARD_MODAL_KEYS;
+}
 
 function bannerModeFor(changes: IndexSettingsChanges): BannerMode {
   if (changes.embeddingChanged || changes.quantizationChanged) {
     return "reindex";
   }
   if (changes.contextualDisabled) return "contextualDisableOnly";
+  if (changes.contextualEnabled) return "contextualEnableOnly";
+  // Switched on with no model yet: the banner asks for one.
   if (changes.contextualToggleChanged) return "reindex";
   if (changes.contextualModelChanged) return "contextualModelOnly";
   if (changes.imageChanged) return "imageOnly";
@@ -854,8 +843,7 @@ function resolveApplyStrategy(
 
 type BannerCopy =
   | "contextualModelMissing"
-  | "contextualDisableOnly"
-  | "contextualModelOnly"
+  | ContextualForwardMode
   | "doNotReindex"
   | "quantizationOnly"
   | "reindex"
@@ -869,9 +857,7 @@ function bannerCopyFor(
   quantizationOnly: boolean
 ): BannerCopy {
   if (contextualRagModelMissing) return "contextualModelMissing";
-  if (mode === "contextualDisableOnly" || mode === "contextualModelOnly") {
-    return mode;
-  }
+  if (isContextualForwardMode(mode)) return mode;
   // A quantization-only change copies the stored vectors instead of
   // re-embedding, so it gets its own, faster wording.
   if (strategyCopy === "reindex" && quantizationOnly) {
@@ -895,9 +881,6 @@ export default function IndexSettingsPage() {
   const [applyStrategy, setApplyStrategy] = useState<ApplyStrategy | null>(
     null
   );
-
-  // Whether the admin opened the bring-your-own section.
-  const [bringYourOwnOpen, setBringYourOwnOpen] = useState(false);
 
   const { data: secondarySearchSettings } = useSecondarySearchSettings();
   // INSTANT switchover swaps immediately — no secondary settings — and backfills on the
@@ -938,6 +921,7 @@ export default function IndexSettingsPage() {
       normalize: currentEmbeddingModel.normalize,
       queryPrefix: currentEmbeddingModel.query_prefix,
       passagePrefix: currentEmbeddingModel.passage_prefix,
+      reducedDimension: currentEmbeddingModel.reduced_dimension,
     };
   }, [currentEmbeddingModel]);
 
@@ -989,34 +973,33 @@ export default function IndexSettingsPage() {
     [currentModelRef]
   );
   const [query, setQuery] = useState("");
-  const isSearching = query.trim() !== "";
   // The search runs over the visible groups, so it cannot find a hidden
   // legacy model.
-  const {
-    filteredCloudProviders,
-    filteredBringYourOwnProviders,
-    filteredSelfHostedProviders,
-    customModelMatched,
-  } = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    const matches = (provider: EmbeddingProvider) =>
-      `${provider.displayName} ${provider.embeddingModels
-        .map((model) => model.modelName)
-        .join(" ")}`
-        .toLowerCase()
-        .includes(needle);
-    const cloud = visibleCloudProviders.filter(matches);
-    return {
-      filteredCloudProviders: cloud.filter(
-        (p) => !isBringYourOwnProvider(p.providerName)
-      ),
-      filteredBringYourOwnProviders: cloud.filter((p) =>
-        isBringYourOwnProvider(p.providerName)
-      ),
-      filteredSelfHostedProviders: visibleSelfHostedProviders.filter(matches),
-      customModelMatched: matches(CUSTOM_PROVIDER),
-    };
-  }, [query, visibleCloudProviders, visibleSelfHostedProviders]);
+  const { matchesQuery, filteredSelfHostedProviders, customModelMatched } =
+    useMemo(() => {
+      const needle = query.trim().toLowerCase();
+      // `extraModelNames` covers the current and staged bring-your-own
+      // models, which are not in the registry.
+      const matches = (
+        provider: EmbeddingProvider,
+        extraModelNames: string[] = []
+      ) =>
+        [
+          provider.displayName,
+          ...provider.embeddingModels.map((model) => model.modelName),
+          ...extraModelNames,
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(needle);
+      return {
+        matchesQuery: matches,
+        filteredSelfHostedProviders: visibleSelfHostedProviders.filter((p) =>
+          matches(p)
+        ),
+        customModelMatched: matches(CUSTOM_PROVIDER),
+      };
+    }, [query, visibleSelfHostedProviders]);
 
   const { data: searchSettings, isLoading: isLoadingSearchSettings } =
     useCurrentSearchSettings({ pollIntervalMs: isReindexing ? 5000 : 0 });
@@ -1107,23 +1090,19 @@ export default function IndexSettingsPage() {
       image_processing_enabled:
         settings.image_extraction_and_analysis_enabled ?? false,
       image_processing_model_configuration_id: captioningModelConfigId,
-      image_processing_max_size_mb:
-        settings.image_analysis_max_size_mb ??
-        DEFAULT_IMAGE_ANALYSIS_MAX_SIZE_MB,
     }),
     [
       savedSelection,
       searchSettings,
       settings.image_extraction_and_analysis_enabled,
-      settings.image_analysis_max_size_mb,
       captioningModelConfigId,
     ]
   );
 
   /**
    * Save the staged image processing settings, if any changed. The model
-   * goes first, through the vision default, then the toggle and the size
-   * through the admin settings: a failed settings write then leaves the
+   * goes first, through the vision default, then the toggle through the
+   * admin settings: a failed settings write then leaves the
    * feature as it was, never on with a stale model. Leaves every cache
    * alone; the caller commits once the whole apply has succeeded, so
    * `enableReinitialize` sees the final form once instead of a mix.
@@ -1164,17 +1143,14 @@ export default function IndexSettingsPage() {
             return "failed";
           }
         }
-        const toggleOrSizeChanged =
+        if (
           values.image_processing_enabled !==
-            initialFormValues.image_processing_enabled ||
-          values.image_processing_max_size_mb !==
-            initialFormValues.image_processing_max_size_mb;
-        if (toggleOrSizeChanged) {
+          initialFormValues.image_processing_enabled
+        ) {
           await saveAdminSettings({
             ...toSettings(settings),
             image_extraction_and_analysis_enabled:
               values.image_processing_enabled,
-            image_analysis_max_size_mb: values.image_processing_max_size_mb,
           });
         }
         return "saved";
@@ -1208,19 +1184,25 @@ export default function IndexSettingsPage() {
       const modelConfigurationId = values.contextual_rag_model_configuration_id;
       if (!searchSettings) return false;
       if (!disabling && modelConfigurationId === null) return false;
+      const enabling: boolean =
+        !disabling && !searchSettings.enable_contextual_rag;
       // Image settings first: a failed save aborts before anything else moves.
       const image = await persistImageProcessing(values);
       if (image === "failed") return false;
 
       const failedToast = disabling
         ? t("toasts.contextualRetrievalDisableFailed")
-        : t("toasts.contextualModelUpdateFailed");
+        : enabling
+          ? t("toasts.contextualRetrievalEnableFailed")
+          : t("toasts.contextualModelUpdateFailed");
       try {
+        // Off keeps the stored model so turning it back on can reuse it.
         const response = await updateInferenceSettings(
           disabling
             ? { ...searchSettings, enable_contextual_rag: false }
             : {
                 ...searchSettings,
+                enable_contextual_rag: true,
                 contextual_rag_model_configuration_id: modelConfigurationId,
               }
         );
@@ -1235,7 +1217,9 @@ export default function IndexSettingsPage() {
         toast.success(
           disabling
             ? t("toasts.contextualRetrievalDisabled")
-            : t("toasts.contextualModelUpdated")
+            : enabling
+              ? t("toasts.contextualRetrievalEnabled")
+              : t("toasts.contextualModelUpdated")
         );
         return true;
       } catch (error) {
@@ -1269,24 +1253,6 @@ export default function IndexSettingsPage() {
       mutate(SWR_KEYS.reindexErrors),
     ]);
   }, [cancelReindexModal, t]);
-
-  if (
-    isLoadingCurrentModel ||
-    isLoadingSearchSettings ||
-    isLoadingLlmProviders
-  ) {
-    return (
-      <SettingsLayouts.Root>
-        <SettingsLayouts.Header
-          icon={route.icon}
-          title={adminRouteTitle(route)}
-        />
-        <SettingsLayouts.Body>
-          <PageLoader />
-        </SettingsLayouts.Body>
-      </SettingsLayouts.Root>
-    );
-  }
 
   return (
     <>
@@ -1322,14 +1288,20 @@ export default function IndexSettingsPage() {
         </ConfirmationModalLayout>
       </cancelReindexModal.Provider>
 
-      <SettingsLayouts.Root>
+      <SettingsLayouts.Root
+        loading={
+          isLoadingCurrentModel ||
+          isLoadingSearchSettings ||
+          isLoadingLlmProviders
+        }
+      >
         <SettingsLayouts.Header
           icon={route.icon}
           title={adminRouteTitle(route)}
           description={t("header.description")}
         />
 
-        <SettingsLayouts.Body>
+        <SettingsLayouts.Body gap={6}>
           <Formik<IndexSettingsFormValues>
             enableReinitialize
             initialValues={initialFormValues}
@@ -1434,8 +1406,31 @@ export default function IndexSettingsPage() {
                       resolveProviderName(values.model_name, null),
                   }
                 : null;
-              // A search that matches a bring-your-own option shows it.
-              const bringYourOwnExpanded = bringYourOwnOpen || isSearching;
+              const existingModelFor = (provider: EmbeddingProvider) =>
+                currentEmbeddingModel?.provider_type === provider.providerName
+                  ? (currentEmbeddingModelSpec ?? undefined)
+                  : undefined;
+              const stagedModelFor = (provider: EmbeddingProvider) =>
+                isModelStaged && values.model_provider === provider.providerName
+                  ? (values.model_spec ?? undefined)
+                  : undefined;
+              const filteredCloud = visibleCloudProviders.filter((provider) =>
+                matchesQuery(
+                  provider,
+                  [existingModelFor(provider), stagedModelFor(provider)]
+                    .filter((model) => model !== undefined)
+                    .map((model) => model.modelName)
+                )
+              );
+              // Registry providers first, bring-your-own options after them.
+              const filteredCloudProviders = [
+                ...filteredCloud.filter(
+                  (p) => !isBringYourOwnProvider(p.providerName)
+                ),
+                ...filteredCloud.filter((p) =>
+                  isBringYourOwnProvider(p.providerName)
+                ),
+              ];
               const renderCloudProviderGroup = (
                 provider: EmbeddingProvider
               ) => (
@@ -1448,12 +1443,8 @@ export default function IndexSettingsPage() {
                   existingCredentials={configuredProviders?.get(
                     provider.providerName
                   )}
-                  existingModel={
-                    currentEmbeddingModel?.provider_type ===
-                    provider.providerName
-                      ? (currentEmbeddingModelSpec ?? undefined)
-                      : undefined
-                  }
+                  existingModel={existingModelFor(provider)}
+                  stagedModel={stagedModelFor(provider)}
                   onSelectModel={(name, customModel) =>
                     applySelection({
                       model_name: name,
@@ -1487,12 +1478,9 @@ export default function IndexSettingsPage() {
               // A change undone by hand leaves Formik dirty but stages nothing.
               const hasChanges = dirty && changes.any;
               const bannerMode = bannerModeFor(changes);
-              const contextualDisableOnlyChange =
-                bannerMode === "contextualDisableOnly";
-              // Both offer the forward-only apply beside the rebuild.
+              // Forward-only modes offer the in-place apply beside the rebuild.
               const contextualForwardChange =
-                contextualDisableOnlyChange ||
-                bannerMode === "contextualModelOnly";
+                isContextualForwardMode(bannerMode);
               const imageOnlyChange = bannerMode === "imageOnly";
               const effectiveStrategy = resolveApplyStrategy(
                 applyStrategy,
@@ -1522,8 +1510,18 @@ export default function IndexSettingsPage() {
                 strategyCopy,
                 quantizationOnlyChange
               );
-              const forwardModalKey = contextualDisableOnlyChange
-                ? "disableForwardModal"
+              // A staged embedding model is named, so the admin can see which
+              // model the re-index uses.
+              const bannerTitle =
+                bannerCopy === "reindex" && stagedModelRef
+                  ? t("changesBanner.reindexModel.title", {
+                      provider: findProvider(stagedModelRef.providerName)
+                        .displayName,
+                      model: stagedModelRef.modelName,
+                    })
+                  : t(`changesBanner.${bannerCopy}.title`);
+              const forwardModalKey = isContextualForwardMode(bannerMode)
+                ? FORWARD_MODAL_KEYS[bannerMode]
                 : "forwardOnlyModal";
               // The banner is reserved for indexing prompts: staged changes
               // and the contextual model a re-index needs. A captioning
@@ -1760,8 +1758,6 @@ export default function IndexSettingsPage() {
                     </ConfirmationModalLayout>
                   </wontPortConsentModal.Provider>
 
-                  <CCPairIdsBackfillCard />
-
                   {isReindexing ? (
                     secondarySearchSettings?.use_port_flow ||
                     isPortBackfilling ? (
@@ -1821,7 +1817,7 @@ export default function IndexSettingsPage() {
                       // Active (staged or blocked), the banner pins 8px below
                       // the top so its actions stay in reach while the page
                       // scrolls, and casts a shadow while pinned.
-                      <StickyBox
+                      <StickyBox.Item
                         stick="top"
                         inset={2}
                         active={bannerActive}
@@ -1829,7 +1825,7 @@ export default function IndexSettingsPage() {
                       >
                         <MessageCard
                           variant={bannerVariant}
-                          title={t(`changesBanner.${bannerCopy}.title`)}
+                          title={bannerTitle}
                           description={markdown(
                             t(`changesBanner.${bannerCopy}.description`)
                           )}
@@ -1900,621 +1896,571 @@ export default function IndexSettingsPage() {
                             ) : undefined
                           }
                         />
-                      </StickyBox>
+                      </StickyBox.Item>
                     )
                   )}
 
-                  {/* Inner Disabled/CloudDisabled wrappers AND !isReindexing so opal's
-                      disabled opacity doesn't compound to 25% under this one. */}
+                  {/* Each section takes the re-index lock on its own, so the
+                      sections stay top level. Inner Disabled/CloudDisabled
+                      wrappers AND !isReindexing so opal's disabled opacity
+                      doesn't compound to 25% under this one. */}
                   <Disabled
                     disabled={isReindexing}
                     tooltip={t("reindexing.disabledTooltip")}
                   >
-                    <GeneralLayouts.Section gap={6}>
-                      {/* ── Embedding Model ── */}
-                      <GeneralLayouts.Section
-                        gap={3}
-                        height="fit"
-                        alignItems="stretch"
-                        justifyContent="start"
-                      >
-                        <Content
-                          title={t("embeddingModel.title")}
-                          description={t("embeddingModel.description", {
-                            appName: settings.appName,
-                          })}
-                          sizePreset="main-content"
-                          variant="section"
-                        />
+                    {/* ── Embedding Model ── */}
+                    <GeneralLayouts.Section
+                      gap={3}
+                      height="fit"
+                      alignItems="stretch"
+                      justifyContent="start"
+                    >
+                      <Content
+                        title={t("embeddingModel.title")}
+                        description={t("embeddingModel.description", {
+                          appName: settings.appName,
+                        })}
+                        sizePreset="main-content"
+                        variant="section"
+                      />
 
-                        {NEXT_PUBLIC_CLOUD_ENABLED ? (
-                          <CloudDisabled>
-                            <Card border="solid" rounding={4} padding={2}>
-                              <GeneralLayouts.Section padding={2}>
-                                <Content
-                                  icon={SvgVector}
-                                  title={t("embeddingModel.cloudManaged.title")}
-                                  sizePreset="main-ui"
-                                  variant="section"
-                                />
-                              </GeneralLayouts.Section>
-                            </Card>
-                          </CloudDisabled>
-                        ) : (
-                          currentEmbeddingModel && (
-                            <Tabs
-                              value={activeModelTab}
-                              onValueChange={setActiveModelTab}
-                              variant="underline"
-                            >
-                              <Card
-                                expandable
-                                expanded={viewAllModelsOpen}
-                                expandableContentHeight="full"
-                                border="solid"
-                                borderColor={embeddingCardBorder}
-                                rounding={4}
-                                padding={viewAllModelsOpen ? 0 : 2}
-                                expandedContent={
-                                  <>
-                                    <Tabs.Content value={MODEL_TAB_CLOUD}>
-                                      {filteredCloudProviders.length > 0 ||
-                                      filteredBringYourOwnProviders.length >
-                                        0 ? (
-                                        <GeneralLayouts.Section
-                                          gap={2}
-                                          padding={2}
-                                        >
-                                          {filteredCloudProviders.map(
-                                            renderCloudProviderGroup
-                                          )}
-                                          {filteredBringYourOwnProviders.length >
-                                            0 && (
-                                            <BringYourOwnSection
-                                              open={bringYourOwnExpanded}
-                                              onOpenChange={setBringYourOwnOpen}
-                                              description={t(
-                                                "modelPicker.bringYourOwn.cloudDescription"
-                                              )}
-                                            >
-                                              {filteredBringYourOwnProviders.map(
-                                                renderCloudProviderGroup
-                                              )}
-                                            </BringYourOwnSection>
-                                          )}
-                                        </GeneralLayouts.Section>
-                                      ) : (
-                                        <IllustrationContent
-                                          illustration={SvgNoResult}
-                                          title={t(
-                                            "modelPicker.noCloudResults.title"
-                                          )}
-                                          description={t(
-                                            "modelPicker.noResults.description"
-                                          )}
-                                        />
-                                      )}
-                                    </Tabs.Content>
-
-                                    <Tabs.Content value={MODEL_TAB_SELF}>
-                                      {filteredSelfHostedProviders.length > 0 ||
-                                      customModelMatched ? (
-                                        <GeneralLayouts.Section
-                                          gap={2}
-                                          padding={2}
-                                        >
-                                          <Text
-                                            font="secondary-body"
-                                            color="text-03"
-                                          >
-                                            {t("modelPicker.cpuEstimateHint")}
-                                          </Text>
-                                          {filteredSelfHostedProviders.map(
-                                            (shProvider) => (
-                                              <ProviderGroup
-                                                key={shProvider.providerName}
-                                                provider={shProvider}
-                                                current={currentModelRef}
-                                                staged={stagedModelRef}
-                                                onSelectModel={(name) =>
-                                                  applySelection({
-                                                    model_name: name,
-                                                    model_spec: null,
-                                                    model_provider: null,
-                                                  })
-                                                }
-                                                onDeselectModel={() =>
-                                                  applySelection(savedSelection)
-                                                }
-                                              />
-                                            )
-                                          )}
-
-                                          {customModelMatched && (
-                                            <BringYourOwnSection
-                                              open={bringYourOwnExpanded}
-                                              onOpenChange={setBringYourOwnOpen}
-                                              description={t(
-                                                "modelPicker.bringYourOwn.selfHostedDescription"
-                                              )}
-                                            >
-                                              <CustomModelGroup
-                                                onAddCustomModel={() =>
-                                                  customModelModal.toggle(true)
-                                                }
-                                              />
-                                            </BringYourOwnSection>
-                                          )}
-                                        </GeneralLayouts.Section>
-                                      ) : (
-                                        <IllustrationContent
-                                          illustration={SvgNoResult}
-                                          title={t(
-                                            "modelPicker.noSelfHostedResults.title"
-                                          )}
-                                          description={t(
-                                            "modelPicker.noResults.description"
-                                          )}
-                                        />
-                                      )}
-                                    </Tabs.Content>
-                                  </>
-                                }
-                              >
-                                {viewAllModelsOpen ? (
-                                  <div className="pt-1 px-1">
-                                    <div className="pt-2 pb-1 px-2 flex flex-row items-center justify-between">
-                                      <InputTypeIn
-                                        placeholder={t(
-                                          "modelPicker.search.placeholder"
-                                        )}
-                                        variant="internal"
-                                        searchIcon
-                                        value={query}
-                                        onChange={(e) =>
-                                          setQuery(e.target.value)
-                                        }
-                                      />
-                                      <div className="flex flex-row">
-                                        {isModelStaged && (
-                                          <Button
-                                            icon={SvgRevert}
-                                            prominence="internal"
-                                            tooltip={t(
-                                              "modelPicker.revertSelection.tooltip"
-                                            )}
-                                            onClick={() =>
-                                              applySelection(savedSelection)
-                                            }
-                                          />
-                                        )}
-                                        <Button
-                                          prominence="internal"
-                                          onClick={() =>
-                                            setViewAllModelsOpen(false)
-                                          }
-                                          rightIcon={SvgFold}
-                                        >
-                                          {t("modelPicker.foldModels.label")}
-                                        </Button>
-                                      </div>
-                                    </div>
-
-                                    <div className="px-2">
-                                      <Tabs.List>
-                                        <Tabs.Trigger value={MODEL_TAB_CLOUD}>
-                                          {t("modelPicker.cloudTab.label")}
-                                        </Tabs.Trigger>
-                                        <Tabs.Trigger value={MODEL_TAB_SELF}>
-                                          {t("modelPicker.selfHostedTab.label")}
-                                        </Tabs.Trigger>
-                                      </Tabs.List>
-                                    </div>
-                                  </div>
-                                ) : (
-                                  <div
-                                    className="flex flex-row items-start w-full"
-                                    data-testid="current-embedding-model"
-                                  >
-                                    <GeneralLayouts.Section
-                                      padding={2}
-                                      gap={0}
-                                      alignItems="start"
-                                    >
-                                      <Content
-                                        icon={
-                                          currentProvider?.icon ?? SvgServer
-                                        }
-                                        title={currentEmbeddingModel.model_name}
-                                        description={embeddingModelDescription(
-                                          currentRegistryModel,
-                                          t,
-                                          settings.appName
-                                        )}
-                                        tag={
-                                          currentRegistryModel?.legacy
-                                            ? {
-                                                title: t(
-                                                  "modelCard.legacy.tag"
-                                                ),
-                                                color: "amber",
-                                              }
-                                            : undefined
-                                        }
-                                        sizePreset="main-ui"
-                                        variant="section"
-                                      />
-                                      <div className="flex flex-row items-center gap-2 pt-2 px-6">
-                                        {currentProviderName && (
-                                          <EmbeddingProviderInfo
-                                            providerName={currentProviderName}
-                                          />
-                                        )}
-                                      </div>
-                                      {currentRegistryModel?.legacy && (
-                                        <GeneralLayouts.Section
-                                          alignItems="start"
-                                          width="auto"
-                                          height="fit"
-                                          className="mt-2 mx-6"
-                                        >
-                                          <Text
-                                            font="secondary-body"
-                                            color="text-03"
-                                            as="p"
-                                          >
-                                            {t("currentModel.legacyHint")}
-                                          </Text>
-                                        </GeneralLayouts.Section>
-                                      )}
-                                    </GeneralLayouts.Section>
-
-                                    <div className="flex flex-col justify-start items-end shrink-0 gap-1 p-2">
-                                      <Button
-                                        prominence="secondary"
-                                        onClick={() => {
-                                          // Open on the tab that holds the
-                                          // staged model, else the current one.
-                                          const focusProviderName =
-                                            stagedModelRef?.providerName ??
-                                            currentProviderName;
-                                          setActiveModelTab(
-                                            focusProviderName &&
-                                              isCloudBased(focusProviderName)
-                                              ? MODEL_TAB_CLOUD
-                                              : MODEL_TAB_SELF
-                                          );
-                                          setViewAllModelsOpen(true);
-                                        }}
+                      {NEXT_PUBLIC_CLOUD_ENABLED ? (
+                        <CloudDisabled>
+                          <Card border="solid" rounding={4} padding={2}>
+                            <GeneralLayouts.Section padding={2}>
+                              <Content
+                                icon={SvgVector}
+                                title={t("embeddingModel.cloudManaged.title")}
+                                sizePreset="main-ui"
+                                variant="section"
+                              />
+                            </GeneralLayouts.Section>
+                          </Card>
+                        </CloudDisabled>
+                      ) : (
+                        currentEmbeddingModel && (
+                          <Tabs
+                            value={activeModelTab}
+                            onValueChange={setActiveModelTab}
+                            variant="underline"
+                          >
+                            <Card
+                              expandable
+                              expanded={viewAllModelsOpen}
+                              expandableContentHeight="full"
+                              border="solid"
+                              borderColor={embeddingCardBorder}
+                              rounding={4}
+                              padding={viewAllModelsOpen ? 0 : 2}
+                              expandedContent={
+                                <>
+                                  <Tabs.Content value={MODEL_TAB_CLOUD}>
+                                    {filteredCloudProviders.length > 0 ? (
+                                      <GeneralLayouts.Section
+                                        gap={2}
+                                        padding={2}
                                       >
-                                        {t("modelPicker.viewAllModels.label")}
-                                      </Button>
-                                      {isCurrentCloudBased && (
-                                        <div className="p-1">
-                                          <Button
-                                            icon={SvgSettings}
-                                            prominence="tertiary"
-                                            size="md"
-                                            onClick={() =>
-                                              editModal.toggle(true)
+                                        {filteredCloudProviders.map(
+                                          renderCloudProviderGroup
+                                        )}
+                                      </GeneralLayouts.Section>
+                                    ) : (
+                                      <IllustrationContent
+                                        illustration={SvgNoResult}
+                                        title={t(
+                                          "modelPicker.noCloudResults.title"
+                                        )}
+                                        description={t(
+                                          "modelPicker.noResults.description"
+                                        )}
+                                      />
+                                    )}
+                                  </Tabs.Content>
+
+                                  <Tabs.Content value={MODEL_TAB_SELF}>
+                                    {filteredSelfHostedProviders.length > 0 ||
+                                    customModelMatched ? (
+                                      <GeneralLayouts.Section
+                                        gap={2}
+                                        padding={2}
+                                      >
+                                        <Text
+                                          font="secondary-body"
+                                          color="text-03"
+                                        >
+                                          {t("modelPicker.cpuEstimateHint")}
+                                        </Text>
+                                        {filteredSelfHostedProviders.map(
+                                          (shProvider) => (
+                                            <ProviderGroup
+                                              key={shProvider.providerName}
+                                              provider={shProvider}
+                                              current={currentModelRef}
+                                              staged={stagedModelRef}
+                                              onSelectModel={(name) =>
+                                                applySelection({
+                                                  model_name: name,
+                                                  model_spec: null,
+                                                  model_provider: null,
+                                                })
+                                              }
+                                              onDeselectModel={() =>
+                                                applySelection(savedSelection)
+                                              }
+                                            />
+                                          )
+                                        )}
+
+                                        {customModelMatched &&
+                                          filteredSelfHostedProviders.length >
+                                            0 && (
+                                            <Divider
+                                              paddingParallel={2}
+                                              paddingPerpendicular={1}
+                                            />
+                                          )}
+                                        {customModelMatched && (
+                                          <CustomModelGroup
+                                            onAddCustomModel={() =>
+                                              customModelModal.toggle(true)
                                             }
                                           />
-                                        </div>
+                                        )}
+                                      </GeneralLayouts.Section>
+                                    ) : (
+                                      <IllustrationContent
+                                        illustration={SvgNoResult}
+                                        title={t(
+                                          "modelPicker.noSelfHostedResults.title"
+                                        )}
+                                        description={t(
+                                          "modelPicker.noResults.description"
+                                        )}
+                                      />
+                                    )}
+                                  </Tabs.Content>
+                                </>
+                              }
+                            >
+                              {viewAllModelsOpen ? (
+                                <div className="pt-1 px-1">
+                                  <div className="pt-2 pb-1 px-2 flex flex-row items-center justify-between">
+                                    <InputTypeIn
+                                      placeholder={t(
+                                        "modelPicker.search.placeholder"
                                       )}
+                                      variant="internal"
+                                      searchIcon
+                                      value={query}
+                                      onChange={(e) => setQuery(e.target.value)}
+                                    />
+                                    <div className="flex flex-row">
+                                      {isModelStaged && (
+                                        <Button
+                                          icon={SvgRevert}
+                                          prominence="internal"
+                                          tooltip={t(
+                                            "modelPicker.revertSelection.tooltip"
+                                          )}
+                                          onClick={() =>
+                                            applySelection(savedSelection)
+                                          }
+                                        />
+                                      )}
+                                      <Button
+                                        prominence="internal"
+                                        onClick={() =>
+                                          setViewAllModelsOpen(false)
+                                        }
+                                        rightIcon={SvgFold}
+                                      >
+                                        {t("modelPicker.foldModels.label")}
+                                      </Button>
                                     </div>
                                   </div>
-                                )}
-                              </Card>
-                            </Tabs>
-                          )
-                        )}
 
-                        {!NEXT_PUBLIC_CLOUD_ENABLED && (
-                          <Card
-                            border="solid"
-                            borderColor={quantizationCardBorder}
-                            rounding={4}
-                          >
-                            <InputHorizontal
-                              title={t("vectorQuantization.title")}
-                              description={t("vectorQuantization.description")}
-                              withLabel
-                            >
-                              <InputSingleSelectField
-                                name="vector_quantization"
-                                defaultOption={VectorQuantization.NONE}
-                                placeholder={tInputSelect(
-                                  "placeholder.fallback"
-                                )}
-                                options={[
-                                  {
-                                    value: VectorQuantization.NONE,
-                                    title: t("vectorQuantization.none.label"),
-                                    description: t(
-                                      "vectorQuantization.none.description"
-                                    ),
-                                  },
-                                  {
-                                    value: VectorQuantization.SCALAR_7_BIT,
-                                    title: t(
-                                      "vectorQuantization.scalar7Bit.label"
-                                    ),
-                                    description: t(
-                                      "vectorQuantization.scalar7Bit.description"
-                                    ),
-                                  },
-                                  {
-                                    value: VectorQuantization.SCALAR_1_BIT,
-                                    title: t(
-                                      "vectorQuantization.scalar1Bit.label"
-                                    ),
-                                    description: t(
-                                      "vectorQuantization.scalar1Bit.description"
-                                    ),
-                                  },
-                                ]}
-                              />
-                            </InputHorizontal>
-                          </Card>
-                        )}
-                      </GeneralLayouts.Section>
-
-                      <Divider paddingParallel={0} paddingPerpendicular={0} />
-
-                      {/* ── Retrieval Optimization ── */}
-                      <GeneralLayouts.Section
-                        gap={3}
-                        height="fit"
-                        alignItems="stretch"
-                        justifyContent="start"
-                      >
-                        <Content
-                          title={t("retrieval.title")}
-                          description={t("retrieval.description")}
-                          sizePreset="main-content"
-                          variant="section"
-                        />
-
-                        <CloudDisabled
-                          disabled={!isReindexing}
-                          tooltip={t("multipass.disabledTooltip")}
-                        >
-                          <Card border="solid" rounding={4}>
-                            <InputHorizontal
-                              title={t("multipass.title")}
-                              description={t("multipass.description")}
-                              tag={{
-                                title: t("multipass.tag.label"),
-                                color: "gray",
-                              }}
-                              withLabel
-                            >
-                              <InputSwitch
-                                checked={
-                                  searchSettings?.multipass_indexing ?? false
-                                }
-                                disabled
-                              />
-                            </InputHorizontal>
-                          </Card>
-                        </CloudDisabled>
-
-                        <CloudDisabled
-                          disabled={!hasAnyLlm && !isReindexing}
-                          tooltip={
-                            !hasAnyLlm
-                              ? markdown(
-                                  t("contextualRetrieval.noModelsTooltip", {
-                                    link: ADMIN_ROUTES.LLM_MODELS.path,
-                                  })
-                                )
-                              : undefined
-                          }
-                        >
-                          <Card
-                            border="solid"
-                            borderColor={contextualCardBorder}
-                            rounding={4}
-                          >
-                            <GeneralLayouts.Section
-                              width="full"
-                              alignItems="stretch"
-                            >
-                              <InputHorizontal
-                                title={t("contextualRetrieval.title")}
-                                description={t(
-                                  "contextualRetrieval.description"
-                                )}
-                                withLabel
-                              >
-                                <InputSwitchField name="enable_contextual_rag" />
-                              </InputHorizontal>
-
-                              <Disabled
-                                disabled={
-                                  !values.enable_contextual_rag && !isReindexing
-                                }
-                                tooltip={t("contextualModel.disabledTooltip")}
-                              >
-                                <InputHorizontal
-                                  title={t("contextualModel.title")}
-                                  description={t("contextualModel.description")}
-                                  disabled={!values.enable_contextual_rag}
-                                  withLabel
-                                >
-                                  <SimpleModelSelector
-                                    providers={filterModelConfigurations(
-                                      llmProviders ?? [],
-                                      {
-                                        keep: values.contextual_rag_model_configuration_id,
-                                      }
-                                    )}
-                                    value={
-                                      values.contextual_rag_model_configuration_id
-                                    }
-                                    disabled={!values.enable_contextual_rag}
-                                    grouped={!settings.hide_provider_grouping}
-                                    onChange={(modelConfigurationId) =>
-                                      void setFieldValue(
-                                        "contextual_rag_model_configuration_id",
-                                        modelConfigurationId
-                                      )
-                                    }
-                                  />
-                                </InputHorizontal>
-                              </Disabled>
-                            </GeneralLayouts.Section>
-                          </Card>
-                        </CloudDisabled>
-                      </GeneralLayouts.Section>
-
-                      <Divider paddingParallel={0} paddingPerpendicular={0} />
-
-                      {/* ── Image Processing ── */}
-                      <GeneralLayouts.Section
-                        gap={3}
-                        height="fit"
-                        alignItems="stretch"
-                        justifyContent="start"
-                      >
-                        <Content
-                          title={t("imageProcessing.title")}
-                          description={t("imageProcessing.description")}
-                          sizePreset="main-content"
-                          variant="section"
-                        />
-
-                        <Disabled
-                          disabled={!hasAnyVisionLlm && !isReindexing}
-                          tooltip={
-                            !hasAnyVisionLlm
-                              ? markdown(
-                                  t("imageProcessing.noVisionModelsTooltip", {
-                                    link: ADMIN_ROUTES.LLM_MODELS.path,
-                                  })
-                                )
-                              : undefined
-                          }
-                        >
-                          <Card
-                            border="solid"
-                            borderColor={imageCardBorder}
-                            rounding={4}
-                          >
-                            <GeneralLayouts.Section
-                              width="full"
-                              alignItems="stretch"
-                            >
-                              <InputHorizontal
-                                title={t("imageExtraction.title")}
-                                description={t("imageExtraction.description")}
-                                withLabel
-                              >
-                                <div className="flex flex-col items-end">
-                                  <InputSwitchField name="image_processing_enabled" />
-                                  {captioningModelMissing && (
-                                    <Content
-                                      icon={SvgAlertTriangle}
-                                      title={t(
-                                        "imageProcessing.noModelSelected"
-                                      )}
-                                      sizePreset="secondary"
-                                      variant="body"
-                                      color="warning"
-                                    />
-                                  )}
+                                  <div className="px-2">
+                                    <Tabs.List>
+                                      <Tabs.Trigger value={MODEL_TAB_CLOUD}>
+                                        {t("modelPicker.cloudTab.label")}
+                                      </Tabs.Trigger>
+                                      <Tabs.Trigger value={MODEL_TAB_SELF}>
+                                        {t("modelPicker.selfHostedTab.label")}
+                                      </Tabs.Trigger>
+                                    </Tabs.List>
+                                  </div>
                                 </div>
-                              </InputHorizontal>
-
-                              <Disabled
-                                disabled={
-                                  !values.image_processing_enabled &&
-                                  !isReindexing
-                                }
-                                tooltip={t(
-                                  "imageProcessing.enableFirstTooltip"
-                                )}
-                              >
-                                <InputHorizontal
-                                  title={t("captioningModel.title")}
-                                  description={t("captioningModel.description")}
-                                  disabled={!values.image_processing_enabled}
-                                  withLabel
+                              ) : (
+                                <div
+                                  className="flex flex-row items-start w-full"
+                                  data-testid="current-embedding-model"
                                 >
-                                  <SimpleModelSelector
-                                    nullable
-                                    providers={filterModelConfigurations(
-                                      llmProviders ?? [],
-                                      {
-                                        imageInput: true,
-                                        keep: values.image_processing_model_configuration_id,
+                                  <GeneralLayouts.Section
+                                    padding={2}
+                                    gap={0}
+                                    alignItems="start"
+                                  >
+                                    <Content
+                                      icon={currentProvider?.icon ?? SvgServer}
+                                      title={currentEmbeddingModel.model_name}
+                                      description={embeddingModelDescription(
+                                        currentRegistryModel,
+                                        t,
+                                        settings.appName
+                                      )}
+                                      tag={
+                                        currentRegistryModel?.legacy
+                                          ? {
+                                              title: t("modelCard.legacy.tag"),
+                                              color: "amber",
+                                            }
+                                          : undefined
                                       }
+                                      sizePreset="main-ui"
+                                      variant="section"
+                                    />
+                                    <div className="flex flex-row items-center gap-2 pt-2 px-6">
+                                      {currentProviderName && (
+                                        <EmbeddingProviderInfo
+                                          providerName={currentProviderName}
+                                        />
+                                      )}
+                                    </div>
+                                    {currentRegistryModel?.legacy && (
+                                      <GeneralLayouts.Section
+                                        alignItems="start"
+                                        width="auto"
+                                        height="fit"
+                                        className="mt-2 mx-6"
+                                      >
+                                        <Text
+                                          font="secondary-body"
+                                          color="text-03"
+                                          as="p"
+                                        >
+                                          {t("currentModel.legacyHint")}
+                                        </Text>
+                                      </GeneralLayouts.Section>
                                     )}
-                                    value={
-                                      values.image_processing_model_configuration_id
-                                    }
-                                    disabled={!values.image_processing_enabled}
-                                    grouped={!settings.hide_provider_grouping}
-                                    onChange={(modelConfigurationId) =>
-                                      void setFieldValue(
-                                        "image_processing_model_configuration_id",
-                                        modelConfigurationId
-                                      )
-                                    }
-                                  />
-                                </InputHorizontal>
-                              </Disabled>
+                                  </GeneralLayouts.Section>
 
-                              <Disabled
-                                disabled={
-                                  !values.image_processing_enabled &&
-                                  !isReindexing
-                                }
-                                tooltip={t(
-                                  "imageProcessing.enableFirstTooltip"
-                                )}
+                                  <div className="flex flex-col justify-start items-end shrink-0 gap-1 p-2">
+                                    <Button
+                                      prominence="secondary"
+                                      onClick={() => {
+                                        // Open on the tab that holds the
+                                        // staged model, else the current one.
+                                        const focusProviderName =
+                                          stagedModelRef?.providerName ??
+                                          currentProviderName;
+                                        setActiveModelTab(
+                                          focusProviderName &&
+                                            isCloudBased(focusProviderName)
+                                            ? MODEL_TAB_CLOUD
+                                            : MODEL_TAB_SELF
+                                        );
+                                        setViewAllModelsOpen(true);
+                                      }}
+                                    >
+                                      {t("modelPicker.viewAllModels.label")}
+                                    </Button>
+                                    {isCurrentCloudBased && (
+                                      <div className="p-1">
+                                        <Button
+                                          icon={SvgSettings}
+                                          prominence="tertiary"
+                                          size="md"
+                                          onClick={() => editModal.toggle(true)}
+                                        />
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+                            </Card>
+                          </Tabs>
+                        )
+                      )}
+
+                      {!NEXT_PUBLIC_CLOUD_ENABLED && (
+                        <Card
+                          border="solid"
+                          borderColor={quantizationCardBorder}
+                          rounding={4}
+                        >
+                          <InputHorizontal
+                            title={t("vectorQuantization.title")}
+                            description={t("vectorQuantization.description")}
+                            withLabel
+                            fillInput
+                          >
+                            <InputSingleSelectField
+                              name="vector_quantization"
+                              defaultOption={VectorQuantization.NONE}
+                              placeholder={tInputSelect("placeholder.fallback")}
+                              options={[
+                                {
+                                  value: VectorQuantization.NONE,
+                                  title: t("vectorQuantization.none.label"),
+                                  description: t(
+                                    "vectorQuantization.none.description"
+                                  ),
+                                },
+                                {
+                                  value: VectorQuantization.SCALAR_7_BIT,
+                                  title: t(
+                                    "vectorQuantization.scalar7Bit.label"
+                                  ),
+                                  description: t(
+                                    "vectorQuantization.scalar7Bit.description"
+                                  ),
+                                },
+                                {
+                                  value: VectorQuantization.SCALAR_1_BIT,
+                                  title: t(
+                                    "vectorQuantization.scalar1Bit.label"
+                                  ),
+                                  description: t(
+                                    "vectorQuantization.scalar1Bit.description"
+                                  ),
+                                },
+                              ]}
+                            />
+                          </InputHorizontal>
+                        </Card>
+                      )}
+                    </GeneralLayouts.Section>
+                  </Disabled>
+                  <Divider paddingParallel={0} paddingPerpendicular={0} />
+                  <Disabled
+                    disabled={isReindexing}
+                    tooltip={t("reindexing.disabledTooltip")}
+                  >
+                    {/* ── Retrieval Optimization ── */}
+                    <GeneralLayouts.Section
+                      gap={3}
+                      height="fit"
+                      alignItems="stretch"
+                      justifyContent="start"
+                    >
+                      <Content
+                        title={t("retrieval.title")}
+                        description={t("retrieval.description")}
+                        sizePreset="main-content"
+                        variant="section"
+                      />
+
+                      <CloudDisabled
+                        disabled={!isReindexing}
+                        tooltip={t("multipass.disabledTooltip")}
+                      >
+                        <Card border="solid" rounding={4}>
+                          <InputHorizontal
+                            title={t("multipass.title")}
+                            description={t("multipass.description")}
+                            tag={{
+                              title: t("multipass.tag.label"),
+                              color: "gray",
+                            }}
+                            withLabel
+                          >
+                            <InputSwitch
+                              checked={
+                                searchSettings?.multipass_indexing ?? false
+                              }
+                              disabled
+                            />
+                          </InputHorizontal>
+                        </Card>
+                      </CloudDisabled>
+
+                      <CloudDisabled
+                        disabled={!hasAnyLlm && !isReindexing}
+                        tooltip={
+                          !hasAnyLlm
+                            ? markdown(
+                                t("contextualRetrieval.noModelsTooltip", {
+                                  link: ADMIN_ROUTES.LLM_MODELS.path,
+                                })
+                              )
+                            : undefined
+                        }
+                      >
+                        <Card
+                          border="solid"
+                          borderColor={contextualCardBorder}
+                          rounding={4}
+                        >
+                          <GeneralLayouts.Section
+                            width="full"
+                            alignItems="stretch"
+                          >
+                            <InputHorizontal
+                              title={t("contextualRetrieval.title")}
+                              description={t("contextualRetrieval.description")}
+                              withLabel
+                            >
+                              <InputSwitchField name="enable_contextual_rag" />
+                            </InputHorizontal>
+
+                            <Disabled
+                              disabled={
+                                !values.enable_contextual_rag && !isReindexing
+                              }
+                              tooltip={t("contextualModel.disabledTooltip")}
+                            >
+                              <InputHorizontal
+                                title={t("contextualModel.title")}
+                                description={t("contextualModel.description")}
+                                disabled={!values.enable_contextual_rag}
+                                withLabel
+                                fillInput
                               >
-                                <InputHorizontal
-                                  title={t("maxImageSize.title")}
-                                  suffix={t("maxImageSize.suffix")}
-                                  description={t("maxImageSize.description")}
-                                  disabled={!values.image_processing_enabled}
-                                  withLabel
-                                >
-                                  <InputSingleSelect
-                                    value={String(
-                                      values.image_processing_max_size_mb
-                                    )}
-                                    onValueChange={(value) =>
-                                      void setFieldValue(
-                                        "image_processing_max_size_mb",
-                                        parseInt(value, 10)
-                                      )
+                                <SimpleModelSelector
+                                  providers={filterModelConfigurations(
+                                    llmProviders ?? [],
+                                    {
+                                      keep: values.contextual_rag_model_configuration_id,
                                     }
-                                    disabled={!values.image_processing_enabled}
-                                    defaultOption="20"
-                                    placeholder={tInputSelect(
-                                      "placeholder.fallback"
-                                    )}
-                                    options={MAX_IMAGE_SIZE_OPTIONS.map(
-                                      (size) => ({
-                                        value: size,
-                                        title: size,
-                                      })
-                                    )}
+                                  )}
+                                  value={
+                                    values.contextual_rag_model_configuration_id
+                                  }
+                                  disabled={!values.enable_contextual_rag}
+                                  grouped={!settings.hide_provider_grouping}
+                                  onChange={(modelConfigurationId) =>
+                                    void setFieldValue(
+                                      "contextual_rag_model_configuration_id",
+                                      modelConfigurationId
+                                    )
+                                  }
+                                />
+                              </InputHorizontal>
+                            </Disabled>
+                          </GeneralLayouts.Section>
+                        </Card>
+                      </CloudDisabled>
+                    </GeneralLayouts.Section>
+                  </Disabled>
+                  <Divider paddingParallel={0} paddingPerpendicular={0} />
+                  <Disabled
+                    disabled={isReindexing}
+                    tooltip={t("reindexing.disabledTooltip")}
+                  >
+                    {/* ── Image Processing ── */}
+                    <GeneralLayouts.Section
+                      gap={3}
+                      height="fit"
+                      alignItems="stretch"
+                      justifyContent="start"
+                    >
+                      <Content
+                        title={t("imageProcessing.title")}
+                        description={t("imageProcessing.description")}
+                        sizePreset="main-content"
+                        variant="section"
+                      />
+
+                      <Disabled
+                        disabled={!hasAnyVisionLlm && !isReindexing}
+                        tooltip={
+                          !hasAnyVisionLlm
+                            ? markdown(
+                                t("imageProcessing.noVisionModelsTooltip", {
+                                  link: ADMIN_ROUTES.LLM_MODELS.path,
+                                })
+                              )
+                            : undefined
+                        }
+                      >
+                        <Card
+                          border="solid"
+                          borderColor={imageCardBorder}
+                          rounding={4}
+                        >
+                          <GeneralLayouts.Section
+                            width="full"
+                            alignItems="stretch"
+                          >
+                            <InputHorizontal
+                              title={t("imageExtraction.title")}
+                              description={t("imageExtraction.description")}
+                              withLabel
+                            >
+                              <div className="flex flex-col items-end">
+                                <InputSwitchField name="image_processing_enabled" />
+                                {captioningModelMissing && (
+                                  <Content
+                                    icon={SvgAlertTriangle}
+                                    title={t("imageProcessing.noModelSelected")}
+                                    sizePreset="secondary"
+                                    variant="body"
+                                    color="warning"
                                   />
-                                </InputHorizontal>
-                              </Disabled>
-                            </GeneralLayouts.Section>
-                          </Card>
-                        </Disabled>
-                      </GeneralLayouts.Section>
+                                )}
+                              </div>
+                            </InputHorizontal>
+
+                            <Disabled
+                              disabled={
+                                !values.image_processing_enabled &&
+                                !isReindexing
+                              }
+                              tooltip={t("imageProcessing.enableFirstTooltip")}
+                            >
+                              <InputHorizontal
+                                title={t("captioningModel.title")}
+                                description={t("captioningModel.description")}
+                                disabled={!values.image_processing_enabled}
+                                withLabel
+                                fillInput
+                              >
+                                <SimpleModelSelector
+                                  nullable
+                                  providers={filterModelConfigurations(
+                                    llmProviders ?? [],
+                                    {
+                                      imageInput: true,
+                                      keep: values.image_processing_model_configuration_id,
+                                    }
+                                  )}
+                                  value={
+                                    values.image_processing_model_configuration_id
+                                  }
+                                  disabled={!values.image_processing_enabled}
+                                  grouped={!settings.hide_provider_grouping}
+                                  onChange={(modelConfigurationId) =>
+                                    void setFieldValue(
+                                      "image_processing_model_configuration_id",
+                                      modelConfigurationId
+                                    )
+                                  }
+                                />
+                              </InputHorizontal>
+                            </Disabled>
+                          </GeneralLayouts.Section>
+                        </Card>
+                      </Disabled>
                     </GeneralLayouts.Section>
                   </Disabled>
 
                   {/* Outside the re-index lock: the limit matters most during a re-index. */}
                   <Divider paddingParallel={0} paddingPerpendicular={0} />
                   <EmbeddingRateLimitCard />
+
+                  {/* The connector access update runs on its own and its mode is
+                      rarely changed, so it starts folded. Also outside the lock:
+                      the mode saves by itself, not through the banner. */}
+                  <Divider paddingParallel={0} paddingPerpendicular={0} />
+                  <Collapsible
+                    defaultOpen={false}
+                    title={t("advanced.title")}
+                    description={t("advanced.description", {
+                      appName: settings.appName,
+                    })}
+                  >
+                    <CCPairIdsBackfillCard />
+                  </Collapsible>
                 </>
               );
             }}

@@ -79,6 +79,8 @@ import { handleInputNavKeys } from "@/sections/input/inputBarKeys";
 
 export interface AppInputBarHandle {
   reset: () => void;
+  /** Puts back a message and files that failed to send, unless a newer draft exists. */
+  restore: (message: string, files: ProjectFile[]) => void;
   focus: () => void;
 }
 
@@ -315,6 +317,9 @@ const AppInputBar = React.memo(
       [handleSubmit, clearChatDraft]
     );
 
+    const { currentMessageFiles, setCurrentMessageFiles } =
+      useProjectsContext();
+
     // Expose reset and focus methods to parent via ref
     React.useImperativeHandle(ref, () => ({
       reset: () => {
@@ -322,6 +327,13 @@ const AppInputBar = React.memo(
           clearMessage();
           clearChatDraft();
         }
+      },
+      restore: (text: string, files: ProjectFile[]) => {
+        // Keep a draft the user started while the failed send was pending.
+        if (message.trim() || currentMessageFiles.length > 0) return;
+        setMessage(text);
+        setCurrentMessageFiles(files);
+        setCursorToEnd();
       },
       focus: () => {
         inputRef.current?.focus();
@@ -346,7 +358,7 @@ const AppInputBar = React.memo(
       if (isNewSession && !initialMessage) {
         clearMessage();
       }
-    }, [isNewSession, initialMessage]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [isNewSession, initialMessage]);
 
     const { clearForcedTool } = toolConfiguration;
     const forcedToolId = effectiveChatForcedToolId({
@@ -354,8 +366,6 @@ const AppInputBar = React.memo(
       agent: activeAgent,
       plugins: memberPlugins ?? [],
     });
-    const { currentMessageFiles, setCurrentMessageFiles } =
-      useProjectsContext();
     const { isLoading: isLoadingProjects } = useProjects();
     const activeProject = useActiveProject();
 

@@ -217,9 +217,14 @@ def test_dependencies_name_registered_checks_without_a_cycle(
 ) -> None:
     checks = _registered_checks(source)
     check_ids = {check.check_id for check in checks}
+    # Discovery checks start after every validation check, so none can be a
+    # validation check's dependency.
+    discovery_ids = {check.check_id for check in checks if check.discovery}
     for check in checks:
-        assert set(check.depends_on) <= check_ids, check.check_id
-        assert check.check_id not in check.depends_on, check.check_id
+        assert set(check.dependency_ids) <= check_ids, check.check_id
+        assert check.check_id not in check.dependency_ids, check.check_id
+        if not check.discovery:
+            assert not discovery_ids & set(check.dependency_ids), check.check_id
     # Raises on a cycle.
     run_order(checks)
 
@@ -239,6 +244,7 @@ def test_confluence_declares_its_binding_checks() -> None:
 # The sign-in checks of each source with named checks. A pass of one unlocks
 # the create form, whether or not the source has credential-bound fields.
 _SIGN_IN_CHECK_IDS: dict[DocumentSource, frozenset[str]] = {
+    DocumentSource.ASANA: frozenset({"asana_token"}),
     DocumentSource.CONFLUENCE: frozenset(
         {"confluence_auth", "confluence_scoped_token_auth"}
     ),

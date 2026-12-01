@@ -9,7 +9,10 @@ from sqlalchemy.orm import Session
 
 from onyx.auth.permissions import has_global_permission, require_permission
 from onyx.auth.scoped_permissions import assert_within_scope
-from onyx.background.celery.tasks.pruning.tasks import try_creating_prune_generator_task
+from onyx.background.celery.tasks.pruning.tasks import (
+    reset_prune_and_cancel_sync_record,
+    try_creating_prune_generator_task,
+)
 from onyx.background.celery.versioned_apps.client import app as client_app
 from onyx.background.indexing.models import IndexAttemptErrorPydantic
 from onyx.configs.constants import (
@@ -66,6 +69,7 @@ from onyx.db.enums import (
     SyncType,
 )
 from onyx.db.index_attempt import (
+    OpenErrorCounts,
     cancel_waiting_index_attempt__no_commit,
     count_index_attempt_errors_for_cc_pair,
     count_index_attempts_for_cc_pair,
@@ -74,7 +78,7 @@ from onyx.db.index_attempt import (
     get_index_attempt_errors_with_document_names_for_cc_pair,
     get_latest_index_attempt_for_cc_pair_id,
     get_latest_successful_index_attempt_for_cc_pair_id,
-    get_open_doc_error_counts_for_index_attempts,
+    get_open_error_counts_for_index_attempts,
     get_paginated_index_attempts_for_cc_pair_id,
     get_waiting_index_attempt,
 )
@@ -86,7 +90,10 @@ from onyx.db.models import (
     User,
 )
 from onyx.db.permission_sync_attempt import (
+    cancel_locked_or_queued_doc_permission_sync_attempt__no_commit,
+    cancel_queued_external_group_sync_attempt__no_commit,
     get_latest_doc_permission_sync_attempt_for_cc_pair,
+    lock_open_doc_permission_sync_attempt__no_commit,
 )
 from onyx.db.search_settings import get_current_search_settings
 from onyx.db.sync_record import fetch_latest_sync_record
@@ -139,6 +146,8 @@ from shared_configs.contextvars import get_current_tenant_id
 
 logger = setup_logger()
 router = APIRouter(prefix="/manage")
+
+_PERMISSION_SYNC_PAUSE_REASON = "Canceled: the connector was paused"
 
 
 def _get_readable_cc_pair(
@@ -201,15 +210,17 @@ def get_cc_pair_index_attempts(
     error_counts = get_error_counts_for_index_attempts(
         db_session=db_session, index_attempt_ids=attempt_ids
     )
-    open_counts = get_open_doc_error_counts_for_index_attempts(
+    open_counts = get_open_error_counts_for_index_attempts(
         db_session=db_session, index_attempt_ids=attempt_ids
     )
+    no_errors = OpenErrorCounts()
     return PaginatedReturn(
         items=[
             IndexAttemptSnapshot.from_index_attempt_db_model(
                 index_attempt,
                 error_count=error_counts.get(index_attempt.id, 0),
-                open_doc_error_count=open_counts.get(index_attempt.id, 0),
+                open_error_count=open_counts.get(index_attempt.id, no_errors).total,
+                open_doc_error_count=open_counts.get(index_attempt.id, no_errors).docs,
             )
             for index_attempt in index_attempts
         ],
@@ -512,6 +523,41 @@ def _cancel_index_attempt__no_commit(
     return attempt.celery_task_id
 
 
+def _cancel_permission_syncs_for_pause__no_commit(
+    db_session: Session, cc_pair_id: int, locked_doc_sync_attempt_id: int | None
+) -> None:
+    """Cancels the doc permission sync the pause locked before the pair's row
+    lock, a queued doc sync, and a queued group sync, scheduled or manual.
+    Commit it with the PAUSED status: a cancel committed earlier frees the
+    pair's sync lock while the beat still sees the pair ACTIVE.
+
+    Nothing here waits for a running sync's writes, which can need the pair's
+    row (see lock_connector_credential_pair_row). A doc sync that started
+    between the two locks is left to stop on the stop signal. A running group
+    sync is left to finish: a run marks the pair's group memberships stale as
+    it starts, and the next run deletes the ones still stale before it adds
+    them back, so a stopped run would take users' access away after resume."""
+    doc_sync_attempt_id = (
+        cancel_locked_or_queued_doc_permission_sync_attempt__no_commit(
+            cc_pair_id,
+            locked_doc_sync_attempt_id,
+            db_session,
+            reason=_PERMISSION_SYNC_PAUSE_REASON,
+        )
+    )
+    group_sync_attempt_id = cancel_queued_external_group_sync_attempt__no_commit(
+        cc_pair_id, db_session, reason=_PERMISSION_SYNC_PAUSE_REASON
+    )
+    if doc_sync_attempt_id is not None or group_sync_attempt_id is not None:
+        logger.info(
+            "Canceled permission sync attempts due to connector pause: "
+            "cc_pair=%s doc_sync_attempt=%s group_sync_attempt=%s",
+            cc_pair_id,
+            doc_sync_attempt_id,
+            group_sync_attempt_id,
+        )
+
+
 @router.post("/admin/index-attempt/{index_attempt_id}/cancel")
 def cancel_index_attempt(
     index_attempt_id: int,
@@ -759,6 +805,16 @@ def update_cc_pair_status(
             "Connector status can only be set to ACTIVE or PAUSED.",
         )
 
+    # Before the pair's row lock: this waits for the sync's writes in flight,
+    # and those can wait on rows whose writers need the pair's row. A lock,
+    # not yet the cancel: a dispatch that holds its key share lock on the pair
+    # waits on an updated attempt row, while this request waits on that lock.
+    locked_doc_sync_attempt_id = (
+        lock_open_doc_permission_sync_attempt__no_commit(cc_pair_id, db_session)
+        if status_update_request.status == ConnectorCredentialPairStatus.PAUSED
+        else None
+    )
+
     # Held through the status commit. Attempt creation takes the same lock,
     # so an attempt created before the pause is in the select below, and a
     # creation after it sees PAUSED.
@@ -767,6 +823,11 @@ def update_cc_pair_status(
     redis_connector = RedisConnector(tenant_id, cc_pair_id)
     task_ids_to_revoke: list[str] = []
     if status_update_request.status == ConnectorCredentialPairStatus.PAUSED:
+        # Before the stop signal: a doc permission sync that sees it waits on
+        # the canceled row when it records its failure, then keeps the cancel.
+        _cancel_permission_syncs_for_pause__no_commit(
+            db_session, cc_pair_id, locked_doc_sync_attempt_id
+        )
         redis_connector.stop.set_fence(True)
 
         # Request cancellation for any active indexing attempts for this cc_pair
@@ -803,12 +864,26 @@ def update_cc_pair_status(
 
     else:
         redis_connector.stop.set_fence(False)
+        # A resumed DELETING pair leaves deletion; a later one waits anew.
+        redis_connector.stop.clear_timeout()
 
     update_connector_credential_pair_from_id(
         db_session=db_session,
         cc_pair_id=cc_pair_id,
         status=status_update_request.status,
     )
+
+    # A started prune exits on the stop signal. A queued one is dropped here,
+    # under the row lock its generator takes to mark the start. The drop
+    # commits the status with the canceled sync record.
+    if (
+        status_update_request.status == ConnectorCredentialPairStatus.PAUSED
+        and (prune_payload := redis_connector.prune.payload)
+        and prune_payload.started is None
+    ):
+        if prune_payload.celery_task_id:
+            task_ids_to_revoke.append(prune_payload.celery_task_id)
+        reset_prune_and_cancel_sync_record(redis_connector, db_session)
 
     db_session.commit()
 
@@ -1026,6 +1101,13 @@ def prune_cc_pair(
         raise OnyxError(
             OnyxErrorCode.INSUFFICIENT_PERMISSIONS,
             "Connection not found for current user's permissions",
+        )
+
+    # The generator drops a prune for a paused pair, so refuse it here.
+    if cc_pair.status == ConnectorCredentialPairStatus.PAUSED:
+        raise OnyxError(
+            OnyxErrorCode.CONFLICT,
+            "The connector is paused. Resume it to prune.",
         )
 
     r = get_redis_client()

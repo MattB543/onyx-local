@@ -8,16 +8,17 @@ from unittest.mock import MagicMock, patch
 
 from onyx.chat.chat_utils import (
     _build_tool_call_response_history_message,
-    _get_or_extract_plaintext,
     convert_chat_history,
     get_custom_agent_prompt,
+)
+from onyx.chat.files import (
+    _get_or_extract_plaintext,
     load_all_chat_files,
     load_chat_file,
 )
-from onyx.chat.models import ChatLoadedFile
 from onyx.configs.constants import DEFAULT_PERSONA_ID, MessageType
 from onyx.db.models import ChatMessage
-from onyx.file_store.models import ChatFileType
+from onyx.file_store.models import ChatFileType, ChatLoadedFile
 from onyx.prompts.chat_prompts import TOOL_CALL_RESPONSE_CROSS_MESSAGE
 
 
@@ -203,12 +204,12 @@ def test_load_all_chat_files_uses_raw_chat_upload_token_count() -> None:
     file_store.read_file.return_value = BytesIO(b"image-bytes")
 
     with (
-        patch("onyx.chat.chat_utils.get_default_file_store", return_value=file_store),
+        patch("onyx.chat.files.get_default_file_store", return_value=file_store),
         patch(
-            "onyx.chat.chat_utils.get_chat_upload_token_count", return_value=17
+            "onyx.chat.files.get_chat_upload_token_count", return_value=17
         ) as mock_get_chat_upload_token_count,
         patch(
-            "onyx.chat.chat_utils.build_text_token_estimator"
+            "onyx.chat.files.build_text_token_estimator"
         ) as mock_build_estimator,
     ):
         loaded_file = load_all_chat_files(
@@ -270,15 +271,15 @@ def test_load_all_chat_files_estimates_raw_text_upload_without_stored_count() ->
         return lambda text: len(text.split()) + 1
 
     with (
-        patch("onyx.chat.chat_utils.get_default_file_store", return_value=file_store),
-        patch("onyx.chat.chat_utils.get_chat_upload_token_count", return_value=None),
+        patch("onyx.chat.files.get_default_file_store", return_value=file_store),
+        patch("onyx.chat.files.get_chat_upload_token_count", return_value=None),
         patch(
-            "onyx.chat.chat_utils.extract_file_text",
+            "onyx.chat.files.extract_file_text",
             side_effect=_extract_file_text_side_effect,
         ),
-        patch("onyx.chat.chat_utils.store_plaintext"),
+        patch("onyx.chat.files.store_plaintext"),
         patch(
-            "onyx.chat.chat_utils.build_text_token_estimator",
+            "onyx.chat.files.build_text_token_estimator",
             side_effect=_build_estimator,
         ) as mock_build_estimator,
     ):
@@ -312,7 +313,7 @@ def test_load_chat_file_keeps_count_when_estimator_fails() -> None:
         raise RuntimeError("tokenizer unavailable")
 
     with patch(
-        "onyx.chat.chat_utils._get_or_extract_plaintext", return_value="hello world"
+        "onyx.chat.files._get_or_extract_plaintext", return_value="hello world"
     ):
         loaded_file = load_chat_file(
             {"id": "raw-file-1", "type": ChatFileType.PLAIN_TEXT, "name": "note.txt"},
@@ -335,10 +336,10 @@ class TestGetOrExtractPlaintext:
 
         with (
             patch(
-                "onyx.chat.chat_utils.get_default_file_store",
+                "onyx.chat.files.get_default_file_store",
                 return_value=file_store,
             ),
-            patch("onyx.chat.chat_utils.store_plaintext") as store_plaintext,
+            patch("onyx.chat.files.store_plaintext") as store_plaintext,
         ):
             result = _get_or_extract_plaintext("file-1", extract_fn)
 
@@ -353,10 +354,10 @@ class TestGetOrExtractPlaintext:
 
         with (
             patch(
-                "onyx.chat.chat_utils.get_default_file_store",
+                "onyx.chat.files.get_default_file_store",
                 return_value=file_store,
             ),
-            patch("onyx.chat.chat_utils.store_plaintext") as store_plaintext,
+            patch("onyx.chat.files.store_plaintext") as store_plaintext,
         ):
             result = _get_or_extract_plaintext("file-2", extract_fn)
 
@@ -375,10 +376,10 @@ class TestGetOrExtractPlaintext:
 
         with (
             patch(
-                "onyx.chat.chat_utils.get_default_file_store",
+                "onyx.chat.files.get_default_file_store",
                 return_value=file_store,
             ),
-            patch("onyx.chat.chat_utils.store_plaintext") as store_plaintext,
+            patch("onyx.chat.files.store_plaintext") as store_plaintext,
         ):
             result = _get_or_extract_plaintext("file-3", extract_fn)
 

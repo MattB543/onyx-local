@@ -69,6 +69,7 @@ class TestLLMRequest(BaseModel):
     provider: str
     model: str
     api_key: str | None = None
+    zoom_voice_provider_id: int | None = None
     api_base: str | None = None
     api_version: str | None = None
     custom_config: dict[str, str] | None = None
@@ -155,6 +156,7 @@ class LLMProvider(BaseModel):
     name: str | None = None
     provider: str
     api_key: str | None = None
+    zoom_voice_provider_id: int | None = None
     api_base: str | None = None
     api_version: str | None = None
     custom_config: dict[str, str] | None = None
@@ -171,6 +173,7 @@ class DecisionProviderConnection(BaseModel):
     name: str | None = None
     provider: str
     api_key: str | None = None
+    zoom_voice_provider_id: int | None = None
     api_key_changed: bool = False
     api_base: str | None = None
     api_version: str | None = None
@@ -276,6 +279,7 @@ class LLMProviderView(LLMProvider):
             name=llm_provider_model.name,
             provider=provider,
             api_key=api_key,
+            zoom_voice_provider_id=llm_provider_model.zoom_voice_provider_id,
             api_base=llm_provider_model.api_base,
             api_version=llm_provider_model.api_version,
             custom_config=llm_provider_model.custom_config,
@@ -710,7 +714,7 @@ class OpenRouterModelDetails(BaseModel):
 
 
 class OpenRouterFinalModelResponse(BaseModel):
-    name: str  # Model ID (e.g., "openai/gpt-5-pro")
+    name: str  # Model ID (e.g., "openai/gpt-6-astra")
     display_name: str  # Human-readable name from OpenRouter API
     max_input_tokens: (
         int | None
@@ -975,6 +979,8 @@ class VercelAIGatewayFinalModelResponse(BaseModel):
     max_input_tokens: int | None
     supports_image_input: bool
     supports_reasoning: bool
+    supports_chat: bool = True
+    supports_decisions: bool = False
 
 
 # Portkey dynamic models fetch
@@ -986,7 +992,7 @@ class PortkeyModelsRequest(BaseModel):
 
 
 class PortkeyFinalModelResponse(BaseModel):
-    name: str  # Model ID (e.g. "gpt-4o", "claude-sonnet-5")
+    name: str  # Model ID (e.g. "gpt-6-sol", "claude-sonnet-5")
     display_name: str  # Human-readable name from API
     max_input_tokens: int | None
     supports_image_input: bool
