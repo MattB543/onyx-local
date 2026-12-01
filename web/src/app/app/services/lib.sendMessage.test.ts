@@ -16,7 +16,11 @@ async function postedBody(
       message: "Name one color.",
       parentMessageId: 253,
       chatSessionId: "session-1",
-      filters: null,
+      toolOptions: {
+        allowed: null,
+        preferred: null,
+        internal_search_filters: null,
+      },
       ...params,
     }).next()
   ).rejects.toThrow("stop");

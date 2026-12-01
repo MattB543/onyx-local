@@ -21,7 +21,7 @@ import {
 import Text from "@/refresh-components/texts/Text";
 
 import { Text as OpalText } from "@opal/components";
-import { SvgUser } from "@opal/icons";
+import { SvgCalendar, SvgUser } from "@opal/icons";
 
 function BlinkingDot() {
   return (
@@ -184,7 +184,13 @@ function renderPayload(payload: JsonObject): JSX.Element {
 }
 
 /**
- * CrmToolRenderer - Renders CRM built-in tool execution state.
+ * CrmToolRenderer - Renders the CRM tools and Calendar Search.
+ *
+ * In the shared timeline (`@/lib/timeline`, upstream #17538) each call is one
+ * step of the run card: `status` is the step's header, `icon` its rail icon
+ * and `content` the body that the step folds away. A running or failed step
+ * shows the timeline's own status icon instead (`RunStep`); the step is
+ * marked failed by `isPayloadToolErrorPacket`.
  */
 export const CrmToolRenderer: MessageRenderer<
   CrmToolPacket | CalendarToolPacket,
@@ -207,6 +213,8 @@ export const CrmToolRenderer: MessageRenderer<
 
   const deltaType = getDeltaType(startType);
   const label = getCrmToolLabel(startType);
+  const icon =
+    startType === PacketType.CALENDAR_SEARCH_TOOL_START ? SvgCalendar : SvgUser;
   const deltaPacket =
     deltaType !== null
       ? packets.find((packet) => packet.obj.type === deltaType)
@@ -249,7 +257,7 @@ export const CrmToolRenderer: MessageRenderer<
 
   return children([
     {
-      icon: SvgUser,
+      icon,
       status: label,
       supportsCollapsible: true,
       timelineLayout: "timeline",

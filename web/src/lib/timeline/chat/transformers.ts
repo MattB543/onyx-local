@@ -3,6 +3,7 @@ import {
   CodeModeProgram,
   NestedCall,
   isGroupEndPacket,
+  isPayloadToolErrorPacket,
 } from "@/lib/timeline/chat/packetHelpers";
 import { PacketType } from "@/app/app/services/streamingModels";
 import type {
@@ -80,10 +81,14 @@ export function groupStepsByTurn(steps: TransformedStep[]): TurnGroup[] {
 
 function chatStepStatus(step: TransformedStep): TimelineEntryStatus {
   // An error packet fails a step, and so does Python output on stderr.
+  // Fork: so does the error result of a CRM or Calendar Search call. Steps
+  // start closed, so the status is what shows that the call failed.
   const failed = step.packets.some(
     (packet) =>
       packet.obj.type === PacketType.ERROR ||
-      (packet.obj.type === PacketType.PYTHON_TOOL_DELTA && !!packet.obj.stderr)
+      (packet.obj.type === PacketType.PYTHON_TOOL_DELTA &&
+        !!packet.obj.stderr) ||
+      isPayloadToolErrorPacket(packet)
   );
   if (failed) return "error";
   return step.packets.some(isGroupEndPacket) ? "done" : "streaming";

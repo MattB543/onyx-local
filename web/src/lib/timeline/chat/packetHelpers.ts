@@ -6,6 +6,7 @@ import {
   PacketType,
   ToolCallArgumentDelta,
 } from "@/app/app/services/streamingModels";
+import { isJsonObject, readString } from "@/lib/json";
 
 // A packet from a tool call nested under a parent tool (code mode, research
 // agent). Nested packets share the parent's group key and set sub_turn_index.
@@ -18,6 +19,27 @@ export const isGroupEndPacket = (packet: Packet): boolean =>
   !isNestedPacket(packet) &&
   (packet.obj.type === PacketType.SECTION_END ||
     packet.obj.type === PacketType.ERROR);
+
+// Fork: the result packets of the CRM tools and Calendar Search.
+const PAYLOAD_TOOL_DELTA_TYPES = new Set<string>([
+  PacketType.CRM_SEARCH_TOOL_DELTA,
+  PacketType.CRM_CREATE_TOOL_DELTA,
+  PacketType.CRM_UPDATE_TOOL_DELTA,
+  PacketType.CRM_LOG_INTERACTION_TOOL_DELTA,
+  PacketType.CRM_LIST_TOOL_DELTA,
+  PacketType.CRM_GET_TOOL_DELTA,
+  PacketType.CALENDAR_SEARCH_TOOL_DELTA,
+]);
+
+// Fork: a failed CRM or Calendar Search call sends no ERROR packet. Its
+// result packet carries `{ error: message }` instead (backend
+// `error_delta.py:payload_from_tool_response`), live and on reload.
+export const isPayloadToolErrorPacket = (packet: Packet): boolean => {
+  const { obj } = packet;
+  if (!PAYLOAD_TOOL_DELTA_TYPES.has(obj.type)) return false;
+  if (!("payload" in obj) || !isJsonObject(obj.payload)) return false;
+  return !!readString(obj.payload, "error");
+};
 
 /** One nested tool call of a parent step. */
 export interface NestedCall {

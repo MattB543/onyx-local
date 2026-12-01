@@ -1,6 +1,6 @@
 import { findRenderer } from "./renderMessageComponent";
-import { CrmToolRenderer } from "./timeline/renderers/crm/CrmToolRenderer";
-import { ReasoningRenderer } from "./timeline/renderers/reasoning/ReasoningRenderer";
+import { CrmToolRenderer } from "@/lib/timeline/chat/renderers/crm/CrmToolRenderer";
+import { ReasoningRenderer } from "@/lib/timeline/chat/renderers/reasoning/ReasoningRenderer";
 import { Packet, PacketType } from "../../services/streamingModels";
 
 function packet(type: PacketType): Packet {

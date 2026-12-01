@@ -48,7 +48,26 @@ _TOOL_STARTS: dict[str, tuple[str, str]] = {
     "exec_command_start": ("execute", "Running command"),
     "write_stdin_start": ("execute", "Sending input"),
     "apply_patch_start": ("edit", "Editing files"),
+    # Fork: the CRM tools and Calendar Search have their own start packets
+    # (`tools/tool_implementations/error_delta.py:PAYLOAD_TOOL_PACKETS`).
+    # Without an entry here a call would open no `tool_call`, and its packets
+    # would arrive as `_onyx/<type>` notices outside any call.
+    "crm_search_tool_start": ("search", "Searching CRM"),
+    "crm_list_tool_start": ("search", "Listing CRM records"),
+    "crm_get_tool_start": ("read", "Reading CRM record"),
+    "crm_create_tool_start": ("edit", "Creating CRM record"),
+    "crm_update_tool_start": ("edit", "Updating CRM record"),
+    "crm_log_interaction_tool_start": ("edit", "Logging CRM interaction"),
+    "calendar_search_tool_start": ("search", "Searching calendar"),
 }
+
+# Fork: the result packet of each tool above. A failed call carries
+# `{"error": message}` as its payload and no `error` packet.
+_FORK_PAYLOAD_DELTAS = frozenset(
+    start.removesuffix("_start") + "_delta"
+    for start in _TOOL_STARTS
+    if start.startswith(("crm_", "calendar_search_"))
+)
 
 # A streamed argument opens its call before the start packet; its tool type
 # names it until the start arrives. Python streams its code.
@@ -85,6 +104,9 @@ def _reports_failure(packet_type: str, packet: dict[str, Any]) -> bool:
         "custom_tool_delta",
     ):
         return bool(packet.get("error"))
+    if packet_type in _FORK_PAYLOAD_DELTAS:
+        payload = packet.get("payload")
+        return isinstance(payload, dict) and bool(payload.get("error"))
     return False
 
 

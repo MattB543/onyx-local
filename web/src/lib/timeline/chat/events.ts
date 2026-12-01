@@ -16,6 +16,7 @@ import {
   type Packet,
 } from "@/app/app/services/streamingModels";
 import type { AcpToolKind, OnyxToolType } from "@/lib/timeline/acp";
+import { isPayloadToolErrorPacket } from "@/lib/timeline/chat/packetHelpers";
 import type { TimelineEvent } from "@/lib/timeline/events";
 
 interface ToolStart {
@@ -57,6 +58,19 @@ function toolStart(packet: Packet): ToolStart | null {
       return { toolType: "coding_agent", kind: "execute" };
     case PacketType.BASH_TOOL_START:
       return { toolType: "bash", kind: "execute" };
+    // Fork: the CRM tools and Calendar Search. The kinds match the backend's
+    // v2 wire (`acp_stream.py:_TOOL_STARTS`).
+    case PacketType.CRM_SEARCH_TOOL_START:
+    case PacketType.CRM_LIST_TOOL_START:
+      return { toolType: "crm", kind: "search" };
+    case PacketType.CRM_GET_TOOL_START:
+      return { toolType: "crm", kind: "read" };
+    case PacketType.CRM_CREATE_TOOL_START:
+    case PacketType.CRM_UPDATE_TOOL_START:
+    case PacketType.CRM_LOG_INTERACTION_TOOL_START:
+      return { toolType: "crm", kind: "edit" };
+    case PacketType.CALENDAR_SEARCH_TOOL_START:
+      return { toolType: "calendar_search", kind: "search" };
     default:
       return null;
   }
@@ -106,6 +120,8 @@ export function createChatEventAdapter(): ChatEventAdapter {
   const codeModeSections = new Set<string>();
   /** Sections whose nested calls belong to an agent's own page. */
   const agentSections = new Set<string>();
+  /** Fork: open CRM and Calendar Search calls whose result is an error. */
+  const failedPayloadCalls = new Set<string>();
   let latestTurn = -1;
 
   /** A new turn ends every tool call still open from an earlier turn. */
@@ -208,12 +224,25 @@ export function createChatEventAdapter(): ChatEventAdapter {
       case PacketType.SECTION_END:
         if (!open.has(toolCallId)) return events;
         open.delete(toolCallId);
-        return [...events, update(toolCallId, { status: "completed" })];
+        return [
+          ...events,
+          update(toolCallId, {
+            // Fork: a failed CRM or Calendar Search call ends with a
+            // SECTION_END like any other; its result said that it failed.
+            status: failedPayloadCalls.delete(toolCallId)
+              ? "failed"
+              : "completed",
+          }),
+        ];
       case PacketType.ERROR:
         if (!open.has(toolCallId)) return events;
         open.delete(toolCallId);
         return [...events, update(toolCallId, { status: "failed" })];
       default: {
+        if (isPayloadToolErrorPacket(packet) && open.has(toolCallId)) {
+          failedPayloadCalls.add(toolCallId);
+          return events;
+        }
         const start = toolStart(packet);
         if (!start || started.has(toolCallId)) return events;
         started.add(toolCallId);
