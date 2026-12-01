@@ -82,7 +82,11 @@ def _reset_buffer_after_fork() -> None:
     _buffer.flusher = None
 
 
-os.register_at_fork(after_in_child=_reset_buffer_after_fork)
+# Fork: Windows has no fork() and no `os.register_at_fork`, and this module is
+# imported by the search tool, so the API server of the Windows dev launcher
+# (`scripts/run_api_server.ps1`) would not start without the guard.
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_buffer_after_fork)
 
 # Cloud shares the cluster across tenants and does not serve the page. The
 # PostgreSQL cache keeps set members without an expiry, so samples there would
