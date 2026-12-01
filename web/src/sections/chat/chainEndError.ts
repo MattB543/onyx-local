@@ -1,4 +1,4 @@
-import { Message } from "@/app/app/interfaces";
+import { Message } from "@/app/app/types";
 import { getMultiModelChildren } from "@/app/app/message/multiModel";
 
 /** The error message that ends the chain, when no multi-model panel shows

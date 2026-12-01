@@ -6,7 +6,7 @@ import React from "react";
 import { fireEvent, render, screen, within } from "@tests/setup/test-utils";
 import ChatUI from "@/sections/chat/ChatUI";
 import { useChatSessionStore } from "@/app/app/stores/useChatSessionStore";
-import { Message } from "@/app/app/interfaces";
+import { Message } from "@/app/app/types";
 import type { MinimalAgent } from "@/lib/agents/types";
 import type { LlmManager } from "@/lib/hooks";
 

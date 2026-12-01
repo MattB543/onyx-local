@@ -11,7 +11,7 @@ import type { ReadonlyURLSearchParams } from "next/navigation";
 import englishMessages from "@/i18n/messages/en.json";
 import useChatController from "@/hooks/useChatController";
 import { useChatSessionStore } from "@/app/app/stores/useChatSessionStore";
-import { BackendMessage, ChatFileType, Message } from "@/app/app/interfaces";
+import { BackendMessage, ChatFileType, Message } from "@/app/app/types";
 import {
   patchMessageToBeLatest,
   processRawChatHistory,
@@ -93,6 +93,22 @@ jest.mock("@/lib/connectors/hooks", () => ({
   useAvailableSources: () => ({ availableSources: [], settled: true }),
 }));
 
+// What the server has saved, as upstream's settle step reads it once a turn
+// ends abnormally. A reply that failed in a test is not in it, so settle keeps
+// the local turn, as it does for a turn the server has no outcome for.
+let savedMessages: BackendMessage[] = [];
+
+jest.mock("@/lib/chat/sessionReadiness", () => ({
+  waitForChatSessionIdle: jest.fn(async () => {}),
+  fetchSettledChatSession: jest.fn(async () => ({
+    messages: savedMessages,
+    packets: savedMessages.map(() => []),
+    is_processing: false,
+    current_stream: null,
+    incognito: false,
+  })),
+}));
+
 const SESSION_ID = "session-1";
 
 const llmManager = {
@@ -155,6 +171,7 @@ function raw(
 }
 
 function loadTree(messages: BackendMessage[]) {
+  savedMessages = messages;
   useChatSessionStore.getState().updateSessionMessageTree(
     SESSION_ID,
     processRawChatHistory(

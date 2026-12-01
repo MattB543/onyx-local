@@ -13,7 +13,7 @@ import {
   BackendMessage,
   ChatSessionSharedStatus,
   Message,
-} from "@/app/app/interfaces";
+} from "@/app/app/types";
 import { resumeStream } from "@/app/app/services/lib";
 
 jest.mock("@/app/app/services/lib", () => ({
@@ -22,6 +22,8 @@ jest.mock("@/app/app/services/lib", () => ({
   patchMessageToBeLatest: jest.fn(),
   resumeStream: jest.fn(),
 }));
+
+jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
 
 jest.mock("@/lib/projects/svc", () => ({
   getSessionProjectTokenCount: jest.fn().mockResolvedValue(0),
@@ -133,6 +135,14 @@ const streamingTree = new Map<number, Message>([
   ],
 ]);
 
+/** A send that starts in a chat: it takes the session over with its own
+ *  abort controller, as `useChatController.onSubmit` does. */
+function startLocalSend(sessionId: string) {
+  const store = useChatSessionStore.getState();
+  store.setAbortController(sessionId, new AbortController());
+  store.updateChatState(sessionId, "streaming");
+}
+
 function renderSessionController(initialSessionId: string) {
   const onSubmit = jest.fn().mockResolvedValue(undefined);
   const props = {
@@ -208,19 +218,17 @@ describe("useChatSessionController session switch", () => {
     rerender({ sessionId: STREAMING_ID });
     // A send starts in this chat before its load comes back.
     act(() => {
-      useChatSessionStore.getState().updateChatState(STREAMING_ID, "streaming");
+      startLocalSend(STREAMING_ID);
     });
 
     await act(async () => {
       pending.resolve(jsonResponse(backendSession(STREAMING_ID)));
     });
+    await act(async () => {});
 
-    await waitFor(() =>
-      expect(
-        useChatSessionStore.getState().sessions.get(STREAMING_ID)
-          ?.isFetchingChatMessages
-      ).toBe(false)
-    );
+    // The send owns the session now, so the late load writes nothing. (The
+    // fetching flag is the send's too; the first-open loader only shows for
+    // an empty chat.)
     const tree = useChatSessionStore
       .getState()
       .sessions.get(STREAMING_ID)?.messageTree;
@@ -238,12 +246,11 @@ describe("useChatSessionController session switch", () => {
     rerender({ sessionId: STREAMING_ID });
     expect(useChatSessionStore.getState().currentSessionId).toBe(STREAMING_ID);
 
-    const lateResponse = jsonResponse(backendSession(OTHER_ID));
-    const readBody = jest.spyOn(lateResponse, "json");
+    // The superseded load stops at its ownership check, before or after it
+    // reads the body.
     await act(async () => {
-      pending.resolve(lateResponse);
+      pending.resolve(jsonResponse(backendSession(OTHER_ID)));
     });
-    await waitFor(() => expect(readBody).toHaveBeenCalled());
     await act(async () => {});
 
     const state = useChatSessionStore.getState();
@@ -313,7 +320,7 @@ describe("useChatSessionController session switch", () => {
     );
     rerender({ sessionId: STREAMING_ID });
     act(() => {
-      useChatSessionStore.getState().updateChatState(STREAMING_ID, "streaming");
+      startLocalSend(STREAMING_ID);
     });
 
     await act(async () => {
@@ -323,13 +330,8 @@ describe("useChatSessionController session switch", () => {
         )
       );
     });
+    await act(async () => {});
 
-    await waitFor(() =>
-      expect(
-        useChatSessionStore.getState().sessions.get(STREAMING_ID)
-          ?.isFetchingChatMessages
-      ).toBe(false)
-    );
     expect(mockResumeStream).not.toHaveBeenCalled();
     expect(
       useChatSessionStore.getState().sessions.get(STREAMING_ID)?.messageTree

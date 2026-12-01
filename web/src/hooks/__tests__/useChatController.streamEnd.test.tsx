@@ -1,7 +1,11 @@
 /**
  * Controller-level tests for how a fresh send ends: a transport failure after
- * some models finished, a user stop whose STOP is lost, and an early EOF
- * followed by Resubmit.
+ * some models finished, a user stop whose STOP is lost, a stream that closes
+ * early, and a failed send followed by Resubmit.
+ *
+ * When a stream ends without each model's own STOP or error, the chat waits
+ * for the server and shows what it saved (upstream's settle step). The server
+ * keeps running a turn whose stream was lost, so its record is the answer.
  */
 import React, { PropsWithChildren } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -10,7 +14,7 @@ import type { ReadonlyURLSearchParams } from "next/navigation";
 import englishMessages from "@/i18n/messages/en.json";
 import useChatController from "@/hooks/useChatController";
 import { useChatSessionStore } from "@/app/app/stores/useChatSessionStore";
-import { ChatFileType, Message } from "@/app/app/interfaces";
+import { BackendMessage, ChatFileType, Message } from "@/app/app/types";
 import type { PacketType, SendMessageParams } from "@/app/app/services/lib";
 import { SYSTEM_NODE_ID } from "@/app/app/services/messageTree";
 import { UserFileStatus, type ProjectFile } from "@/lib/projects/types";
@@ -85,7 +89,46 @@ jest.mock("@/lib/connectors/hooks", () => ({
   useAvailableSources: () => ({ availableSources: [], settled: true }),
 }));
 
+// What the server has saved when the chat settles after an abnormal end.
+let savedMessages: BackendMessage[] = [];
+
+jest.mock("@/lib/chat/sessionReadiness", () => ({
+  waitForChatSessionIdle: jest.fn(async () => {}),
+  fetchSettledChatSession: jest.fn(async () => ({
+    messages: savedMessages,
+    packets: savedMessages.map(() => []),
+    is_processing: false,
+    current_stream: null,
+    incognito: false,
+  })),
+}));
+
 const SESSION_ID = "session-1";
+
+function saved(
+  id: number,
+  type: string,
+  parent: number | null,
+  latest: number | null,
+  extra: Partial<BackendMessage> = {}
+): BackendMessage {
+  // SAFETY: tests fill only the fields processRawChatHistory reads.
+  return {
+    message_id: id,
+    message_type: type,
+    parent_message: parent,
+    latest_child_message: latest,
+    message: `msg ${id}`,
+    time_sent: "2026-09-24T14:00:00Z",
+    files: [],
+    error: null,
+    ...extra,
+  } as unknown as BackendMessage;
+}
+
+function chatState(): string | undefined {
+  return useChatSessionStore.getState().sessions.get(SESSION_ID)?.chatState;
+}
 
 const llmManager = {
   currentLlm: {
@@ -218,6 +261,7 @@ function multiModelStreamThatFails(failTransport: Promise<void>) {
 beforeEach(() => {
   mockSendMessage.mockReset();
   mockRefreshRecentFiles.mockClear();
+  savedMessages = [];
   global.fetch = jest.fn().mockResolvedValue({ ok: true });
   useChatSessionStore.setState({
     currentSessionId: null,
@@ -227,7 +271,23 @@ beforeEach(() => {
 });
 
 describe("useChatController stream end", () => {
-  it("errors only the unfinished panel when the transport fails", async () => {
+  it("keeps the finished panel and shows the server's outcome for the other when the transport fails", async () => {
+    // The server finished Model A and saved Model B's failure.
+    savedMessages = [
+      saved(9, "system", null, 10),
+      saved(10, "user", 9, 12, { message: "question" }),
+      saved(11, "assistant", 10, null, {
+        message: "Answer A",
+        model_display_name: "Model A",
+        response_status: "complete",
+      }),
+      saved(12, "assistant", 10, null, {
+        message: "",
+        model_display_name: "Model B",
+        response_status: "error",
+        error: "provider failed",
+      }),
+    ];
     const failTransport = deferred();
     multiModelStreamThatFails(failTransport.promise);
     const { result } = renderController();
@@ -252,12 +312,14 @@ describe("useChatController stream end", () => {
     const a = reply("Model A");
     const b = reply("Model B");
     expect(a?.type).toBe("assistant");
-    expect(a?.packets.some((p) => p.obj.type === "stop")).toBe(true);
+    expect(a?.message).toBe("Answer A");
     expect(b?.type).toBe("error");
-    expect(b?.message).toBe("network error");
+    expect(b?.errorMessage).toBe("provider failed");
+    expect(chatState()).toBe("input");
   });
 
-  it("closes the unfinished panel as stopped after a user stop", async () => {
+  it("keeps a failed panel's own error when the server has no outcome for it", async () => {
+    // Nothing was saved for this turn, so the local turn stays for a retry.
     const failTransport = deferred();
     multiModelStreamThatFails(failTransport.promise);
     const { result } = renderController();
@@ -274,25 +336,114 @@ describe("useChatController stream end", () => {
     await waitFor(() =>
       expect(reply("Model B")?.packets.length ?? 0).toBeGreaterThan(0)
     );
-    await act(async () => {
-      await result.current.stopGenerating();
-    });
     failTransport.resolve();
     await act(async () => {
       await send;
     });
 
-    const a = reply("Model A");
     const b = reply("Model B");
-    expect(a?.type).toBe("assistant");
-    expect(b?.type).toBe("assistant");
-    expect(b?.packets.at(-1)?.obj).toEqual({
-      type: "stop",
-      stop_reason: "user_cancelled",
-    });
+    expect(b?.type).toBe("error");
+    expect(b?.errorMessage).toBe("network error");
+    // The panel keeps what it received before the failure.
+    expect(b?.packets.length ?? 0).toBeGreaterThan(0);
+    expect(chatState()).toBe("input");
   });
 
-  it("keeps the user id and files after an early EOF, so Resubmit keeps them", async () => {
+  it("settles from the server after a user stop whose STOP is lost", async () => {
+    savedMessages = [
+      saved(9, "system", null, 10),
+      saved(10, "user", 9, 12, { message: "question" }),
+      saved(11, "assistant", 10, null, {
+        message: "Answer A",
+        model_display_name: "Model A",
+        response_status: "complete",
+      }),
+      saved(12, "assistant", 10, null, {
+        message: "Partial B ... \n\nGeneration was stopped by the user.",
+        model_display_name: "Model B",
+        response_status: "cancelled",
+      }),
+    ];
+    const failTransport = deferred();
+    multiModelStreamThatFails(failTransport.promise);
+    const { result } = renderController();
+
+    let send: Promise<void> = Promise.resolve();
+    act(() => {
+      send = result.current.onSubmit({
+        message: "question",
+        currentMessageFiles: [],
+        deepResearch: false,
+        selectedModels: models,
+      });
+    });
+    await waitFor(() =>
+      expect(reply("Model B")?.packets.length ?? 0).toBeGreaterThan(0)
+    );
+    // Stop waits for the reader to finish, so it is not awaited before the
+    // stream ends.
+    let stop: Promise<void> = Promise.resolve();
+    act(() => {
+      stop = result.current.stopGenerating();
+    });
+    failTransport.resolve();
+    await act(async () => {
+      await send;
+      await stop;
+    });
+
+    // Stopped panels are answers, not errors, and the input is released.
+    expect(reply("Model A")?.type).toBe("assistant");
+    const b = reply("Model B");
+    expect(b?.type).toBe("assistant");
+    expect(b?.responseStatus).toBe("cancelled");
+    expect(chatState()).toBe("input");
+    expect(
+      (global.fetch as jest.Mock).mock.calls.some(([url]) =>
+        String(url).startsWith(
+          `/api/chat/stop-chat-session/${SESSION_ID}?stream_id=10`
+        )
+      )
+    ).toBe(true);
+  });
+
+  it("loads the saved answer when the stream closes early without a STOP", async () => {
+    // The connection was cut; the server finished the turn anyway.
+    savedMessages = [
+      saved(19, "system", null, 20),
+      saved(20, "user", 19, 21, { message: "summarize this" }),
+      saved(21, "assistant", 20, null, {
+        message: "The full answer",
+        response_status: "complete",
+      }),
+    ];
+    const earlyEof: SendMessageImpl = async function* () {
+      yield {
+        type: "message_id_info",
+        user_message_id: 20,
+        reserved_assistant_message_id: 21,
+      };
+      yield packet(0, { type: "message_start", content: "Partial" });
+    };
+    mockSendMessage.mockImplementationOnce(earlyEof);
+    const { result } = renderController();
+
+    await act(async () => {
+      await result.current.onSubmit({
+        message: "summarize this",
+        currentMessageFiles: [],
+        deepResearch: false,
+      });
+    });
+
+    expect(userNode()?.messageId).toBe(20);
+    const answers = replies();
+    expect(answers.map((m) => m.type)).toEqual(["assistant"]);
+    expect(answers[0]?.message).toBe("The full answer");
+    expect(chatState()).toBe("input");
+  });
+
+  it("keeps the user id and files after a failed send, so Resubmit keeps them", async () => {
     const attachment: ProjectFile = {
       id: "user-file-1",
       name: "report.pdf",
@@ -308,15 +459,16 @@ describe("useChatController stream end", () => {
       chunk_count: null,
       attachment_source: "recent",
     };
-    const earlyEof: SendMessageImpl = async function* () {
+    const failing: SendMessageImpl = async function* () {
       yield {
         type: "message_id_info",
         user_message_id: 20,
         reserved_assistant_message_id: 21,
       };
       yield packet(0, { type: "message_start", content: "Partial" });
+      throw new Error("network error");
     };
-    mockSendMessage.mockImplementationOnce(earlyEof);
+    mockSendMessage.mockImplementationOnce(failing);
     const { result } = renderController();
 
     await act(async () => {
@@ -331,6 +483,7 @@ describe("useChatController stream end", () => {
     expect(user?.messageId).toBe(20);
     expect(user?.files.map((f) => f.id)).toEqual(["file-1"]);
     expect(replies().map((m) => m.type)).toEqual(["error"]);
+    expect(chatState()).toBe("input");
 
     // Resubmit as AppPage does it: the composer is already empty.
     let resubmitParams: SendMessageParams | undefined;

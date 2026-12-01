@@ -6,7 +6,7 @@
 import React from "react";
 import { render, screen, setupUser } from "@tests/setup/test-utils";
 import FilePickerPopover from "@/refresh-components/popovers/FilePickerPopover";
-import { ChatFileType } from "@/app/app/interfaces";
+import { ChatFileType } from "@/app/app/types";
 import { ProjectFile, UserFileStatus } from "@/lib/projects/types";
 
 function projectFile(

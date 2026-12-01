@@ -49,6 +49,9 @@ jest.mock("@/providers/IncognitoProvider", () => ({
     incognitoSessionId: null,
   }),
 }));
+// Fork: the controller reads the active project for "Branch from here"; the
+// real hook fetches the project list.
+jest.mock("@/lib/projects/hooks", () => ({ useActiveProject: () => null }));
 jest.mock("@/app/app/services/lib", () => ({
   updateLlmOverrideForChatSession: jest.fn(),
   processRawChatHistory: jest.fn(() => new Map()),
