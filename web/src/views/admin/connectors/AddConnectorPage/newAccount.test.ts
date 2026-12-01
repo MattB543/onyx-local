@@ -54,12 +54,85 @@ test("a new account gets the realm, and the connector config does not", () => {
   ).toEqual({ content_type: "articles" });
 });
 
-test("Google sources, fork Calendar included, set accounts up their own way", () => {
-  for (const source of [
-    ValidSources.GoogleDrive,
-    ValidSources.Gmail,
-    ValidSources.GoogleCalendar,
-  ]) {
-    expect(typedAccountSpec(source)).toBeNull();
-  }
+test("a Microsoft account's certificate is typed in, as base64 text", () => {
+  const source = ValidSources.Sharepoint;
+  const spec = typedAccountSpec(source);
+  if (spec === null) throw new Error("SharePoint takes a typed account");
+  const formValues: Record<string, unknown> = {
+    [NEW_ACCOUNT_FIELD]: {
+      ...initialNewAccountValues(spec),
+      authentication_method: "certificate",
+      sp_client_id: "client",
+      sp_directory_id: "tenant",
+      sp_certificate_password: "secret",
+      sp_private_key: "MIIKHgIBAzCCCdQ=",
+    },
+  };
+
+  const draft = typedDraft(
+    source,
+    newAccountSchema(spec, MESSAGES),
+    formValues
+  );
+
+  expect(draft?.credential_json).toMatchObject({
+    authentication_method: "certificate",
+    sp_private_key: "MIIKHgIBAzCCCdQ=",
+    sp_certificate_password: "secret",
+  });
+});
+
+test("a Microsoft certificate account is not ready without its file", () => {
+  const source = ValidSources.Sharepoint;
+  const spec = typedAccountSpec(source);
+  if (spec === null) throw new Error("SharePoint takes a typed account");
+
+  const draft = typedDraft(source, newAccountSchema(spec, MESSAGES), {
+    [NEW_ACCOUNT_FIELD]: {
+      ...initialNewAccountValues(spec),
+      authentication_method: "certificate",
+      sp_client_id: "client",
+      sp_directory_id: "tenant",
+      sp_certificate_password: "secret",
+    },
+  });
+
+  expect(draft).toBeNull();
+});
+
+// Fork: Google Calendar must keep the same two account kinds as Gmail and
+// Drive. Without its credential spec the form offers no account at all.
+test("Google Calendar takes a typed service account or its own OAuth setup", () => {
+  const source = ValidSources.GoogleCalendar;
+  const spec = typedAccountSpec(source);
+  if (spec === null) throw new Error("Google Calendar takes a typed account");
+  expect(spec).toBe(typedAccountSpec(ValidSources.Gmail));
+  const schema = newAccountSchema(spec, MESSAGES);
+  const serviceAccountKey = JSON.stringify({ type: "service_account" });
+
+  const draft = typedDraft(source, schema, {
+    [NEW_ACCOUNT_FIELD]: {
+      ...initialNewAccountValues(spec),
+      authentication_method: "uploaded",
+      google_primary_admin: "admin@acme.com",
+      google_service_account_key: serviceAccountKey,
+    },
+  });
+
+  expect(draft?.source).toBe(ValidSources.GoogleCalendar);
+  expect(draft?.credential_json).toEqual({
+    authentication_method: "uploaded",
+    google_primary_admin: "admin@acme.com",
+    google_service_account_key: serviceAccountKey,
+  });
+
+  // The OAuth tab saves the account itself, so the form sends no draft.
+  expect(
+    typedDraft(source, schema, {
+      [NEW_ACCOUNT_FIELD]: {
+        ...initialNewAccountValues(spec),
+        authentication_method: "oauth",
+      },
+    })
+  ).toBeNull();
 });

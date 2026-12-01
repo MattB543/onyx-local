@@ -28,7 +28,18 @@ from onyx.connectors.capability_checks.draft_runs import (
 from onyx.connectors.capability_checks.findings_setting import (
     hide_findings_if_disabled,
 )
-from onyx.connectors.capability_checks.models import CredentialCapabilityReport
+from onyx.connectors.capability_checks.models import (
+    CredentialCapabilityReport,
+    DraftCheckActions,
+    TwoStepRow,
+)
+from onyx.connectors.capability_checks.stored_run_progress import (
+    StoredRunProgress,
+    load_stored_run_progress,
+)
+from onyx.connectors.capability_checks.two_step import (
+    two_step_rows_of_results,
+)
 from onyx.connectors.credential_families import is_credential_usable_for_source
 from onyx.connectors.exceptions import ConnectorValidationError
 from onyx.connectors.factory import (
@@ -93,6 +104,10 @@ class CapabilityReportSnapshot(BaseModel):
     run_started_at: datetime | None
     connector_config_hash: str | None
     report: CredentialCapabilityReport | None
+    # The per-check progress of the run in flight; None unless RUNNING.
+    progress: StoredRunProgress | None = None
+    # How each two-step row of ``report`` shows.
+    two_step_rows: list[TwoStepRow] = []
     time_updated: datetime
 
     @classmethod
@@ -104,6 +119,14 @@ class CapabilityReportSnapshot(BaseModel):
         )
         if report is not None:
             hide_findings_if_disabled(report.check_results)
+        progress: StoredRunProgress | None = (
+            load_stored_run_progress(row.run_id)
+            if row.run_status == CapabilityReportRunStatus.RUNNING
+            and row.run_id is not None
+            else None
+        )
+        if progress is not None:
+            hide_findings_if_disabled(progress.check_results)
         return cls(
             credential_id=row.credential_id,
             connector_id=row.connector_id,
@@ -113,6 +136,12 @@ class CapabilityReportSnapshot(BaseModel):
             run_started_at=row.run_started_at,
             connector_config_hash=row.connector_config_hash,
             report=report,
+            progress=progress,
+            two_step_rows=(
+                two_step_rows_of_results(report.check_results)
+                if report is not None
+                else []
+            ),
             time_updated=row.time_updated,
         )
 
@@ -200,10 +229,15 @@ def trigger_capability_check(
         db_session, request.connector_id, credential_id, user
     )
     credential = fetch_credential_by_id_for_user(credential_id, user, db_session)
-    if credential is None and pairing_visible:
+    if (
+        credential is None
+        and pairing_visible
+        and request.connector_specific_config is None
+    ):
         # The run needs the credential row itself; the unfiltered fetch also
         # keeps an unknown credential a 404 for global managers, whose pairing
-        # shortcut checks nothing.
+        # shortcut checks nothing. An override config is a new use of the
+        # credential, so it needs credential visibility.
         credential = fetch_credential_by_id(credential_id, db_session)
     if credential is None:
         raise OnyxError(
@@ -241,6 +275,7 @@ def trigger_capability_check(
     try:
         row = start_capability_check_run(
             db_session,
+            user=user,
             credential_id=credential_id,
             connector_id=request.connector_id,
             source=run_source,
@@ -535,8 +570,9 @@ def plan_draft_checks(
     )
 
 
-class DraftCheckRunRequest(BaseModel):
-    """Body of the draft run endpoint: an unsaved connector form."""
+class DraftCheckRunRequest(DraftCheckActions):
+    """Body of the draft run endpoint: an unsaved connector form, and the
+    admin's per-check actions."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -575,7 +611,8 @@ def start_draft_check_run(
 
     Checks that cannot run yet resolve at once (waiting, not applicable), and
     fresh cached results fill others; one task runs the rest. The caller polls
-    the GET with the returned ``run_id``. Never writes a stored report.
+    the GET with the returned ``run_id``. Never writes a stored report. The
+    request's per-check actions run, re-run, skip or start one check first.
     """
     mapping = CONNECTOR_CLASS_MAP.get(request.source)
     if mapping is None:
@@ -592,7 +629,8 @@ def start_draft_check_run(
     )
     try:
         return start_draft_capability_check_run(
-            user_id=user.id,
+            db_session,
+            user=user,
             credential=credential,
             source=request.source,
             config_class=mapping.config_class,
@@ -600,6 +638,7 @@ def start_draft_check_run(
             draft_key=request.draft_key,
             form_values=request.form_state,
             rerun=request.rerun,
+            actions=request,
         )
     except CapabilityRunEnqueueError as e:
         raise OnyxError(

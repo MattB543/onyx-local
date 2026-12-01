@@ -98,3 +98,5 @@ private_docs/
 .claude/scheduled_tasks.lock
 .claude/worktrees/
 !.claude/settings.json
+
+/test-results/

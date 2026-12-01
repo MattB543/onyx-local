@@ -21,6 +21,8 @@ export interface ModelConfiguration {
   max_input_tokens: number | null;
   supports_image_input: boolean;
   supports_reasoning: boolean;
+  supports_chat?: boolean;
+  supports_decisions?: boolean;
   /**
    * Effort levels this model tells apart, ascending, as resolved by the
    * backend that builds the request. Absent from an older backend, in which
@@ -59,6 +61,7 @@ export interface ModelConfiguration {
 }
 
 export enum LLMProviderName {
+  TYPESAFE = "typesafe",
   OPENAI = "openai",
   ANTHROPIC = "anthropic",
   OLLAMA_CHAT = "ollama_chat",
@@ -166,6 +169,8 @@ export interface OllamaModelResponse {
 }
 
 export interface OpenRouterModelResponse {
+  supports_chat?: boolean;
+  supports_decisions?: boolean;
   name: string;
   display_name: string;
   max_input_tokens: number | null;
@@ -197,6 +202,7 @@ export interface LLMProviderResponse<T> {
   providers: T[];
   default_text: DefaultModel | null;
   default_vision: DefaultModel | null;
+  default_search_selection: DefaultModel | null;
   default_chat_naming: DefaultModel | null;
   default_craft: DefaultModel | null;
 }
@@ -222,6 +228,8 @@ export interface BedrockFetchParams {
   aws_access_key_id?: string;
   aws_secret_access_key?: string;
   aws_bearer_token_bedrock?: string;
+  aws_role_name?: string;
+  aws_external_id?: string;
   provider_id?: number;
 }
 
@@ -399,6 +407,7 @@ export interface LLMOptionGroup {
 }
 
 export interface FilterModelConfigurationsOptions {
+  includeDecisionOnly?: boolean;
   /** Drop models an admin hid from users. Defaults to true. */
   visibleOnly?: boolean;
   /** Keep only models that accept image input. */
@@ -467,9 +476,19 @@ export interface CostOverrideUpsert {
   cache_read_cost_per_mtok: number | null;
 }
 
+/**
+ * A provider whose names are copy rather than brand names. Its names come from
+ * `admin.languageModels.providers.<key>`; show them with `useProviderNames`.
+ */
+export type ProviderCopyKey = "custom" | "openAICompatible";
+
 export interface ProviderEntry {
+  decisionOnly?: boolean;
   icon: IconFunctionComponent;
+  /** A brand name, or the provider key when `copyKey` holds its names. */
   productName: string;
+  /** A brand name, or the provider key when `copyKey` holds its names. */
   companyName: string;
+  copyKey?: ProviderCopyKey;
   Modal: React.ComponentType<LLMProviderFormProps>;
 }

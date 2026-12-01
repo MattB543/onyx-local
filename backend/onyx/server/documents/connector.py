@@ -6,7 +6,7 @@ import os
 import zipfile
 from datetime import datetime
 from io import BytesIO
-from typing import IO, Any, cast
+from typing import IO, Annotated, Any, cast
 
 from fastapi import (
     APIRouter,
@@ -156,7 +156,10 @@ from onyx.file_store.file_store import (
 from onyx.redis.redis_pool import get_redis_client
 from onyx.redis.redis_tenant_work_gating import maybe_mark_tenant_active
 from onyx.server.documents.cc_pair import authorize_pairing
-from onyx.server.documents.credential import assert_credential_share_within_scope
+from onyx.server.documents.credential import (
+    assert_credential_sharing_allowed,
+    credential_ids_to_mask,
+)
 from onyx.server.documents.draft_credentials import resolve_form_credential
 from onyx.server.documents.models import (
     AuthStatus,
@@ -444,8 +447,8 @@ def upload_files(
 
                 # Validate the zip by opening it (catches corrupt/non-zip files)
                 with zipfile.ZipFile(file.file, "r") as zf:
+                    assert_zip_within_limits(zf, max_total_bytes=MAX_UNZIPPED_BYTES)
                     if unzip:
-                        assert_zip_within_limits(zf, max_total_bytes=MAX_UNZIPPED_BYTES)
                         unzipped_bytes: int
                         zip_metadata_file_id, unzipped_bytes = (
                             save_zip_metadata_to_file_store(
@@ -528,6 +531,11 @@ def upload_files(
     )
 
 
+# A page of the file list. The ceiling bounds the record lookup and the
+# legacy size backfill that resolving a page costs.
+_FILES_MAX_PAGE_SIZE = 200
+
+
 def _normalize_file_names_for_backwards_compatibility(
     file_locations: list[str], file_names: list[str]
 ) -> list[str]:
@@ -583,12 +591,19 @@ def upload_files_api(
 @router.get("/admin/connector/{connector_id}/files", tags=PUBLIC_API_TAGS)
 def list_connector_files(
     connector_id: int,
+    page_num: Annotated[int, Query(ge=0)] = 0,
+    page_size: Annotated[int | None, Query(ge=1, le=_FILES_MAX_PAGE_SIZE)] = None,
     user: User = Depends(
         require_permission(Permission.MANAGE_CONNECTORS, allow_scope=True)
     ),
     db_session: Session = Depends(get_session),
 ) -> ConnectorFilesResponse:
-    """List all files in a file connector."""
+    """One page of a file connector's files, in config order.
+
+    ``total_items`` always counts every file. Without ``page_size`` the
+    response holds all of them, which is what callers of the unpaginated
+    endpoint still expect; a zip of thousands of files needs a page size.
+    """
     connector = fetch_connector_by_id(connector_id, db_session)
     if connector is None:
         raise HTTPException(status_code=404, detail="Connector not found")
@@ -607,13 +622,24 @@ def list_connector_files(
         access_level=CCPairAccessLevel.OPERATE,
     )
 
-    file_locations = connector.connector_specific_config.get("file_locations", [])
+    all_file_locations = connector.connector_specific_config.get("file_locations", [])
     file_names = connector.connector_specific_config.get("file_names", [])
 
     # Normalize file_names for backwards compatibility with legacy data
     file_names = _normalize_file_names_for_backwards_compatibility(
-        file_locations, file_names
+        all_file_locations, file_names
     )
+
+    # Only the page is resolved below, so the record query and the size
+    # backfill stay bounded however many files the connector holds.
+    total_items = len(all_file_locations)
+    if page_size is None:
+        page_start, page_end = 0, total_items
+    else:
+        page_start = page_num * page_size
+        page_end = page_start + page_size
+    file_locations = all_file_locations[page_start:page_end]
+    file_names = file_names[page_start:page_end]
 
     # Single batched query — per-file record + object-store size lookups made
     # this endpoint O(N) round-trips and unusably slow for large connectors.
@@ -698,7 +724,7 @@ def list_connector_files(
             )
         )
 
-    return ConnectorFilesResponse(files=files)
+    return ConnectorFilesResponse(files=files, total_items=total_items)
 
 
 @router.post("/admin/connector/{connector_id}/files/update", tags=PUBLIC_API_TAGS)
@@ -867,6 +893,7 @@ def update_connector_files(
         connector_specific_config=updated_config,
         refresh_freq=connector.refresh_freq,
         prune_freq=connector.prune_freq,
+        check_freq=connector.check_freq,
         indexing_start=connector.indexing_start,
     )
 
@@ -1089,7 +1116,11 @@ def get_connector_status(
             cc_pair.credential_id
         )
 
-    mask_credential_prefix = get_security_settings().mask_credential_prefix
+    masked_credential_ids = credential_ids_to_mask(
+        [cc_pair.credential for cc_pair in cc_pairs if cc_pair.credential],
+        user,
+        db_session,
+    )
     return [
         ConnectorStatus(
             cc_pair_id=cc_pair.id,
@@ -1102,7 +1133,7 @@ def get_connector_status(
             ),
             credential=CredentialSnapshot.from_credential_db_model(
                 cc_pair.credential,
-                mask_credential_prefix=mask_credential_prefix,
+                mask_credential_prefix=cc_pair.credential_id in masked_credential_ids,
             ),
             access_type=cc_pair.access_type,
             groups=group_cc_pair_relationships_dict.get(cc_pair.id, []),
@@ -1667,6 +1698,9 @@ def create_connector_with_mock_credential(
         require_permission(Permission.MANAGE_CONNECTORS, allow_scope=True)
     ),
     db_session: Session = Depends(get_session),
+    # Create the pair paused, so no index attempt starts before the caller is
+    # ready. Tests use this to avoid a failed first attempt.
+    paused: bool = Query(False),
 ) -> StatusResponse:
     tenant_id = get_current_tenant_id()
 
@@ -1722,6 +1756,7 @@ def create_connector_with_mock_credential(
             credential_id=credential_id,
             access_type=connector_data.access_type,
             db_session=db_session,
+            user=user,
         )
         response = add_credential_to_connector(
             db_session=db_session,
@@ -1734,23 +1769,30 @@ def create_connector_with_mock_credential(
             manage_access=dict.fromkeys(
                 connector_data.groups, ConnectorManageRole.EDITOR
             ),
+            initial_status=(
+                ConnectorCredentialPairStatus.PAUSED
+                if paused
+                else ConnectorCredentialPairStatus.SCHEDULED
+            ),
         )
 
-        # Tenant-work-gating lifecycle hook: keep new-tenant latency to
-        # seconds instead of one full-fanout interval.
-        maybe_mark_tenant_active(tenant_id, caller="cc_pair_lifecycle")
+        if not paused:
+            # Tenant-work-gating lifecycle hook: keep new-tenant latency to
+            # seconds instead of one full-fanout interval.
+            maybe_mark_tenant_active(tenant_id, caller="cc_pair_lifecycle")
 
-        # trigger indexing immediately
-        client_app.send_task(
-            OnyxCeleryTask.CHECK_FOR_INDEXING,
-            priority=OnyxCeleryPriority.HIGH,
-            kwargs={"tenant_id": tenant_id},
-        )
+            # trigger indexing immediately
+            client_app.send_task(
+                OnyxCeleryTask.CHECK_FOR_INDEXING,
+                priority=OnyxCeleryPriority.HIGH,
+                kwargs={"tenant_id": tenant_id},
+                expires=BEAT_EXPIRES_DEFAULT,
+            )
 
-        logger.info(
-            "create_connector_with_mock_credential - running check_for_indexing: cc_pair=%s",
-            response.data,
-        )
+            logger.info(
+                "create_connector_with_mock_credential - running check_for_indexing: cc_pair=%s",
+                response.data,
+            )
 
         mt_cloud_telemetry(
             tenant_id=tenant_id,
@@ -1807,17 +1849,8 @@ def create_connector_with_credential(
     is_draft = credential.is_draft
     sharing = request.credential_sharing or CredentialSharing()
     if is_draft:
-        assert_credential_share_within_scope(
-            CredentialBase(
-                credential_json={},
-                source=credential.source,
-                admin_public=sharing.admin_public,
-                curator_public=sharing.curator_public,
-                groups=sharing.groups,
-                name=sharing.name,
-            ),
-            user,
-            db_session,
+        assert_credential_sharing_allowed(
+            user, db_session, source=credential.source, requested=sharing
         )
     elif request.credential_sharing is not None:
         raise OnyxError(
@@ -1852,6 +1885,7 @@ def create_connector_with_credential(
             credential_id,
             request.pairing.access_type,
             db_session,
+            user=user,
         )
         response = add_credential_to_connector(
             db_session=db_session,
@@ -1979,6 +2013,7 @@ def update_connector_from_model(
             connector_data.source,
             connector_data.connector_specific_config,
             db_session,
+            user=user,
         )
         connector_base = connector_data.to_connector_base()
     except (ValueError, ConnectorValidationError) as e:
@@ -2009,6 +2044,7 @@ def update_connector_from_model(
         connector_specific_config=updated_connector.connector_specific_config,
         refresh_freq=updated_connector.refresh_freq,
         prune_freq=updated_connector.prune_freq,
+        check_freq=updated_connector.check_freq,
         credential_ids=[
             association.credential.id for association in updated_connector.credentials
         ],
@@ -2338,6 +2374,7 @@ def get_connector_by_id(
         connector_specific_config=connector.connector_specific_config,
         refresh_freq=connector.refresh_freq,
         prune_freq=connector.prune_freq,
+        check_freq=connector.check_freq,
         credential_ids=[
             association.credential.id for association in connector.credentials
         ],

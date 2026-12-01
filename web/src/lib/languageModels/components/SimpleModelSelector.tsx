@@ -1,8 +1,12 @@
 "use client";
 
+import { useProviderNames } from "@/lib/languageModels/useProviderNames";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { InputSingleSelect } from "@opal/components";
+import {
+  InputSingleSelect,
+  type InputSingleSelectProps,
+} from "@opal/components";
 import type {
   SelectOption,
   SelectOptions,
@@ -46,11 +50,7 @@ type EmittedModelConfigurationId<Nullable extends boolean> =
   Nullable extends true ? number | null : number;
 
 export interface SimpleModelSelectorProps<Nullable extends boolean = false> {
-  /**
-   * The model configurations to offer, grouped by provider. Nothing is
-   * filtered here: pass the list you want shown, trimmed with
-   * `filterModelConfigurations` when needed.
-   */
+  includeDecisionOnly?: boolean;
   providers: ModelOptionProvider[];
   /** The chosen model configuration id; null shows the placeholder. */
   value: number | null;
@@ -78,9 +78,12 @@ export interface SimpleModelSelectorProps<Nullable extends boolean = false> {
    */
   globalDefault?: Nullable extends true ? GlobalDefaultRow : never;
   disabled?: boolean;
+  placeholder?: InputSingleSelectProps["placeholder"];
   /** Pages a truncated listing in: the end of the list loads more models,
    *  and a search no loaded model matches asks the server. */
   modelPaging?: ModelPaging;
+  /** Where the list portals to; inside a modal, pass the modal content. */
+  container?: InputSingleSelectProps["container"];
 }
 
 /**
@@ -96,13 +99,21 @@ export default function SimpleModelSelector<Nullable extends boolean = false>({
   onChange,
   nullable,
   grouped = true,
+  includeDecisionOnly = false,
   globalDefault,
   disabled,
+  placeholder,
   modelPaging,
+  container,
 }: SimpleModelSelectorProps<Nullable>) {
   const t = useTranslations("common.modelSelectors");
+  const providerNames = useProviderNames();
   const options = useMemo((): SelectOptions => {
-    const models = buildModelSelectOptions(providers, { grouped });
+    const models = buildModelSelectOptions(providers, {
+      grouped,
+      providerNames,
+      includeDecisionOnly,
+    });
     if (!globalDefault) return models;
     return [
       {
@@ -113,7 +124,14 @@ export default function SimpleModelSelector<Nullable extends boolean = false>({
       },
       ...models,
     ];
-  }, [providers, grouped, globalDefault, t]);
+  }, [
+    providers,
+    grouped,
+    globalDefault,
+    t,
+    providerNames,
+    includeDecisionOnly,
+  ]);
 
   // Server search only when nothing loaded matches. The query is remembered
   // so a merged page, which changes `modelPaging`, does not re-run it.
@@ -207,10 +225,11 @@ export default function SimpleModelSelector<Nullable extends boolean = false>({
         // its own value is the default option.
         onChange(id as EmittedModelConfigurationId<Nullable>);
       }}
-      placeholder={t("placeholder")}
+      placeholder={placeholder ?? t("placeholder")}
       options={options}
       onSearchChange={modelPaging ? setQuery : undefined}
       onReachEnd={modelPaging ? loadNextWindow : undefined}
+      container={container}
     />
   );
 }

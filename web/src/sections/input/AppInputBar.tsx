@@ -20,6 +20,8 @@ import { MinimalOnyxDocument } from "@/lib/search/types";
 import { ChatState, MAX_QUEUED_MESSAGES } from "@/app/app/interfaces";
 import { useQueuedMessageNavigation } from "@/hooks/useQueuedMessageNavigation";
 import type { ToolConfigurationHandle } from "@/lib/tools/hooks";
+import { effectiveChatForcedToolId } from "@/lib/plugins/chat";
+import type { MemberPlugin } from "@/lib/plugins/member";
 import { useAppPosition } from "@/lib/position/hooks";
 import { useDraft, draftKey } from "@/hooks/useDraft";
 import { getPastedFilesIfNoText } from "@/lib/clipboard";
@@ -36,6 +38,7 @@ import { ProjectFile } from "@/lib/projects/types";
 import { isFilePending } from "@/lib/projects/utils";
 import FilePickerPopover from "@/refresh-components/popovers/FilePickerPopover";
 import { ToolsPopover } from "@/lib/tools/components";
+import MCPConnectionPrompt from "@/lib/mcp/components/MCPConnectionPrompt";
 import {
   getIconForAction,
   hasSearchToolsAvailable,
@@ -91,6 +94,7 @@ export interface AppInputBarProps {
 
   // agents
   activeAgent: MinimalAgent | undefined;
+  memberPlugins?: readonly MemberPlugin[];
 
   handleFileUpload: (files: File[]) => void;
   deepResearchEnabled: boolean;
@@ -118,6 +122,7 @@ const AppInputBar = React.memo(
     onSubmit,
     chatState,
     activeAgent,
+    memberPlugins,
     handleFileUpload,
     llmManager,
     deepResearchEnabled,
@@ -343,7 +348,12 @@ const AppInputBar = React.memo(
       }
     }, [isNewSession, initialMessage]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    const { forcedToolId, clearForcedTool } = toolConfiguration;
+    const { clearForcedTool } = toolConfiguration;
+    const forcedToolId = effectiveChatForcedToolId({
+      requestedToolId: toolConfiguration.forcedToolId,
+      agent: activeAgent,
+      plugins: memberPlugins ?? [],
+    });
     const { currentMessageFiles, setCurrentMessageFiles } =
       useProjectsContext();
     const { isLoading: isLoadingProjects } = useProjects();
@@ -693,6 +703,17 @@ const AppInputBar = React.memo(
               )
             )}
 
+            {!isSearchMode && !controlsLoading && activeAgent && (
+              <MCPConnectionPrompt
+                key={`mcp-auth-${activeAgent.id}`}
+                isStreaming={chatState === "streaming"}
+                agent={activeAgent}
+                toolConfiguration={toolConfiguration}
+                disabled={disabled}
+                onConnectionsClosed={() => inputRef.current?.focus()}
+              />
+            )}
+
             {(() => {
               if (!activeAgent || forcedToolId === null) return null;
               const tool = activeAgent.tools.find(
@@ -965,7 +986,7 @@ const AppInputBar = React.memo(
                   side="top"
                   align="start"
                   onOpenAutoFocus={(e) => e.preventDefault()}
-                  width="xl"
+                  width={70}
                 >
                   <Popover.Menu>
                     {[

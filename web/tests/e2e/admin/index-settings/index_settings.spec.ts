@@ -115,6 +115,8 @@ function modelDisplayName(model: TestModelConfiguration): string {
 // Helpers shared across both describe blocks
 // ---------------------------------------------------------------------------
 
+// Legacy self-hosted models are not rendered unless current, so the first
+// "Select Model" is always one of the selectable models.
 async function stageNonCurrentSelfHostedModel(page: Page): Promise<void> {
   await expandModelPicker(page);
   await page.getByRole("tab", { name: /self.hosted/i }).click();
@@ -307,9 +309,17 @@ test.describe("Index Settings Page @exclusive", () => {
       const modal = page.getByRole("dialog", { name: /manage openai/i });
       await expect(modal).toBeVisible({ timeout: 10000 });
 
-      // API key field should show a masked value (not be blank)
+      // The stored API key shows as a masked tag; the input itself stays
+      // empty until the user types a replacement.
       const apiKeyInput = modal.getByLabel(/api key/i);
-      await expect(apiKeyInput).not.toHaveValue("");
+      await expect(apiKeyInput).toHaveValue("");
+      await expect(
+        modal
+          .locator(".opal-input")
+          // `has` searches inside each match, so it takes a locator that is
+          // not rooted at the dialog.
+          .filter({ has: page.getByLabel(/api key/i) })
+      ).toContainText(/\*{2,}|•|\.\.\./);
 
       await modal.getByRole("button", { name: /cancel/i }).click();
       await expect(modal).not.toBeVisible({ timeout: 10000 });
@@ -890,7 +900,7 @@ test.describe("Index Settings — switchover strategies @exclusive", () => {
     await expect(applyButton).toBeEnabled();
 
     // Dropdown should show the REINDEX option as selected
-    await expect(page.getByRole("combobox").first()).toHaveValue(
+    await expect(new IndexSettingsPage(page).strategySelect).toHaveValue(
       /re-index all connectors/i
     );
   });
@@ -945,7 +955,7 @@ test.describe("Index Settings — switchover strategies @exclusive", () => {
       await stageNonCurrentSelfHostedModel(page);
 
       // Open the strategy dropdown and pick the target option
-      await page.getByRole("combobox").first().click();
+      await new IndexSettingsPage(page).strategySelect.click();
       await page.getByRole("option", { name: label }).click();
 
       await page.getByRole("button", { name: "Apply & Re-index" }).click();

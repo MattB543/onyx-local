@@ -1,18 +1,18 @@
 "use client";
 
-import React, { HTMLAttributes, forwardRef, memo } from "react";
+import { OverflowText } from "@opal/components";
+import React, { memo } from "react";
 import { cn } from "@opal/utils";
 import type { IconProps } from "@opal/types";
-import Truncated from "@/refresh-components/texts/Truncated";
 
-export interface InfoBlockProps extends HTMLAttributes<HTMLDivElement> {
+export interface InfoBlockProps extends React.HTMLAttributes<HTMLDivElement> {
   icon: React.FunctionComponent<IconProps>;
   title: string;
   description?: string;
   iconClassName?: string;
 }
 
-const InfoBlockInner = forwardRef<HTMLDivElement, InfoBlockProps>(
+const InfoBlockInner = React.forwardRef<HTMLDivElement, InfoBlockProps>(
   (
     { icon: Icon, title, description, iconClassName, className, ...props },
     ref
@@ -29,21 +29,30 @@ const InfoBlockInner = forwardRef<HTMLDivElement, InfoBlockProps>(
         </div>
 
         {/* Text Content */}
-        <div className="flex flex-col flex-1 items-start min-w-0">
-          <Truncated mainUiAction text04>
+        <div className="flex flex-col flex-1 items-stretch min-w-0">
+          <OverflowText
+            as="p"
+            textPosition="text-start"
+            font="main-ui-action"
+            color="text-04"
+          >
             {title}
-          </Truncated>
+          </OverflowText>
           {description && (
-            <Truncated secondaryBody text03>
+            <OverflowText
+              as="p"
+              textPosition="text-start"
+              font="secondary-body"
+              color="text-03"
+            >
               {description}
-            </Truncated>
+            </OverflowText>
           )}
         </div>
       </div>
     );
   }
 );
-InfoBlockInner.displayName = "InfoBlockInner";
 const InfoBlock = memo(InfoBlockInner);
 InfoBlock.displayName = "InfoBlock";
 

@@ -262,3 +262,15 @@ export interface ImapConfig {
   mailboxes?: string[];
   lookback_days?: number;
 }
+
+/** A stored connector setting: the JSON the form saved. */
+export type ConfigValue =
+  | string
+  | number
+  | boolean
+  | null
+  | undefined
+  | ConfigValue[]
+  | { [key: string]: ConfigValue };
+
+export type ConfigEntries = Record<string, ConfigValue>;

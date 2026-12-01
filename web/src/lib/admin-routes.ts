@@ -1,5 +1,5 @@
 import { Permission } from "@/lib/types";
-import { Tier } from "@/lib/settings/types";
+import { Tier } from "@/lib/tiers/types";
 import { IconFunctionComponent } from "@opal/types";
 import {
   SvgActions,
@@ -134,6 +134,16 @@ export const ADMIN_ROUTES = {
     requiredTier: null,
     visibleWhen: null,
   },
+  DECISION_MODELS: {
+    path: "/admin/decision-models",
+    icon: SvgUserCheck,
+    title: "Decision Models",
+    sidebarLabel: "Decision Models",
+    requiredPermission: Permission.MANAGE_LLMS,
+    section: "",
+    requiredTier: null,
+    visibleWhen: null,
+  },
   CODE_INTERPRETER: {
     path: "/admin/code-interpreter",
     icon: SvgTerminal,
@@ -179,7 +189,7 @@ export const ADMIN_ROUTES = {
     path: "/admin/craft/apps",
     icon: SvgPlug,
     title: "Apps",
-    sidebarLabel: "Apps",
+    sidebarLabel: "",
     requiredPermission: Permission.FULL_ADMIN_PANEL_ACCESS,
     section: "Craft",
     requiredTier: null,
@@ -214,6 +224,26 @@ export const ADMIN_ROUTES = {
     title: "Agents",
     sidebarLabel: "Agents",
     requiredPermission: Permission.MANAGE_AGENTS,
+    section: "Agents & Actions",
+    requiredTier: null,
+    visibleWhen: null,
+  },
+  PLUGINS: {
+    path: "/admin/plugins",
+    icon: SvgPlug,
+    title: "Plugins",
+    sidebarLabel: "Plugins",
+    requiredPermission: Permission.MANAGE_ACTIONS,
+    section: "Agents & Actions",
+    requiredTier: null,
+    visibleWhen: null,
+  },
+  PLUGINS_EXTERNAL_APP: {
+    path: "/admin/plugins/external-app",
+    icon: SvgPlug,
+    title: "Plugins",
+    sidebarLabel: "",
+    requiredPermission: Permission.FULL_ADMIN_PANEL_ACCESS,
     section: "Agents & Actions",
     requiredTier: null,
     visibleWhen: null,

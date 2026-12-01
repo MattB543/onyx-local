@@ -3,32 +3,25 @@ import { buildUrl } from "@/lib/utilsSS";
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import {
-  GMAIL_AUTH_IS_ADMIN_COOKIE_NAME,
-  GOOGLE_CALENDAR_AUTH_IS_ADMIN_COOKIE_NAME,
-  GOOGLE_DRIVE_AUTH_IS_ADMIN_COOKIE_NAME,
-} from "@/lib/constants";
-import {
   CRAFT_OAUTH_COOKIE_NAME,
   CRAFT_APPS_PATH,
 } from "@/app/craft/v1/constants";
 import { processCookies } from "@/lib/users/svcSS";
 
-export const GET = async (request: NextRequest) => {
+export const GET = async (
+  request: NextRequest,
+  { params }: { params: Promise<{ connector: string }> }
+) => {
+  const { connector } = await params;
+  if (
+    connector !== "gmail" &&
+    connector !== "google-drive" &&
+    // Fork: Google Calendar connector.
+    connector !== "google-calendar"
+  ) {
+    return new NextResponse(null, { status: 404 });
+  }
   const requestCookies = await cookies();
-  const callbackPath = request.nextUrl.pathname;
-
-  let connector: "gmail" | "google-drive" | "google-calendar" | null = null;
-  if (callbackPath.includes("/gmail/")) {
-    connector = "gmail";
-  } else if (callbackPath.includes("/google-drive/")) {
-    connector = "google-drive";
-  } else if (callbackPath.includes("/google-calendar/")) {
-    connector = "google-calendar";
-  }
-
-  if (connector === null) {
-    return NextResponse.redirect(new URL("/auth/error", getDomain(request)));
-  }
 
   const callbackEndpoint = `/manage/connector/${connector}/callback`;
   const url = new URL(buildUrl(callbackEndpoint));
@@ -60,18 +53,7 @@ export const GET = async (request: NextRequest) => {
     return redirectResponse;
   }
 
-  const authCookieName =
-    connector === "gmail"
-      ? GMAIL_AUTH_IS_ADMIN_COOKIE_NAME
-      : connector === "google-drive"
-        ? GOOGLE_DRIVE_AUTH_IS_ADMIN_COOKIE_NAME
-        : GOOGLE_CALENDAR_AUTH_IS_ADMIN_COOKIE_NAME;
-
-  if (requestCookies.get(authCookieName)?.value?.toLowerCase() === "true") {
-    return NextResponse.redirect(
-      new URL(`/admin/connectors/${connector}`, getDomain(request))
-    );
-  }
-
-  return NextResponse.redirect(new URL("/user/connectors", getDomain(request)));
+  return NextResponse.redirect(
+    new URL(`/admin/connectors/${connector}`, getDomain(request))
+  );
 };

@@ -8,7 +8,10 @@ import {
   ImageGenerationToolDelta,
   SectionEnd,
 } from "../../../services/streamingModels";
-import { FullChatState, MessageRenderer, RenderType } from "../interfaces";
+import {
+  MessageRenderer,
+  RenderType,
+} from "@/app/app/message/messageComponents/types";
 import { InMessageImage } from "../../../components/files/images/InMessageImage";
 import GeneratingImageDisplay from "../../../components/tools/GeneratingImageDisplay";
 
@@ -44,7 +47,7 @@ function constructCurrentImageState(packets: ImageGenerationToolPacket[]) {
 
 export const ImageToolRenderer: MessageRenderer<
   ImageGenerationToolPacket,
-  Partial<FullChatState>
+  {}
 > = ({ packets, onComplete, renderType, children }) => {
   const t = useTranslations("chat.messages");
   const { prompt, images, isGenerating, isComplete, error } =

@@ -13,6 +13,7 @@ from onyx.llm.model_capabilities import (
     model_is_reasoning_model,
     supported_reasoning_efforts,
 )
+from onyx.llm.model_catalog import model_supports_chat, model_supports_decisions
 from onyx.llm.model_name_parser import parse_litellm_model_name
 from onyx.llm.well_known_providers.llm_provider_options import (
     fetch_default_model_for_provider,
@@ -75,6 +76,8 @@ def assert_response_is_equivalent(
         )
         return {
             **filled_with_max_input_tokens.model_dump(),
+            "supports_chat": model_supports_chat(provider_name, req.name),
+            "supports_decisions": model_supports_decisions(provider_name, req.name),
             "supports_image_input": catalog_model_supports_image_input(
                 req.name, provider_name
             ),
@@ -2074,17 +2077,17 @@ def _create_image_gen_config(
     admin_user: DATestUser,
     image_provider_id: str,
     model_name: str,
-    source_llm_provider_id: int,
     is_default: bool = False,
 ) -> dict:
-    """Utility function to create an image generation config using clone mode."""
+    """Utility function to create an image generation config."""
     response = client.post(
         f"{API_SERVER_URL}/admin/image-generation/config",
         headers=admin_user.headers,
         json={
             "image_provider_id": image_provider_id,
             "model_name": model_name,
-            "source_llm_provider_id": source_llm_provider_id,
+            "provider": "openai",
+            "api_key": "sk-test-image-gen-key",
             "is_default": is_default,
         },
     )
@@ -2201,12 +2204,11 @@ def test_all_three_provider_types_no_mixup(reset: None) -> None:  # noqa: ARG001
         vision_provider["id"], admin_user, "gpt-4-vision-preview"
     )
 
-    # Step 3: Create image generation config using clone mode from regular provider
+    # Step 3: Create image generation config
     _create_image_gen_config(
         admin_user=admin_user,
         image_provider_id=image_gen_provider_id,
         model_name="gpt-image-1",
-        source_llm_provider_id=regular_provider["id"],
         is_default=True,
     )
 

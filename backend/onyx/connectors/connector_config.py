@@ -1,9 +1,20 @@
-from typing import Annotated, Any
+from typing import Annotated, Any, ClassVar, LiteralString
 
 from pydantic import BaseModel, ConfigDict
+from pydantic_core import PydanticCustomError
 
 from onyx.connectors.field_policy import FieldClass, FieldPolicy
 from onyx.db.enums import HierarchyNodeType
+
+# The pydantic error type of a config field rule.
+_FIELD_FORMAT_ERROR_TYPE = "connector_config_format"
+
+
+def field_format_error(message: LiteralString) -> PydanticCustomError:
+    """The error a config field validator raises when a value breaks a format
+    rule. The form shows ``message`` on the field as-is, with no "Value error"
+    prefix. ``message`` must not contain braces or the input value."""
+    return PydanticCustomError(_FIELD_FORMAT_ERROR_TYPE, message)
 
 
 class CredentialBinding(BaseModel):
@@ -12,6 +23,12 @@ class CredentialBinding(BaseModel):
     host. A connector config inherits its binding model, so the stored config
     stays flat. Validated on its own from a full config, it ignores the other keys.
     """
+
+    # Fields whose value the form takes from the credential itself and that
+    # ``validate_credential`` pins to it, e.g. the credential's kind. They name
+    # no place to send the credential, so the credential use rule
+    # (``factory.assert_user_can_use_credential``) does not compare them.
+    credential_derived_fields: ClassVar[frozenset[str]] = frozenset()
 
     def validate_credential(
         self,
@@ -37,6 +54,9 @@ class HierarchyBreakdownSection(BaseModel):
     # Keys (see ``ConnectorConfig.hierarchy_node_key``) of the nodes that the
     # config names. Each one shows, also when no document is under it.
     expected_node_keys: tuple[str, ...] = ()
+    # The config field the expected keys come from. The status page lists the
+    # section in place of that field's row.
+    config_field: str | None = None
     # False shows only the expected nodes of this type.
     include_unexpected_nodes: bool = True
     # True matches the expected keys to the node keys without regard to case.

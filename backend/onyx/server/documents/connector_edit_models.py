@@ -6,10 +6,13 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
 
-from onyx.connectors.capability_checks.draft_runs import DraftRerunMode
+from onyx.connectors.capability_checks.draft_runs import (
+    DraftRerunMode,
+)
 from onyx.connectors.capability_checks.findings_setting import (
     hide_findings_if_disabled,
 )
+from onyx.connectors.capability_checks.models import DraftCheckActions
 from onyx.connectors.edit_plan.constants import EDIT_PLAN_TTL_SECONDS
 from onyx.connectors.edit_plan.models import (
     EditPlan,
@@ -29,7 +32,9 @@ class ConnectorEditProposal(BaseModel):
 
     connector_specific_config: dict[str, Any]
     access_type: AccessType
-    data_access_group_ids: list[int] = []
+    # None keeps the pair's data-access groups. An editor may see only some
+    # of them, so a form whose access did not change sends None.
+    data_access_group_ids: list[int] | None = None
     credential_id: int
     indexing_start: datetime | None = None
     name: str
@@ -87,7 +92,7 @@ class ConnectorEditApplyResponse(BaseModel):
     reactivated: bool
 
 
-class ConnectorEditChecksRequest(BaseModel):
+class ConnectorEditChecksRequest(DraftCheckActions):
     model_config = ConfigDict(extra="forbid")
 
     connector_specific_config: dict[str, Any]

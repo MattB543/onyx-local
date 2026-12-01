@@ -5,10 +5,11 @@ import {
   AdminRouteEntry,
   FeatureFlags,
 } from "@/lib/admin-routes";
-import { hasPermission } from "@/lib/permissions";
+import { hasPermission } from "@/lib/permissions/utils";
 import { Permission } from "@/lib/types";
-import { Settings, Tier } from "@/lib/settings/types";
-import { tierAtLeast } from "@/lib/tiers";
+import { Settings } from "@/lib/settings/types";
+import { Tier } from "@/lib/tiers/types";
+import { tierAtLeast } from "@/lib/tiers/utils";
 
 export type { FeatureFlags } from "@/lib/admin-routes";
 
@@ -21,6 +22,7 @@ export type AdminNavItemId =
   | "webSearch"
   | "imageGeneration"
   | "voice"
+  | "decisionModels"
   | "codeInterpreter"
   | "chatPreferences"
   | "llmGateway"
@@ -29,6 +31,7 @@ export type AdminNavItemId =
   | "craftPreferences"
   | "customAnalytics"
   | "agents"
+  | "plugins"
   | "mcpActions"
   | "openapiActions"
   | "indexingStatus"
@@ -78,16 +81,19 @@ export const NAV_ITEM_IDS: Record<
   WEB_SEARCH: "webSearch",
   IMAGE_GENERATION: "imageGeneration",
   VOICE: "voice",
+  DECISION_MODELS: "decisionModels",
   CODE_INTERPRETER: "codeInterpreter",
   CHAT_PREFERENCES: "chatPreferences",
   LLM_GATEWAY: "llmGateway",
   CRAFT_ACCESS: "craftAccess",
-  CRAFT_APPS: "craftApps",
+  CRAFT_APPS: null,
   CRAFT_PREFERENCES: "craftPreferences",
   CUSTOM_ANALYTICS: "customAnalytics",
   AGENTS: "agents",
-  MCP_ACTIONS: "mcpActions",
-  OPENAPI_ACTIONS: "openapiActions",
+  PLUGINS: "plugins",
+  PLUGINS_EXTERNAL_APP: null,
+  MCP_ACTIONS: null,
+  OPENAPI_ACTIONS: null,
   INDEXING_STATUS: "indexingStatus",
   CONNECTORS: "connectors",
   DOCUMENT_SETS: "documentSets",
