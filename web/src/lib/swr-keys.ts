@@ -146,13 +146,12 @@ export const SWR_KEYS = {
     `/api/manage/admin/connector-checks/runs/${runId}`,
 
   // ── Google Connectors ─────────────────────────────────────────────────────
-  googleConnectorCredentials: (
-    service: "gmail" | "google-drive" | "google-calendar"
-  ) => `/api/manage/admin/connector/${service}/credentials`,
-  googleConnectorPublicCredential: (service: "gmail" | "google-drive" | "google-calendar") =>
+  googleConnectorCredentials: (service: "gmail" | "google-drive") =>
+    `/api/manage/admin/connector/${service}/credentials`,
+  googleConnectorPublicCredential: (service: "gmail" | "google-drive") =>
     `/api/manage/admin/connector/${service}/public-credential`,
   googleConnectorServiceAccountCredential: (
-    service: "gmail" | "google-drive" | "google-calendar"
+    service: "gmail" | "google-drive"
   ) => `/api/manage/admin/connector/${service}/service-account-credential`,
 
   // ── Search Settings ───────────────────────────────────────────────────────

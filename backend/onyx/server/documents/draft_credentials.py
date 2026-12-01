@@ -41,7 +41,13 @@ def validate_google_service_account_key(
     Raises:
         ValueError: the key is not a service-account key's JSON text.
     """
-    if credential_family_for_source(source) != CredentialFamily.GOOGLE:
+    # Fork: Google Calendar takes the same typed service account but sits
+    # outside the Google credential family (its accounts are never shared with
+    # Gmail or Drive), so it is named here.
+    if (
+        credential_family_for_source(source) != CredentialFamily.GOOGLE
+        and source != DocumentSource.GOOGLE_CALENDAR
+    ):
         return
     key = credential_json.get(DB_CREDENTIALS_DICT_SERVICE_ACCOUNT_KEY)
     if key is None:

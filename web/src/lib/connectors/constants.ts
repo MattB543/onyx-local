@@ -29,6 +29,7 @@ import {
   SvgGitLab,
   SvgGmail,
   SvgGong,
+  SvgGoogleCalendar,
   SvgGoogleCloud,
   SvgGoogleDrive,
   SvgGoogleSites,
@@ -442,6 +443,12 @@ export const SOURCE_METADATA_MAP: SourceMap = {
     displayName: "Gmail",
     category: SourceCategory.Messaging,
     docs: `${DOCS_ADMINS_PATH}/connectors/official/gmail/overview`,
+  },
+  // Fork: Google Calendar connector.
+  google_calendar: {
+    icon: SvgGoogleCalendar,
+    displayName: "Google Calendar",
+    category: SourceCategory.Messaging,
   },
   drupal_wiki: {
     icon: SvgDrupal,

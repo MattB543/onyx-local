@@ -1,51 +1,8 @@
-import type { GoogleCalendarConfig } from "@/lib/connectors/types";
-import { ValidSources } from "@/lib/connectors/types/source";
-import { useAdminCredentials } from "@/lib/credentials/hooks";
-import type {
-  Credential,
-  GoogleCalendarCredentialJson,
-  GoogleCalendarServiceAccountCredentialJson,
-} from "@/lib/credentials/types";
+import type { Credential } from "@/lib/credentials/types";
 
-// Moved here from app/admin/connectors/[connector]/pages/utils/hooks.ts, which
-// upstream folded into lib/connectors/{hooks,utils}.ts. Kept in this fork-owned
-// file so the Calendar helpers do not sit in upstream modules.
-export const googleCalendarConnectorNameBuilder = (
-  _values: GoogleCalendarConfig
-) => "GoogleCalendarConnector";
-
-export const useGoogleCalendarCredentials = (connector: string) => {
-  // Only the Google Calendar setup reads the admin list; other sources skip it.
-  const { data: credentialsData } = useAdminCredentials({
-    enabled: connector === ValidSources.GoogleCalendar,
-  });
-
-  const googleCalendarPublicCredential:
-    | Credential<GoogleCalendarCredentialJson>
-    | undefined = credentialsData?.find(
-    (credential) =>
-      credential.credential_json?.google_tokens &&
-      credential.admin_public &&
-      credential.source === connector
-  );
-
-  const googleCalendarServiceAccountCredential:
-    | Credential<GoogleCalendarServiceAccountCredentialJson>
-    | undefined = credentialsData?.find(
-    (credential) =>
-      credential.credential_json?.google_service_account_key &&
-      credential.admin_public &&
-      credential.source === connector
-  );
-
-  const liveGoogleCalendarCredential =
-    googleCalendarPublicCredential || googleCalendarServiceAccountCredential;
-
-  return {
-    liveGoogleCalendarCredential,
-  };
-};
-
+// Fork-owned: the Google Calendar connector's OAuth starter, the counterpart
+// of lib/gmail.ts and lib/googleDrive.ts. The service-account path needs no
+// helper: it is a typed account in the connector form (GOOGLE_ACCOUNT_SPEC).
 export const setupGoogleCalendarOAuth = async ({
   isAdmin,
   name,
@@ -76,8 +33,9 @@ export const setupGoogleCalendarOAuth = async ({
     ];
   }
 
-  const credential =
-    (await credentialCreationResponse.json()) as Credential<Record<string, never>>;
+  const credential = (await credentialCreationResponse.json()) as Credential<
+    Record<string, never>
+  >;
 
   const authorizationUrlResponse = await fetch(
     `/api/manage/connector/google-calendar/authorize/${credential.id}`

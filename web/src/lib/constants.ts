@@ -11,14 +11,6 @@ export const DOCS_ADMINS_PATH = `${DOCS_BASE_URL}/admins`;
 export const MCP_INTERNAL_URL =
   process.env.MCP_INTERNAL_URL || "http://127.0.0.1:8090";
 
-export const GMAIL_AUTH_IS_ADMIN_COOKIE_NAME = "gmail_auth_is_admin";
-
-export const GOOGLE_DRIVE_AUTH_IS_ADMIN_COOKIE_NAME =
-  "google_drive_auth_is_admin";
-
-export const GOOGLE_CALENDAR_AUTH_IS_ADMIN_COOKIE_NAME =
-  "google_calendar_auth_is_admin";
-
 // Name of the FastAPI-Users auth cookie. Configurable via env (shared with the
 // backend's AUTH_COOKIE_NAME) so deployments sharing a hostname — e.g. parallel
 // local worktrees on different ports of localhost — keep separate auth cookies.

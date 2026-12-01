@@ -325,7 +325,9 @@ function getStoredAuthMethod(
   // service account, so its keys say which tab the account belongs to.
   if (
     sourceType === ValidSources.GoogleDrive ||
-    sourceType === ValidSources.Gmail
+    sourceType === ValidSources.Gmail ||
+    // Fork: Calendar accounts are stored like Gmail's.
+    sourceType === ValidSources.GoogleCalendar
   ) {
     const kind = googleCredentialKind({ credential_json: credentialJson });
     if (kind === "service_account") return "uploaded";

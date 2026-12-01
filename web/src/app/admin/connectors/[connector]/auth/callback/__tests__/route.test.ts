@@ -20,7 +20,8 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-it.each(["google-drive", "gmail"])(
+// "google-calendar" is the fork connector; it takes the same callback path.
+it.each(["google-drive", "gmail", "google-calendar"])(
   "routes %s callbacks by path when both Google scopes are returned",
   async (connector) => {
     const fetchMock = jest
