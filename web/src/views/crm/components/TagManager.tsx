@@ -154,7 +154,7 @@ export default function TagManager({
           <Popover.Content
             align="start"
             side="bottom"
-            width="xl"
+            width={70}
             sideOffset={8}
           >
             <div className="flex w-full flex-col gap-2 p-1">

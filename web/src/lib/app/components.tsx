@@ -102,7 +102,14 @@ export function FoldableLogo({
       <Logo size={resolvedSize} className={className} />
     ) : (
       <div className={cn("flex items-center", className)}>
-        <Truncated headingH3>{whitelabelName}</Truncated>
+        <OverflowText
+          as="p"
+          textPosition="text-start"
+          font="heading-h3"
+          color="text-05"
+        >
+          {whitelabelName}
+        </OverflowText>
       </div>
     );
   }

@@ -1,5 +1,5 @@
 import { render, screen } from "@tests/setup/test-utils";
-import { RenderType } from "@/app/app/message/messageComponents/interfaces";
+import { RenderType } from "@/app/app/message/messageComponents/types";
 import { CrmToolRenderer } from "@/app/app/message/messageComponents/timeline/renderers/crm/CrmToolRenderer";
 import type {
   CalendarToolPacket,
