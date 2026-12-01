@@ -9,7 +9,7 @@ message parent means a regeneration, which a client can now rule out.
 
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
@@ -44,6 +44,8 @@ class _Msg:
     latest_child_message_id: int | None = None
     preferred_response_id: int | None = None
     chat_session_id: UUID = SESSION_ID
+    # What the question tagged (upstream #17818); load_message_branch reads it.
+    mentions: list[Any] = field(default_factory=list)
 
 
 class _Tree:
@@ -312,3 +314,108 @@ class TestResolveParentMessage:
 
         assert parent.id == 253
         assert history == []
+
+    def test_any_branch_reads_an_off_mainline_parent_without_adopting(self) -> None:
+        # A turn that the server starts on another branch (upstream: a parked
+        # response of a multi-model turn) brings its own ancestry and leaves
+        # the selected branch alone.
+        from onyx.db.chat import load_message_branch
+
+        class _Rows(list[_Msg]):
+            def all(self) -> "list[_Msg]":
+                return self
+
+        tree = _failed_retry_tree()
+        tree.db_session.scalars.return_value = _Rows([tree.by_id[254], tree.by_id[255]])
+        with (
+            _resolving(tree) as adopt,
+            patch("onyx.db.chat.visible_message_ids", return_value=[255, 254, 253]),
+        ):
+            history, parent = load_message_branch(
+                SESSION_ID, 255, tree.db_session, any_branch=True
+            )
+
+        assert parent.id == 255
+        assert [m.id for m in history] == [254, 255]
+        adopt.assert_not_called()
+        assert tree.by_id[254].latest_child_message_id == 256
+
+
+# ---------------------------------------------------------------------------
+# The user's timezone on turns that the server starts
+# ---------------------------------------------------------------------------
+
+
+class _FakeCache:
+    def __init__(self) -> None:
+        self.values: dict[str, bytes] = {}
+
+    def set(self, key: str, value: str, ex: int | None = None) -> None:
+        assert ex and ex > 0
+        self.values[key] = value.encode("utf-8")
+
+    def get(self, key: str) -> bytes | None:
+        return self.values.get(key)
+
+
+class TestChatTimezone:
+    def _request(self, timezone: str | None) -> SendMessageRequest:
+        return SendMessageRequest(
+            message="What is on my calendar tomorrow?",
+            chat_session_id=SESSION_ID,
+            timezone=timezone,
+        )
+
+    def test_a_queued_turn_gets_the_timezone_of_the_last_direct_send(self) -> None:
+        from onyx.chat.process_message import _with_chat_timezone
+
+        cache = cast(Any, _FakeCache())
+        sent = _with_chat_timezone(
+            self._request("America/New_York"), SESSION_ID, False, cache
+        )
+        assert sent.timezone == "America/New_York"
+
+        # The server builds a queued turn's request without one (upstream
+        # #17678), so the system prompt would fall back to server time.
+        queued = _with_chat_timezone(self._request(None), SESSION_ID, True, cache)
+        assert queued.timezone == "America/New_York"
+
+        other_chat = _with_chat_timezone(self._request(None), uuid4(), True, cache)
+        assert other_chat.timezone is None
+
+    def test_a_direct_send_without_a_timezone_keeps_none(self) -> None:
+        from onyx.chat.process_message import _with_chat_timezone
+
+        cache = cast(Any, _FakeCache())
+        _with_chat_timezone(self._request("Europe/Berlin"), SESSION_ID, False, cache)
+        # An API caller that names no timezone is not given the browser's.
+        direct = _with_chat_timezone(self._request(None), SESSION_ID, False, cache)
+        assert direct.timezone is None
+
+    def test_a_cache_failure_never_fails_the_turn(self) -> None:
+        from onyx.chat.process_message import _with_chat_timezone
+
+        cache = MagicMock()
+        cache.get.side_effect = RuntimeError("cache is down")
+        cache.set.side_effect = RuntimeError("cache is down")
+        assert (
+            _with_chat_timezone(self._request(None), SESSION_ID, True, cache).timezone
+            is None
+        )
+        assert (
+            _with_chat_timezone(
+                self._request("Asia/Tokyo"), SESSION_ID, False, cache
+            ).timezone
+            == "Asia/Tokyo"
+        )
+
+    def test_a_mocked_cache_value_is_ignored(self) -> None:
+        from onyx.chat.process_message import _with_chat_timezone
+
+        # Upstream's preparation tests hand in a MagicMock cache.
+        assert (
+            _with_chat_timezone(
+                self._request(None), SESSION_ID, True, MagicMock()
+            ).timezone
+            is None
+        )

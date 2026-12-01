@@ -32,9 +32,9 @@ from sqlalchemy.sql.selectable import CTE, Select
 from onyx.agents.models import (
     CompactionCheckpoint,
     ExecutionStatus,
-    RunFailure,
     InputSource,
     MessageDelivery,
+    RunFailure,
     RunFailureKind,
     RunStatus,
 )
@@ -69,6 +69,7 @@ from onyx.db.enums import (
     record_mode_persists_content,
 )
 from onyx.db.models import (
+    AcceptedChatInput,
     ChatInput,
     ChatMessage,
     ChatMessage__SearchDoc,
@@ -111,10 +112,17 @@ from onyx.tools.constants import (
     IMAGE_GENERATION_TOOL_ID,
     PYTHON_TOOL_ID,
 )
-from onyx.tools.models import FileReadResult, LlmPythonExecutionResult
+from onyx.tools.models import (
+    ChatToolSelection,
+    FileReaderArguments,
+    FileReadResult,
+    LlmPythonExecutionResult,
+)
 from onyx.tools.tool_implementations.code_mode.models import CodeModeExecutionResult
-from onyx.tools.tool_implementations.images.models import FinalImageGenerationResponse
-from onyx.tools.models import ChatToolSelection
+from onyx.tools.tool_implementations.images.models import (
+    FinalImageGenerationResponse,
+    ImageGenerationArguments,
+)
 from onyx.utils.logger import setup_logger
 from onyx.utils.postgres_sanitization import sanitize_string
 
@@ -1922,22 +1930,22 @@ def _loads_json(text: str | None) -> Any:
         return None
 
 
-def _reference_image_ids_field() -> str:
-    # Local import: the tool module pulls in the LLM stack.
-    from onyx.tools.tool_implementations.images.image_generation_tool import (
-        REFERENCE_IMAGE_FILE_IDS_FIELD,
-    )
+def _argument_field(arguments: type[BaseModel], name: str) -> str:
+    """The name of an argument that a tool's saved calls carry. Upstream
+    generates each tool's schema from its arguments model (#17831-#17833), so
+    the model is where a rename shows; one must fail loudly here, because a
+    branch would otherwise keep pointing at the source chat's file."""
+    if name not in arguments.model_fields:
+        raise RuntimeError(f"{arguments.__name__} has no argument {name!r}")
+    return name
 
-    return REFERENCE_IMAGE_FILE_IDS_FIELD
+
+def _reference_image_ids_field() -> str:
+    return _argument_field(ImageGenerationArguments, "reference_image_file_ids")
 
 
 def _file_reader_id_field() -> str:
-    # Local import: the tool module pulls in the LLM stack.
-    from onyx.tools.tool_implementations.file_reader.file_reader_tool import (
-        FILE_ID_FIELD,
-    )
-
-    return FILE_ID_FIELD
+    return _argument_field(FileReaderArguments, "file_id")
 
 
 class _ForkFileRemap:
@@ -2459,6 +2467,8 @@ def _clone_tool_call(
         turn_number=tool_call.turn_number,
         tab_index=tool_call.tab_index,
         tool_id=tool_call.tool_id,
+        # The name the call's card shows on a reload (upstream #17663).
+        display_name=tool_call.display_name,
         tool_call_id=tool_call.tool_call_id,
         reasoning_tokens=remap.text(tool_call.reasoning_tokens),
         tool_call_arguments=remap.tool_arguments(
@@ -2508,6 +2518,30 @@ def _clone_tool_call(
     return doc_ids
 
 
+def _fork_accepted_inputs(
+    inputs: list[AcceptedChatInput] | None,
+    remap: "_ForkFileRemap",
+    message_ids: dict[int, int],
+) -> list[AcceptedChatInput]:
+    """The messages a model generation accepted, as its copy in a branch keeps
+    them. An input's own id is not a chat message id and stays. The run that
+    sent an agent result is named by its response's message id, which is
+    mapped when that response is already copied (see `_copy_fork_path` for the
+    runs that are copied later)."""
+    return [
+        accepted.model_copy(
+            update={
+                "content": remap.text(accepted.content) or "",
+                "source_run_id": _fork_runtime_message_id(
+                    accepted.source_run_id, message_ids
+                )
+                or accepted.source_run_id,
+            }
+        )
+        for accepted in inputs or []
+    ]
+
+
 def _clone_response_record(
     db_session: Session,
     src: ChatMessage,
@@ -2554,6 +2588,10 @@ def _clone_response_record(
                 message=remap.assistant_message(
                     item.message, new_item_id, call_kinds.get(item.step_index, {})
                 ),
+                # A message that was sent into the running response is saved
+                # only here (upstream #17678), so the branch needs it both to
+                # show it and to rebuild the model's history.
+                inputs=_fork_accepted_inputs(item.inputs, remap, message_ids),
                 generation_status=_fork_execution_status(item.generation_status),
                 is_answer=item.is_answer,
                 # Sources are named by document id, which a copy keeps.
@@ -2875,9 +2913,31 @@ def fork_chat_session(
     ):
         persona_id = source.persona_id
 
+    # The saved tools and search filters (upstream #17675): the composer shows
+    # them and every turn that the server starts uses them, so a branch of a
+    # restricted chat must start with the same restrictions. Tool ids belong
+    # to the source's agent; when the branch falls back to the default agent
+    # it keeps only the search filters.
+    tool_selection = source.tool_selection
+    if (
+        tool_selection is not None
+        and source.persona_id is not None
+        and persona_id != source.persona_id
+    ):
+        tool_selection = ChatToolSelection(
+            internal_search_filters=tool_selection.internal_search_filters
+        )
+
+    # Not copied, on purpose: the source's pending input (`chat_input`: queued
+    # or interrupting messages and agent results), `queue_paused_at`, and
+    # approval requests. A queued message is work the user queued for the
+    # source chat; copied, it would start a turn in the branch that nobody
+    # asked for there. An approval request belongs to a suspended response,
+    # which is a failed response in the branch (`_fork_response_outcome`).
     new_session = ChatSession(
         user_id=user.id,
         persona_id=persona_id,
+        tool_selection=tool_selection,
         description=_fork_title(source.description),
         llm_override=source.llm_override,
         prompt_override=source.prompt_override,
@@ -3024,6 +3084,13 @@ def _copy_fork_path(
             token_count=src.token_count,
             message_type=src.message_type,
             files=copied_files_by_message[src.id],
+            # What the question tagged with `@` and the `<skill>` message each
+            # pick gave the model (upstream #17817/#17818); both are part of
+            # the conversation that the next turn's history is built from.
+            # `skill_messages` is a deferred column, read only for a message
+            # that picked something (as `load_message_branch` does).
+            mentions=list(src.mentions or []),
+            skill_messages=list(src.skill_messages or []) if src.mentions else [],
             error=src.error,
             reasoning_tokens=remap.text(src.reasoning_tokens),
             db_session=db_session,
@@ -3106,6 +3173,7 @@ def _copy_fork_path(
     # A child run's sources are saved on the response of the root chat that
     # the run belongs to, and were cloned with it (same `doc_map`), so the
     # ids that this returns need no further link.
+    path_message_ids = list(message_ids.values())
     _copy_fork_child_runs(
         db_session=db_session,
         user=user,
@@ -3118,6 +3186,31 @@ def _copy_fork_path(
         tool_call_ids=tool_call_ids,
     )
     db_session.flush()
+    if child_runs and path_message_ids:
+        # An agent result that a path response accepted names the child run
+        # that sent it. The child runs were copied after the path, so point
+        # those inputs at the copies now.
+        for item in db_session.scalars(
+            select(ChatResponseItem).where(
+                ChatResponseItem.chat_message_id.in_(path_message_ids)
+            )
+        ).all():
+            if not item.inputs:
+                continue
+            remapped = [
+                accepted.model_copy(
+                    update={
+                        "source_run_id": _fork_runtime_message_id(
+                            accepted.source_run_id, message_ids
+                        )
+                        or accepted.source_run_id
+                    }
+                )
+                for accepted in item.inputs
+            ]
+            if remapped != item.inputs:
+                item.inputs = remapped
+        db_session.flush()
 
 
 def get_fork_origin_for_owner(

@@ -243,6 +243,41 @@ def _check_regenerate_flag(request: SendMessageRequest, parent: ChatMessage) -> 
         )
 
 
+# Fork: how long a chat remembers the timezone of its last direct send.
+_CHAT_TIMEZONE_TTL_S = 7 * 24 * 60 * 60
+
+
+def _with_chat_timezone(
+    request: SendMessageRequest,
+    chat_session_id: UUID,
+    server_started: bool,
+    cache: CacheBackend,
+) -> SendMessageRequest:
+    """Fork: give a turn that the server starts the user's timezone.
+
+    The browser sends its IANA timezone with every message (the system
+    prompt's date line and the calendar-tool instruction use it). A turn that
+    the server starts, such as a queued message (upstream #17678), has no
+    request from the browser, so the chat remembers the timezone of its last
+    direct send. Best effort: a cache failure leaves the turn without one, as
+    for an API caller that sends none."""
+    key = f"chat_timezone:{chat_session_id}"
+    try:
+        if not server_started:
+            if request.timezone:
+                cache.set(key, request.timezone, ex=_CHAT_TIMEZONE_TTL_S)
+            return request
+        if request.timezone is not None:
+            return request
+        remembered = cache.get(key)
+        if not isinstance(remembered, bytes) or not remembered:
+            return request
+        return request.model_copy(update={"timezone": remembered.decode("utf-8")})
+    except Exception:
+        logger.warning("Could not read or save the chat's timezone", exc_info=True)
+        return request
+
+
 def _load_session(
     request: SendMessageRequest, user: User, db_session: Session
 ) -> ChatSession:
@@ -423,6 +458,9 @@ def prepare_chat_turn(
                 else _promote_index_for_later_files(
                     new_msg_req, chat_session, user, db_session
                 )
+            )
+            new_msg_req = _with_chat_timezone(
+                new_msg_req, chat_session.id, server_started, get_cache_backend()
             )
             parked_response_id = (
                 resumed_response_id

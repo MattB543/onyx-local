@@ -23,6 +23,7 @@ prompt is built from them.
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from io import BytesIO
 from types import SimpleNamespace
 from typing import IO, Any
@@ -37,14 +38,24 @@ from sqlalchemy.sql.elements import BinaryExpression
 from sqlalchemy.sql.selectable import CTE
 
 from onyx.access.access import _user_can_access_chat_image_gen_file
-from onyx.agents.models import ExecutionStatus, RunFailureKind, RunStatus
+from onyx.agents.models import (
+    ExecutionStatus,
+    InputSource,
+    MessageDelivery,
+    RunFailureKind,
+    RunStatus,
+)
+from onyx.chat.mention_models import PickedSkillMessage, RecordedSkillMention
 from onyx.configs.constants import FileOrigin, MessageType
+from onyx.context.search.models import BaseFilters
 from onyx.db import chat as chat_db
 from onyx.db.chat import (
     ForkResult,
     _copied_descriptors,
     _delete_copied_files,
+    _fork_accepted_inputs,
     _fork_runtime_message_id,
+    _ForkFileRemap,
     delete_messages_and_files_from_chat_session,
     fork_chat_session,
 )
@@ -52,6 +63,8 @@ from onyx.db.chat_response import read_response_steps
 from onyx.db.enums import ChatSessionSharedStatus
 from onyx.db.file_record import FileRecordNotFoundError
 from onyx.db.models import (
+    AcceptedChatInput,
+    ChatInput,
     ChatMessage,
     ChatResponseCheckpoint,
     ChatResponseItem,
@@ -77,6 +90,7 @@ from onyx.tools.constants import (
     PYTHON_TOOL_ID,
 )
 from onyx.tools.models import (
+    ChatToolSelection,
     FileReadResult,
     GeneratedImage,
     LlmPythonExecutionResult,
@@ -1848,3 +1862,134 @@ def test_child_agent_runs_are_copied_into_child_sessions_of_the_branch() -> None
         )
         == 6
     )
+
+
+# ---------------------------------------------------------------------------
+# What upstream's pending-message and tool-selection work saves (#17663,
+# #17675, #17678, #17817): a branch carries the conversation's part of it and
+# leaves the source's pending work behind.
+# ---------------------------------------------------------------------------
+
+
+def _restricted_selection() -> ChatToolSelection:
+    return ChatToolSelection(
+        allowed_tool_ids=[_TEXT_TOOL],
+        preferred_tool_id=_TEXT_TOOL,
+        internal_search_filters=BaseFilters(document_set=["Board papers"]),
+    )
+
+
+def test_branch_carries_the_saved_selection_and_the_accepted_input() -> None:
+    chat = _Chat()
+    chat.source.tool_selection = _restricted_selection()
+    chat.source.queue_paused_at = datetime.now(timezone.utc)
+
+    version_id = uuid4()
+    question = chat.user("Summarize the minutes @brief")
+    question.mentions = [RecordedSkillMention(name="brief", version_id=version_id)]
+    question.skill_messages = [
+        PickedSkillMessage(
+            version_id=version_id, content="<skill>Be brief.</skill>", token_count=4
+        )
+    ]
+    answer = chat.assistant("Summary, with the risks.")
+    answer.response_status = RunStatus.COMPLETE
+    lookup = ModelToolCall(id="call_1", name="lookup", arguments={})
+    _saved_step(chat, answer, 0, calls=[lookup])
+    last_step = _saved_step(chat, answer, 1, text=answer.message, is_answer=True)
+    # Sent while the response ran: upstream saves such a message only on the
+    # generation that read it, never as a chat message row.
+    sent_id = str(uuid4())
+    last_step.inputs = [
+        AcceptedChatInput(
+            id=sent_id, source=InputSource.HUMAN, content="Also list the risks."
+        )
+    ]
+    saved_call = _saved_call(chat, answer, lookup, _TEXT_TOOL, content="minutes")
+    saved_call.display_name = "Team lookup"
+    # Queued for the source chat, not accepted by any turn yet.
+    chat.db.add(
+        ChatInput(
+            recipient_session_id=chat.source.id,
+            message_id=str(uuid4()),
+            source=InputSource.HUMAN,
+            delivery=MessageDelivery.QUEUE,
+            content="Then draft the reply.",
+        )
+    )
+
+    branch = chat.fork(answer).chat_session
+
+    # A branch of a restricted chat starts with the same tools and filters.
+    assert branch.tool_selection == _restricted_selection()
+    assert branch.queue_paused_at is None
+
+    question_copy = _copy_of(chat, branch, question)
+    assert question_copy.mentions == question.mentions
+    assert question_copy.skill_messages == question.skill_messages
+
+    answer_copy = _copy_of(chat, branch, answer)
+    first_item, last_item = sorted(
+        answer_copy.response_items, key=lambda item: item.step_index
+    )
+    assert first_item.inputs == []
+    (accepted,) = last_item.inputs
+    assert (accepted.id, accepted.source, accepted.content) == (
+        sent_id,
+        InputSource.HUMAN,
+        "Also list the risks.",
+    )
+    (call_copy,) = answer_copy.tool_calls
+    assert call_copy.display_name == "Team lookup"
+
+    # Upstream's reader, which replay and the next prompt use, returns the
+    # sent message with the generation that read it.
+    steps = read_response_steps(answer_copy)
+    assert [message.text for message in steps[1].input_messages] == [
+        "Also list the risks."
+    ]
+
+    # The queued message stays with the source: the branch has no pending work.
+    assert [
+        row.recipient_session_id for row in chat.db.rows if isinstance(row, ChatInput)
+    ] == [chat.source.id]
+
+
+def test_branch_on_the_default_agent_keeps_only_the_search_filters() -> None:
+    chat = _Chat()
+    chat.source.persona_id = 7
+    chat.source.tool_selection = _restricted_selection()
+    chat.user("Hello")
+    answer = chat.assistant("Hi.")
+
+    # The owner lost access to the source's agent, so the branch uses the
+    # default one. Its tool ids are another agent's; the filters still apply.
+    with patch("onyx.db.chat.user_can_access_persona", return_value=False):
+        branch = chat.fork(answer).chat_session
+
+    assert branch.persona_id != 7
+    assert branch.tool_selection == ChatToolSelection(
+        internal_search_filters=BaseFilters(document_set=["Board papers"])
+    )
+
+
+def test_agent_result_input_names_the_copied_child_run() -> None:
+    inputs = [
+        AcceptedChatInput(
+            id="result-1",
+            source=InputSource.AGENT_RESULT,
+            source_run_id="41",
+            content="Background agent result",
+        ),
+        AcceptedChatInput(id="sent-1", source=InputSource.HUMAN, content="Thanks"),
+    ]
+    remap = _ForkFileRemap({})
+
+    copied = _fork_accepted_inputs(inputs, remap, {41: 410})
+    assert [accepted.id for accepted in copied] == ["result-1", "sent-1"]
+    assert [accepted.source_run_id for accepted in copied] == ["410", None]
+
+    # A child run that is not copied (yet) keeps its name; a response saved
+    # without inputs copies as none.
+    assert _fork_accepted_inputs(inputs, remap, {})[0].source_run_id == "41"
+    assert _fork_accepted_inputs(None, remap, {41: 410}) == []
