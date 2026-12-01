@@ -14,13 +14,17 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from onyx.tools.constants import CODE_MODE_TOOL_NAME, WAIT_CODE_TOOL_NAME
+from onyx.llm.model_capabilities import ToolFamily
 from onyx.tools.interface import Tool
 from onyx.tools.models import CodeModeExposure
 from onyx.tools.tool_implementations.calendar.search_calendar_tool import (
     SearchCalendarTool,
 )
 from onyx.tools.tool_implementations.code_mode.code_mode_tool import with_code_mode
+from onyx.tools.tool_implementations.code_mode.shapes import (
+    CODE_MODE_SHAPES,
+    CodeModeShape,
+)
 from onyx.tools.tool_implementations.crm.crm_create_tool import CrmCreateTool
 from onyx.tools.tool_implementations.crm.crm_get_tool import CrmGetTool
 from onyx.tools.tool_implementations.crm.crm_list_tool import CrmListTool
@@ -110,28 +114,39 @@ def test_no_fork_tool_asks_for_approval_and_names_are_unchanged(
         assert agent_tool.definition == tool.tool_definition()
 
 
-def test_code_mode_alone_changes_nothing_for_fork_tools(db_session: Session) -> None:
+# Upstream names the code mode tools per model family (#18574); the fork
+# tools must behave the same under each.
+SHAPES = [CODE_MODE_SHAPES[family] for family in ToolFamily]
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_code_mode_alone_changes_nothing_for_fork_tools(
+    db_session: Session, shape: CodeModeShape
+) -> None:
     tools = _fork_tools(db_session)
 
-    offered, cells = with_code_mode(tools)
+    offered, cells = with_code_mode(tools, shape)
 
     # No tool became a function of a program, so there is no `execute_code`.
     assert offered == tools
     assert cells is None
 
 
-def test_fork_tools_stay_beside_execute_code(db_session: Session) -> None:
+@pytest.mark.parametrize("shape", SHAPES)
+def test_fork_tools_stay_beside_execute_code(
+    db_session: Session, shape: CodeModeShape
+) -> None:
     fork_tools = _fork_tools(db_session)
     memory = MemoryTool(tool_id=8, llm=MagicMock())
 
-    offered, cells = with_code_mode([*fork_tools, memory])
+    offered, cells = with_code_mode([*fork_tools, memory], shape)
 
     assert cells is not None
     names = [tool.name for tool in offered]
     assert names == [
         *(tool.name for tool in fork_tools),
-        CODE_MODE_TOOL_NAME,
-        WAIT_CODE_TOOL_NAME,
+        shape.run_name,
+        shape.wait_name,
     ]
     # Only upstream's tool became a function of the program.
     functions = [inner for tool in offered for inner in tool.inner_tools]

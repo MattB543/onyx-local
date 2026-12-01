@@ -111,7 +111,8 @@ def _prepared(
             result=result,
             step_results=step_results,
         ),
-        code_mode=False,
+        shell_name="exec_command",
+        code_mode_run_name=None,
     )
 
 

@@ -114,7 +114,9 @@ def test_raw_text_upload_without_stored_count_is_estimated_from_its_text() -> No
             "onyx.chat.files.extract_file_text",
             side_effect=_extract_file_text_side_effect,
         ),
-        patch("onyx.chat.files.store_plaintext"),
+        # Upstream moved the plaintext cache helper to the file store module.
+        patch("onyx.file_store.utils.get_default_file_store", return_value=file_store),
+        patch("onyx.file_store.utils.store_plaintext"),
         patch(
             "onyx.chat.files.build_text_token_estimator",
             side_effect=_build_estimator,
@@ -147,7 +149,7 @@ def test_load_chat_file_keeps_count_when_estimator_fails() -> None:
     def _broken_estimator(_text: str) -> int:
         raise RuntimeError("tokenizer unavailable")
 
-    with patch("onyx.chat.files._get_or_extract_plaintext", return_value="hello world"):
+    with patch("onyx.chat.files.get_or_extract_plaintext", return_value="hello world"):
         loaded_file = _load_chat_file(
             {"id": "raw-file-1", "type": ChatFileType.PLAIN_TEXT, "name": "note.txt"},
             0,

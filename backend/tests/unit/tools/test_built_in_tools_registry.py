@@ -5,8 +5,10 @@ The fork adds six CRM tools plus a Google Calendar search tool on top of
 upstream. A future upstream sync could silently drop one of these from
 ``built_in_tools.py`` (e.g. by reverting a manually-blended import block).
 This test fails loudly if any custom tool disappears from either the
-``BUILT_IN_TOOL_MAP`` (in-code-id -> class) or the ``TOOL_NAME_TO_CLASS``
-(LLM-facing-name -> class) registries.
+``BUILT_IN_TOOL_MAP`` (in-code-id -> class) registry, or stops being
+reachable by the name the LLM calls it by. (Upstream removed its
+``TOOL_NAME_TO_CLASS`` map when tool names became per model family; the fork
+tools have one name each, their class's ``NAME``.)
 
 It also pins the full expected set: upstream's built-in tools beside the
 fork's (upstream removed its CodingAgentTool in #18174).
@@ -14,7 +16,6 @@ fork's (upstream removed its CodingAgentTool in #18174).
 
 from onyx.tools.built_in_tools import (
     BUILT_IN_TOOL_MAP,
-    TOOL_NAME_TO_CLASS,
     get_built_in_tool_by_id,
     get_built_in_tool_ids,
 )
@@ -66,32 +67,32 @@ def test_search_calendar_tool_registered_by_in_code_id() -> None:
     assert get_built_in_tool_by_id(in_code_id) is SearchCalendarTool
 
 
-def test_custom_fork_tools_present_in_name_to_class_map() -> None:
+def test_custom_fork_tools_are_reachable_by_their_llm_facing_name() -> None:
     """Every custom tool is reachable via its LLM-facing name as well.
 
-    TOOL_NAME_TO_CLASS maps the name the LLM uses (e.g. ``crm_search``) to
-    the tool class. If a custom tool were dropped from BUILT_IN_TOOL_MAP it
-    would also vanish here, so this is an independent check on the same guard.
+    The name the LLM uses (e.g. ``crm_search``) is the class's ``NAME``. If a
+    custom tool were dropped from BUILT_IN_TOOL_MAP it would also vanish here,
+    so this is an independent check on the same guard.
     """
-    registered_classes = set(TOOL_NAME_TO_CLASS.values())
-    for tool_cls in CUSTOM_FORK_TOOLS:
-        assert tool_cls in registered_classes, (
-            f"{tool_cls.__name__} missing from TOOL_NAME_TO_CLASS"
-        )
+    name_to_class = {
+        tool_cls.NAME: tool_cls
+        for tool_cls in BUILT_IN_TOOL_MAP.values()
+        if tool_cls in CUSTOM_FORK_TOOLS
+    }
 
-    # Spot-check that the LLM-facing names resolve back to the right classes.
-    assert TOOL_NAME_TO_CLASS[CrmSearchTool.NAME] is CrmSearchTool
-    assert TOOL_NAME_TO_CLASS[CrmCreateTool.NAME] is CrmCreateTool
-    assert TOOL_NAME_TO_CLASS[CrmUpdateTool.NAME] is CrmUpdateTool
-    assert TOOL_NAME_TO_CLASS[CrmLogInteractionTool.NAME] is CrmLogInteractionTool
-    assert TOOL_NAME_TO_CLASS[CrmListTool.NAME] is CrmListTool
-    assert TOOL_NAME_TO_CLASS[CrmGetTool.NAME] is CrmGetTool
-    assert TOOL_NAME_TO_CLASS[SearchCalendarTool.NAME] is SearchCalendarTool
+    assert name_to_class[CrmSearchTool.NAME] is CrmSearchTool
+    assert name_to_class[CrmCreateTool.NAME] is CrmCreateTool
+    assert name_to_class[CrmUpdateTool.NAME] is CrmUpdateTool
+    assert name_to_class[CrmLogInteractionTool.NAME] is CrmLogInteractionTool
+    assert name_to_class[CrmListTool.NAME] is CrmListTool
+    assert name_to_class[CrmGetTool.NAME] is CrmGetTool
+    assert name_to_class[SearchCalendarTool.NAME] is SearchCalendarTool
+    assert len(name_to_class) == len(CUSTOM_FORK_TOOLS)
 
 
 def test_crm_tool_names_are_unique_and_expected() -> None:
     """Guard against two CRM tools colliding on the same LLM-facing name,
-    which would silently overwrite one in TOOL_NAME_TO_CLASS."""
+    which would make one of them unreachable."""
     names = [tool_cls.NAME for tool_cls in CUSTOM_FORK_TOOLS]
     assert len(names) == len(set(names)), f"duplicate tool names: {names}"
     assert set(names) == {

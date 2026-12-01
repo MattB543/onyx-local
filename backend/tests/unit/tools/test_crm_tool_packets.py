@@ -35,7 +35,7 @@ from onyx.server.query_and_chat.streaming_models import (
     CrmUpdateToolStart,
     SectionEnd,
 )
-from onyx.tools.constants import CITEABLE_TOOLS_NAMES
+from onyx.chat.citation_utils import CITEABLE_TOOLS_NAMES
 from onyx.tools.interface import Tool
 from onyx.tools.models import ToolCallException
 from onyx.tools.tool_implementations.crm.crm_create_tool import CrmCreateTool
