@@ -53,3 +53,13 @@ test("a new account gets the realm, and the connector config does not", () => {
     )
   ).toEqual({ content_type: "articles" });
 });
+
+test("Google sources, fork Calendar included, set accounts up their own way", () => {
+  for (const source of [
+    ValidSources.GoogleDrive,
+    ValidSources.Gmail,
+    ValidSources.GoogleCalendar,
+  ]) {
+    expect(typedAccountSpec(source)).toBeNull();
+  }
+});

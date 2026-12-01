@@ -37,6 +37,8 @@ export type NewAccountSchema = ReturnType<typeof createValidationSchema>;
 const OWN_ACCOUNT_SETUP: ReadonlySet<ValidSources> = new Set([
   ValidSources.GoogleDrive,
   ValidSources.Gmail,
+  // Fork connector: OAuth app JSON or service-account key upload, like Gmail.
+  ValidSources.GoogleCalendar,
 ]);
 
 /**
