@@ -1493,3 +1493,120 @@ conflict density is low (144 conflicted files over the whole range).
   Connector trims a new-account password with leading/trailing spaces (`newAccount.ts:137`);
   the credential editor rejects a new password that looks like a mask, e.g. `Mail...2026`
   (`server/documents/credential.py:470`).
+
+## Batch 6 — e725afa830 (2026-11-30, 30 commits, 1015→985 behind; ~70 min merge)
+
+- Merge commit d2bb39f2a8; follow-ups 6812d6e615, 36c806b623, c324ab8633, b5c3f275f7,
+  cf4e43ba6c. **The merge commit alone does not build** — the fork tools move to the new
+  tool interface in 36c806b623. Isolated batch for upstream's chat runtime rework (#16880
+  shared runtime, #16768 checkpoints, #16769 stream delivery, #16770/#16773 session
+  readiness).
+- Conflicts: 24 (as probed).
+  - ACCEPT DELETE: `chat/llm_loop.py` (`timezone` now flows `ChatTurnSetup.new_msg_req` →
+    `ChatAgent` → `build_chat_prompt`), `test_chat_utils.py` (3 fork raw-upload tests moved
+    to `test_raw_upload_token_counts.py`).
+  - TAKE THEIRS + port: `chat/process_message.py` ("Index for later" promotion, `regenerate`
+    flag check, raw-upload token counts; **fork error boundary and empty-answer fallback
+    RETIRED** — upstream's `save_chat_response_to_db` saves an empty/failed answer over the
+    placeholder and `ChatTurnExecution` always publishes an error or stop),
+    `useChatSessionController.ts` (store-read chat state for the opened chat, load
+    generation guard, body-read failure handling, queued pager write), `AppPage.tsx`
+    (+ `onBranch`), `test_multi_model_streaming.py`, `useChatSessionStore.ts`,
+    `packetProcessor.ts`, `usePacedTurnGroups.ts`, `providers.test.tsx`.
+  - Blends: `chat/files.py` (upstream `load_chat_files(inputs)`; fork
+    `add_raw_upload_token_counts` on the request thread), `prompt_utils.py` (`timezone` in
+    `build_chat_prompt`; `CRM_GUIDANCE` + calendar instruction), `db/chat.py`,
+    `multi_llm.py` (fork `_run_attempts` / `_call_litellm(opts, max_tokens_arg)` with
+    upstream's typed signatures), `session_loading.py` (7 CRM/Calendar replay branches kept
+    for pre-runtime chats, now on `turn_tool_packets`), `tool_constructor.py` (7 fork tools
+    built without `emitter`), `useChatController.ts` (upstream ownership/settle model; fork
+    branch, prefill, raw uploads, index-for-later, branch-selection queue, failed-retry
+    continuation, `regenerate`, `modelDisplayName` kept; fork `stopRequestedSends`,
+    `resolveStreamEnd`, `shouldKeepConsuming` RETIRED), `ChatUI.tsx` (upstream inline
+    errors; fork branch action, branch-origin row, failed-retry pager beside the inline
+    error), `useTypewriter.ts` + `MessageTextRenderer.tsx` (upstream `visiblePrefixLength`
+    then fork `flush`), `WelcomeMessage.tsx`, `MultiModelResponseView.tsx`,
+    `Attachment.tsx`, `Resubmit.tsx`.
+- Out-of-marker fixes:
+  - 36c806b623 — six CRM tools + `search_calendar` moved to
+    `_run(invocation, context) -> ToolResult`; `chat/renderer.py` builds their start/delta
+    packets from the result text, live and on reload, errors included. 9 test files
+    migrated; new `tests/unit/tools/payload_tool_harness.py`.
+  - c324ab8633 — `timezone` in `ChatAgent`, `ChatFeatureState`, restoration;
+    `process_email_crm.py` moved from the removed `ChatStateContainer` to `response_future`;
+    fork route guard is `is_chat_session_processing`; Onyx's own `LLMTimeoutError` no longer
+    echoes its text (closes batch-2 follow-up 5).
+  - b5c3f275f7 — legacy `refresh-components/texts/Text.tsx` + `Truncated.tsx` RESTORED
+    (upstream #16820/#16821 deleted both with no conflict; 19 fork files import them);
+    `streamEnd.ts` trimmed; fork controller tests rewritten for settle.
+  - 6812d6e615 — alembic merge `cba8ff31642b` (3e30a81ec3bd + 52ac978ef538).
+  - cf4e43ba6c — ty baseline: 9 entries the gate reported gone.
+- `fork_chat_session` now also copies `response_status` / `response_failure`, every
+  `chat_response_item` (ids `"<msg>:<step>"` remapped), `ToolCall.operation_status` and
+  `result` (result id, typed image / python / file-reader details remapped to copied
+  files), summary cutoffs of any runtime id form, child-agent sessions with their runs.
+  NOT copied on purpose: `chat_response_checkpoint` (bound to the source response id and a
+  history digest; an unfinished response becomes a failed one in the branch), child-agent
+  summaries (runtime re-compacts). Closes the batch-4/5 carry-over.
+- Fork chat behaviours after the rework: answer-persistence fallback 393aa6252b RETIRED
+  (upstream provides); ea43da2c05 RETIRED; e25eba2814 mostly retired, three parts ported
+  (global multi-model error routing, cut-short refresh, keeping the saved user node);
+  20aa368924 + cffc0d3bc0 PORTED; LLM error texts KEPT; timezone + CRM_GUIDANCE PORTED;
+  fork tools + replay PORTED; raw uploads PORTED; chat fork PORTED; headless email→CRM +
+  weekly summary PORTED (traced, not executed); multi_llm KEPT; branch UI / raw uploads /
+  CRM + Calendar packets / idle-chat eviction KEPT.
+- Least sure: child-agent session copy tested against the fake DB only (real FK order
+  `invoking_tool_call_id` / `spawned_by_message_id` never ran on Postgres); a stream that
+  closes without a STOP now waits for the server to go idle and loads the saved answer
+  (partial text frozen until then); fork tools return no typed `details`, so a reload shows
+  the compacted payload where pre-runtime rows show the full one; "Index for later"
+  promotion runs after `verify_user_files` now; integration `test_chat_fork.py` rewritten
+  blind.
+- New upstream patterns:
+  - **Tools no longer emit packets.** Every fork tool needs a branch in `chat/renderer.py`;
+    a typed `details` class would also need `StoredToolResult` and
+    `CHECKPOINT_PAYLOAD_TYPES`.
+  - Runtime ids embed message ids; anything that copies chat rows must remap them.
+  - Upstream unit tests patch `_load_session` and `load_chat_files` with fixed signatures —
+    fork additions must not change them.
+  - Upstream can delete a shared component the fork still imports with no conflict; tsc is
+    the only signal.
+  - `settleChatSession` makes server history the truth after any abnormal end; fork client
+    tests must mock `@/lib/chat/sessionReadiness`.
+  - i18n key `streamError.endedUnexpectedly.text` is now unused in 9 catalogs (left).
+- Verification (agent): ruff clean; ty gate PASS (69/112, none new); pytest 5015 passed / 5
+  failed, all environmental (3 × `test_feature_restoration.py` — `load_settings()` takes
+  ~8 s without Redis, tests wait 5 s; the known Windows csv test, moved to
+  `test_chat_response.py`; crawler body-bounds); `test_chat_fork_files.py` 32/32;
+  `get_application()` + `check_router_auth` 640 routes (650 with the license opt-out +
+  custom jobs); alembic single head `cba8ff31642b`; tsc 0; jest 156 suites 1519 passed / 36
+  failed in two upstream suites that pass alone (85/85); oxlint 2 known fork a11y errors.
+  NOT RUN: integration `test_chat_fork.py`, `external_dependency_unit/crm`, next build,
+  oxfmt, full unit suite, browser checks.
+- DEPLOY FLAGS: **upstream requires draining every old-runtime chat writer before this
+  build takes traffic — stop the API server AND the Celery workers (email→CRM runs chat
+  turns in a worker) before starting the new build; no rolling restart.** Migrations
+  3e30a81ec3bd (`tool_call__search_doc.position`), merge cba8ff31642b. Python: joserfc
+  1.7.6. Compose: new optional `webhook_server` service behind profile `webhook` in
+  `docker-compose.prod.yml` (tunnel compose unaffected). Chat execution and response-wait
+  limits fixed at 3,600 s. New endpoint `GET /chat/chat-session/{id}/status`. User-visible:
+  answers keep running and saving after the browser disconnects; errors show inline with
+  partial output; Stop waits for the server; a branch is refused for the whole turn, not
+  only while streaming.
+- Codex review (astra high, strict brief): **PASS**, one SHOULD-FIX, fixed in
+  380c858982: all seven fork tools streamed their result twice live (the runtime publishes a
+  result as an update, then as the completion; the generic fallback in
+  `ToolRenderer.update` emitted a `custom_tool_delta` with no start). `PAYLOAD_TOOL_PACKETS`
+  names are excluded from the fallback; `payload_tool_harness.render_tool_call` now runs
+  start + update + complete (6 tests fail without the fix; tools + chat suites 932 passed
+  with it). Verified by Codex: all seven tools bind, get db/actor context, return the same
+  compact JSON to the model, errors reach model and card without ending the turn, both
+  replay paths; email→CRM drains the generator and reads answer + tool calls from
+  `response_future` with no request/SSE reader (151 custom-job tests; live Celery NOT
+  verified); empty answer / model failure / tool error / Stop / reader disconnect all save
+  and release admission; branch copies preserve response steps, tool results, ordered
+  search docs, citations, files; **completed responses delete their checkpoints, so not
+  copying `chat_response_checkpoint` is safe**; active turns block branching (63 tests);
+  timezone on fresh and restored prompts; quota/capacity/access/timeout texts; 653
+  MIT-mode routes; 540 revisions, single head; 9 catalogs × 7,275 keys. Pre-existing at
+  both tips (not this batch): numbered CRM citations have no document mapping.
