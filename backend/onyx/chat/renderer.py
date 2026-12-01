@@ -704,6 +704,9 @@ class ToolRenderer:
             OpenURLTool.NAME,
             ImageGenerationTool.NAME,
             MemoryTool.NAME,
+            # Fork: CRM and Calendar Search show their result once, as the
+            # tool's own delta in `complete`.
+            *PAYLOAD_TOOL_PACKETS,
         }:
             objects.append(
                 packets.CustomToolDelta(

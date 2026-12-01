@@ -83,8 +83,20 @@ def render_tool_call(
     arguments: dict[str, Any] | None = None,
     placement: Placement = DEFAULT_PLACEMENT,
 ) -> list[Packet]:
-    """Every packet of one finished call: start, result delta, section end."""
-    return _without_debug(_renderer(tool, arguments, placement).complete(result))
+    """Every packet of one finished call: start, result delta, section end.
+
+    The runtime publishes a result twice: as an update that carries its text
+    (empty for an error), then as the completion. Both run here, so a payload
+    tool that also showed its result as a generic delta would fail the tests.
+    """
+    renderer = _renderer(tool, arguments, placement)
+    output = renderer.start()
+    if result is not None:
+        output += renderer.update(
+            result.details, "" if result.is_error else result.text
+        )
+    output += renderer.complete(result)
+    return _without_debug(output)
 
 
 def result_packet(
