@@ -19,7 +19,6 @@ import {
   ToolCallMetadata,
   UserKnowledgeFilePacket,
 } from "@/app/app/types";
-import { ReadonlyURLSearchParams } from "next/navigation";
 import { SEARCH_PARAM_NAMES } from "./searchParams";
 import { Packet, StreamCursor } from "@/app/app/services/streamingModels";
 import type { ErrorResponseBody } from "@/lib/fetcher";
@@ -179,8 +178,8 @@ export interface SendMessageParams {
   signal?: AbortSignal;
   deepResearch?: boolean;
   enabledToolIds?: number[];
-  // Single forced tool ID (new API uses singular, not array)
-  forcedToolId?: number | null;
+  // Preferred tool for this request; invocation is not guaranteed
+  preferredToolId?: number | null;
   // LLM override parameters
   modelProvider?: string;
   modelVersion?: string;
@@ -213,7 +212,7 @@ export async function* sendMessage({
   signal,
   deepResearch,
   enabledToolIds,
-  forcedToolId,
+  preferredToolId,
   modelProvider,
   modelVersion,
   modelConfigurationId,
@@ -234,7 +233,7 @@ export async function* sendMessage({
     internal_search_filters: filters,
     deep_research: deepResearch ?? false,
     allowed_tool_ids: enabledToolIds,
-    forced_tool_id: forcedToolId ?? null,
+    preferred_tool_id: preferredToolId ?? null,
     llm_override:
       temperature || modelVersion || modelConfigurationId != null
         ? {
@@ -281,6 +280,7 @@ export async function* sendMessage({
         scope: data.scope,
         reset_at: data.reset_at,
         retry_after_seconds: data.retry_after_seconds,
+        model: data.model,
       };
       const streamingError: StreamingError = {
         error: data.detail ?? "You've reached your usage limit.",
@@ -614,7 +614,7 @@ const PARAMS_TO_SKIP = [
 ];
 
 export function buildChatUrl(
-  existingSearchParams: ReadonlyURLSearchParams | null,
+  existingSearchParams: URLSearchParams | null,
   chatSessionId: string | null,
   personaId: number | null,
   search?: boolean,

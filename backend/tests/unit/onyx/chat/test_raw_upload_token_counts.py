@@ -42,7 +42,7 @@ def test_raw_chat_upload_takes_its_stored_token_count() -> None:
         patch("onyx.chat.files.build_text_token_estimator") as mock_build_estimator,
     ):
         estimate_tokens = add_raw_upload_token_counts(inputs, db_session)
-        loaded_file = load_chat_files(inputs, estimate_tokens)[0]
+        loaded_file = load_chat_files(inputs, estimate_tokens=estimate_tokens)[0]
 
         assert loaded_file.file_id == "raw-file-1"
         # `.content` is loaded lazily from the (patched) file store.
@@ -121,7 +121,7 @@ def test_raw_text_upload_without_stored_count_is_estimated_from_its_text() -> No
         ) as mock_build_estimator,
     ):
         estimate_tokens = add_raw_upload_token_counts(inputs, db_session)
-        loaded_file = load_chat_files(inputs, estimate_tokens)[0]
+        loaded_file = load_chat_files(inputs, estimate_tokens=estimate_tokens)[0]
 
         assert loaded_file.content == b"hello world"
 
@@ -152,7 +152,7 @@ def test_load_chat_file_keeps_count_when_estimator_fails() -> None:
             {"id": "raw-file-1", "type": ChatFileType.PLAIN_TEXT, "name": "note.txt"},
             0,
             False,
-            _broken_estimator,
+            estimate_tokens=_broken_estimator,
         )
 
     assert loaded_file.content_text == "hello world"

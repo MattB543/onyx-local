@@ -348,9 +348,15 @@ forgets a service. `down` also stops the Compose containers; volumes are kept.
 | `default` | `minimal` plus the primary, light, beat, docfetching, docprocessing and user_file_processing Celery workers |
 | `full` | Every service in the `Run All Onyx Services` compound |
 
-The model server comes from Compose. `--local-model-server` runs it from the
-checkout instead, on its own leased port, and leaves the Compose inference
-server down. The Slack bot (`full` only) binds its metrics server to port 8000;
+The model server comes from Compose and runs the `edge` image, which is built
+from `main` and bundles the checkout's default embedding model. The release
+image (`latest`) can lack that model, and the model server then downloads it
+from Hugging Face on the first embed. `up` pulls the current `edge` image and
+applies it when it creates or recreates the Compose containers; a failed pull
+keeps the cached image. `start` and `restart` do not touch the containers.
+Set `ONYX_MODEL_SERVER_IMAGE` or `IMAGE_TAG` in your shell to run another
+image. `--local-model-server` runs it from the checkout instead, on its own
+leased port, and leaves the Compose inference server down. The Slack bot (`full` only) binds its metrics server to port 8000;
 the stack never leases 8000 and skips the bot when the port is taken.
 
 **Flags** (`up`, `start`, `restart`):
@@ -529,6 +535,7 @@ later arguments go to the suite's test runner.
 | `ods` | | `tools/ods` | `go test` |
 | `cli` | | `cli` | `go test` |
 | `terraform` | `tf` | `terraform-provider-onyx` | `go test` |
+| `microvm` | | `microvm` | `go test` |
 
 The Go suites run with `-race`, the same as `pr-golang-tests.yml`. A runner that
 takes packages rather than files, such as `go test`, runs the package that holds
@@ -573,8 +580,8 @@ number counts only its own tests. That is a number the package's owner can act
 on; a cross-package `-coverpkg` total would credit a package for statements its
 own tests never assert on.
 
-The suites are the same Go modules `ods test` knows: `ods`, `cli`, and
-`terraform`. A module directory such as `tools/ods` is accepted in place of a
+The suites are the same Go modules `ods test` knows: `ods`, `cli`,
+`terraform` and `microvm`. A module directory such as `tools/ods` is accepted in place of a
 suite name, which is what CI passes.
 
 **Flags:**

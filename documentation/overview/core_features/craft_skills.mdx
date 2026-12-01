@@ -143,8 +143,9 @@ description: Create a concise weekly customer update from meeting notes and acco
   </Step>
 
   <Step title="Upload the Skill">
-    Open **Skills**, select **Create skill** > **Upload a skill**, and select `SKILL.md` or a ZIP.
-    Upload one Skill at a time, then select **Create**.
+    Open **Skills**, select **Create skill** > **Upload a skill**, and select `SKILL.md` or a ZIP. For one Skill,
+    review the editor and configure **Edit sharing** before creating it. To import several Skills together,
+    select multiple ZIP files. Each ZIP must contain one Skill. Configure access once for the batch before importing it.
   </Step>
 </Steps>
 
@@ -152,7 +153,9 @@ description: Create a concise weekly customer update from meeting notes and acco
 
 Select **Create skill** > **Import from GitHub** and enter the repository, such as `owner/repo`.
 Onyx scans the repository for folders that contain a `SKILL.md` and lists the importable Skills.
-Select the Skills you want, then select **Done**. Onyx shows which Skills it imported and which it could not.
+Select the Skills you want. Select **Configure access** to share them with people, groups, or your organization.
+The access settings apply to all selected Skills. Import the selection and review the results.
+Onyx shows which Skills it imported and which it could not.
 
 Public repositories work without setup. To import from a private repository, use **Connect GitHub** in the
 import dialog. If GitHub is not set up for your workspace, ask an admin.
@@ -169,18 +172,40 @@ Open a personal Skill to edit its name, description, or instructions. Under **Su
 
 Changes are synchronized to people who can use the Skill. You can also disable the Skill without deleting it,
 change its sharing, transfer ownership, or delete it.
+Only an admin can delete a Skill that is published to the organization.
+This needs the organization-wide `manage:plugins` permission.
+
+If another person saves the Skill while you edit it, Onyx does not save your change.
+The editor shows **This skill changed since you opened it**. Select **Reload** to get the newest version,
+then make your change again. Reload discards your unsaved changes.
 
 ### Share a Skill
 
-Open the Skill and select **Share**.
-Choose who can use it and give each person or group **Can use** or **Can edit** access. Under **Installation**,
-choose how the Skill is installed for people with access:
+Custom Skill cards show **Personal**, **Shared**, or **Organization** access.
+**Shared** means specific people or groups have access. **Organization** means everyone in the organization has access.
+
+Open a Skill to view its instructions.
+Owners and editors can switch between **Details** and **Sharing** to manage access.
+Only admins can change how a Skill is installed, because this needs the organization-wide `manage:plugins` permission.
+Choose who can use it and give each person or group **Can use** or **Can edit** access.
+The organization can only get **Can use** access.
+
+Publishing a Skill to the organization cannot be undone. The dialog tells you this before you save.
+After you publish a Skill, it shows **Organization**, and you cannot make it private again.
+
+Under **Installation**, choose how the Skill is installed for people with access:
 
 | Option | Effect |
 | --- | --- |
 | **Available to install** | People can install or uninstall the Skill at any time. |
 | **Installed by default** | Onyx installs the Skill automatically. People can disable or uninstall it. |
 | **Required** | Onyx installs the Skill automatically. People cannot disable or uninstall it. |
+
+### Manage several Skills
+
+Select Skills with the checkboxes on their cards to share, enable, disable, or delete them together.
+**Enable for me** and **Disable for me** affect your library only.
+See [Manage several Skills](/admins/managing_features/craft_skills#manage-several-skills) for the admin steps.
 
 <Warning>
   Never put passwords, API keys, tokens, or production credentials in a skill bundle.
@@ -196,12 +221,22 @@ choose how the Skill is installed for people with access:
     If the skill depends on a model or deployment feature, ask an admin to configure that dependency.
   </Accordion>
 
+  <Accordion title="My change was not saved because the Skill changed">
+    Another person saved the Skill after you opened it. Select **Reload** in the editor, then make your change again.
+  </Accordion>
+
   <Accordion title="My Skill will not upload">
-    Upload one Skill at a time. Put `SKILL.md` at the top level of the folder. In a ZIP,
+    Keep one Skill in each ZIP. You can upload several ZIP files together.
+    Put `SKILL.md` at the top level of the folder. In a ZIP,
     place it at the archive root or directly inside one enclosing folder.
     Confirm that its frontmatter contains non-empty `name` and `description` fields. For a folder or ZIP,
     check that its name is lowercase and hyphenated. If you started from scratch, try a different Skill name.
     A custom Skill cannot use the same identifier as an existing or built-in Skill.
+  </Accordion>
+
+  <Accordion title="My SKILL.md is too large">
+    A `SKILL.md` can be at most 256 KiB. This limit applies to uploads, GitHub imports, and edits.
+    Split the instructions into several files in the Skill, and link them from `SKILL.md`.
   </Accordion>
 </AccordionGroup>
 

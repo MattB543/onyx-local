@@ -1,5 +1,6 @@
 "use client";
 
+import { useNavigation, usePathname, useSearchParams } from "@opal/navigation";
 import {
   buildChatUrl,
   forkChatSession,
@@ -38,7 +39,6 @@ import {
 } from "@/app/app/services/messageTree";
 import { MinimalAgent } from "@/lib/agents/types";
 import { SEARCH_PARAM_NAMES } from "@/app/app/services/searchParams";
-import { SEARCH_TOOL_ID } from "@/lib/tools/constants";
 import { OnyxDocument } from "@/lib/search/types";
 import { LlmDescriptor, LlmManager } from "@/lib/hooks";
 import type { LLMProviderDescriptor } from "@/lib/languageModels/types";
@@ -80,17 +80,11 @@ import {
   selectedSourcesFrom,
 } from "@/lib/searchFilters/utils";
 import { toast } from "@opal/layouts";
-import { useTranslations } from "next-intl";
 import {
   isStillOnLocation,
   locationKey,
 } from "@/app/app/services/submitLocation";
-import {
-  ReadonlyURLSearchParams,
-  usePathname,
-  useRouter,
-  useSearchParams,
-} from "next/navigation";
+import { useTranslations } from "next-intl";
 import { track, AnalyticsEvent } from "@/lib/analytics/utils";
 import { getExtensionContext } from "@/lib/extension/utils";
 import useChatSessions from "@/hooks/useChatSessions";
@@ -104,7 +98,7 @@ import { Packet, MessageStart } from "@/app/app/services/streamingModels";
 import { SelectedModel } from "@/sections/model-selector/MultiModelSelector";
 import type { ToolConfigurationHandle } from "@/lib/tools/hooks";
 import {
-  effectiveChatForcedToolId,
+  effectiveChatPreferredToolId,
   enabledChatToolIds,
 } from "@/lib/plugins/chat";
 import type { MemberPlugin } from "@/lib/plugins/member";
@@ -132,7 +126,6 @@ export interface OnSubmitProps {
   // optional params
   messageIdToResend?: number;
   queryOverride?: string;
-  forceSearch?: boolean;
   isSeededChat?: boolean;
   modelOverride?: LlmDescriptor;
   regenerationRequest?: RegenerationRequest | null;
@@ -145,7 +138,6 @@ export interface OnSubmitProps {
 interface RegenerationRequest {
   messageId: number;
   parentMessage: Message;
-  forceSearch?: boolean;
 }
 
 interface UseChatControllerProps {
@@ -157,7 +149,7 @@ interface UseChatControllerProps {
   availableAgents: MinimalAgent[];
   existingChatSessionId: string | null;
   selectedDocuments: OnyxDocument[];
-  searchParams: ReadonlyURLSearchParams;
+  searchParams: URLSearchParams;
   resetInputBar: () => void;
   /** Puts a message and its files back after a send fails before it starts. */
   restoreInputBar: (message: string, files: ProjectFile[]) => void;
@@ -242,8 +234,8 @@ export default function useChatController({
     [activeAgent, sourcesSettled, availableSources, toolConfiguration.filters]
   );
   const pathname = usePathname();
-  const router = useRouter();
   const searchParams = useSearchParams();
+  const navigation = useNavigation();
   const { refreshChatSessions, addPendingChatSession } = useChatSessions();
   const { pinnedAgents, togglePinnedAgent } = usePinnedAgents();
   const {
@@ -373,8 +365,9 @@ export default function useChatController({
     const isOnChatPage = pathname === "/app";
 
     if (isOnChatPage && !navigatingAway.current) {
-      // SAFETY: buildChatUrl with search=false builds `/app?...`.
-      router.push(newUrl as Route, { scroll: false });
+      // SAFETY: buildChatUrl with search=false builds `/app?...`. AppPage
+      // renders the query itself, so writing the URL is the whole switch.
+      navigation.go(newUrl as Route, { scroll: false, shallow: true });
     }
 
     // Refresh sidebar - the chat was already optimistically added via addPendingChatSession
@@ -460,7 +453,6 @@ export default function useChatController({
       deepResearch,
       messageIdToResend,
       queryOverride,
-      forceSearch,
       isSeededChat,
       modelOverride,
       regenerationRequest,
@@ -492,7 +484,10 @@ export default function useChatController({
       const urlWithoutProject = locationKey(pathname, paramsWithoutProject);
       if (searchParams.has(SEARCH_PARAM_NAMES.PROJECT_ID)) {
         // SAFETY: built from the current pathname, which is a route of this app.
-        router.replace(urlWithoutProject as Route, { scroll: false });
+        navigation.go(urlWithoutProject as Route, {
+          replace: true,
+          scroll: false,
+        });
       }
 
       updateSubmittedMessage(getCurrentSessionId(), message);
@@ -625,7 +620,10 @@ export default function useChatController({
           // Put the project back in the URL so a retry stays in the project.
           if (projectId) {
             // SAFETY: built from the current pathname, which is a route of this app.
-            router.replace(startUrl as Route, { scroll: false });
+            navigation.go(startUrl as Route, {
+              replace: true,
+              scroll: false,
+            });
           }
           restoreInputBar(message, currentMessageFiles);
           return;
@@ -1259,22 +1257,13 @@ export default function useChatController({
           currentMessageTreeLocal
         );
 
-        // Find the search tool's numeric ID for forceSearch
-        const searchToolNumericId = activeAgent?.tools.find(
-          (tool) => tool.in_code_tool_id === SEARCH_TOOL_ID
-        )?.id;
-
-        // The tool this message is made to use: the search tool when the
-        // caller asked for a search, otherwise whatever the chat has forced.
-        //
-        const requestedForcedToolId = forceSearch
-          ? (searchToolNumericId ?? null)
-          : toolConfiguration.forcedToolId;
-        const effectiveForcedToolId = effectiveChatForcedToolId({
-          requestedToolId: requestedForcedToolId,
-          agent: activeAgent,
-          plugins: memberPlugins ?? [],
-        });
+        const effectivePreferredToolId = deepResearch
+          ? null
+          : effectiveChatPreferredToolId({
+              requestedToolId: toolConfiguration.preferredToolId,
+              agent: activeAgent,
+              plugins: memberPlugins ?? [],
+            });
 
         // Determine origin for telemetry tracking (also used for frontend PostHog tracking below)
         const { isExtension, context: extensionContext } =
@@ -1349,7 +1338,7 @@ export default function useChatController({
           enabledToolIds: activeAgent
             ? enabledChatToolIds(activeAgent.tools, toolConfiguration)
             : undefined,
-          forcedToolId: effectiveForcedToolId,
+          preferredToolId: effectivePreferredToolId,
           origin: messageOrigin,
           additionalContext,
           // A seeded chat regenerates its user message's reply the legacy
@@ -1924,7 +1913,7 @@ export default function useChatController({
 
         const data = await response.json();
 
-        router.push(data.redirect_url);
+        navigation.go(data.redirect_url);
       } catch (error) {
         console.error("Error seeding chat from Slack:", error);
         toast.error("Failed to load chat from Slack");
@@ -1932,7 +1921,7 @@ export default function useChatController({
     };
 
     handleSlackChatRedirect();
-  }, [searchParams, router]);
+  }, [searchParams, navigation]);
 
   // Available context tokens: if a chat session exists, fetch from the session
   // API (dynamic per session/model). Otherwise derive from the persona's max
@@ -2088,7 +2077,7 @@ export default function useChatController({
         const newUrl = buildChatUrl(searchParams, newSessionId, null);
         // SAFETY: buildChatUrl only ever produces "/app?..." which is a
         // registered route; the query string is not part of the Route type.
-        router.push(newUrl as Route, { scroll: false });
+        navigation.go(newUrl as Route, { scroll: false, shallow: true });
         refreshChatSessions();
         fetchProjects();
 
@@ -2114,7 +2103,7 @@ export default function useChatController({
       activeAgent,
       addPendingChatSession,
       setPendingPrefill,
-      router,
+      navigation,
       refreshChatSessions,
       fetchProjects,
       t,

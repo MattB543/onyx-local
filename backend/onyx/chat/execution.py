@@ -4,11 +4,18 @@ import threading
 import time
 from concurrent.futures import Future
 from contextlib import ExitStack
+from datetime import datetime, timedelta, timezone
 from functools import partial
 
 from onyx.agents.agent_coordination import AgentCoordinator
 from onyx.agents.concurrency import WorkTracker
-from onyx.agents.models import AgentInfo, RunState
+from onyx.agents.models import (
+    AgentInfo,
+    RunFailure,
+    RunFailureKind,
+    RunState,
+    RunStatus,
+)
 from onyx.agents.runtime import Run
 from onyx.cache.factory import get_cache_backend
 from onyx.cache.interface import CacheLockLostError
@@ -23,7 +30,7 @@ from onyx.chat.incognito import incognito_llm_request_policy
 from onyx.chat.incognito_context import incognito_session_ended
 from onyx.chat.models import ChatResponseOutcome, ChatTurnSetup, CreateChatSessionID
 from onyx.chat.persistence import ChatResponsePersistence
-from onyx.chat.presentation import ResponsePresenter
+from onyx.chat.presentation import ResponsePresenter, overall_stop
 from onyx.chat.prompt_utils import build_language_section
 from onyx.chat.restoration import restore_chat_agent
 from onyx.chat.run_store import ChatRunStore
@@ -32,6 +39,7 @@ from onyx.chat.stream_buffer import ChatDelivery, ChatStream, StreamBufferWriter
 from onyx.chat.subagents import ChatAgentDirectory
 from onyx.configs.chat_configs import (
     CHAT_EXECUTION_TIMEOUT_S,
+    CODE_MODE_ENABLED,
     SKIP_DEEP_RESEARCH_CLARIFICATION,
 )
 from onyx.configs.constants import DEFAULT_PERSONA_ID, DocumentSource
@@ -42,6 +50,7 @@ from onyx.deep_research.agent import MIN_RESEARCH_CONTEXT_TOKENS, DeepResearchAg
 from onyx.deep_research.tool_definitions import RESEARCH_AGENT_TOOL_NAME
 from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
+from onyx.file_store.models import ExtractedContextFiles
 from onyx.llm.cancellation import CancellationSignal, cancellation_scope
 from onyx.llm.factory import get_llm_token_counter, get_search_selection_llm
 from onyx.server.query_and_chat.models import (
@@ -74,6 +83,9 @@ from shared_configs.contextvars import (
 
 logger = setup_logger()
 _CANCEL_POLL_INTERVAL_S = 0.25
+# Each response run ends itself at the turn deadline. The turn cancels later only
+# when work outlives that, e.g. preparation that never started a run.
+_DEADLINE_BACKSTOP = timedelta(seconds=30)
 # Count work across tenants without retaining their turns or request data.
 chat_turn_work = WorkTracker()
 
@@ -198,7 +210,14 @@ class ChatTurnExecution:
         )
         self._auto_filters = False
         self._stopped_by_user = False
+        # Each model gets one stop, including models still preparing at cancellation.
+        self._stopped_models: set[int] = set()
+        self._response_stops: dict[int, OverallStop] = {}
         self._last_refresh = self._last_stop_check = time.monotonic()
+        # Each response run cancels itself at this time and records a DEADLINE failure.
+        self._deadline_at = datetime.now(timezone.utc) + timedelta(
+            seconds=CHAT_EXECUTION_TIMEOUT_S
+        )
 
     def reject(self, error: BaseException) -> None:
         if self._query_observation is not None:
@@ -233,6 +252,9 @@ class ChatTurnExecution:
     def _publish(self, packet: Packet) -> None:
         if not self.cancellation.cancelled:
             self.delivery.publish(packet)
+            if isinstance(packet.obj, OverallStop):
+                with self._lock:
+                    self._stopped_models.add(packet.placement.model_index or 0)
 
     def run(self, *, startup_error: BaseException | None = None) -> None:
         try:
@@ -288,8 +310,6 @@ class ChatTurnExecution:
             self._response_workers[worker] = persistence
             worker.add_done_callback(lambda _future: self._completion_changed.set())
 
-        deadline = time.monotonic() + CHAT_EXECUTION_TIMEOUT_S
-        timed_out = False
         while True:
             # Clear before checking state so a concurrent completion cannot be lost.
             self._completion_changed.clear()
@@ -303,23 +323,28 @@ class ChatTurnExecution:
             except Exception:
                 self.cancellation.cancel()
                 logger.exception("Chat response polling failed; draining active work")
-            if not timed_out and time.monotonic() >= deadline:
-                timed_out = True
-                logger.error("Chat turn exceeded its execution deadline")
-                self.cancellation.cancel()
             with self._lock:
                 stores = tuple(self._stores)
             if not self._response_workers and not any(
                 store.has_owned_work for store in stores
             ):
                 if not self.delivery.is_closing:
-                    if self._stopped_by_user:
-                        self.delivery.publish(
-                            Packet(
-                                placement=Placement(turn_index=0),
-                                obj=OverallStop(stop_reason="user_cancelled"),
+                    stop = self._turn_stop()
+                    if stop is not None:
+                        with self._lock:
+                            pending = (
+                                set(range(len(self.setup.responses)))
+                                - self._stopped_models
                             )
-                        )
+                        for index in sorted(pending):
+                            self.delivery.publish(
+                                Packet(
+                                    placement=Placement(
+                                        turn_index=0, model_index=index
+                                    ),
+                                    obj=self._response_stops.get(index, stop),
+                                )
+                            )
                     self.delivery.finish()
                 if self.delivery.finished.done() and self._clear_processing_status():
                     return
@@ -366,6 +391,12 @@ class ChatTurnExecution:
                     continue
                 if not worker_done:
                     continue
+            if persistence.outcome.done() and persistence.outcome.exception() is None:
+                snapshot = persistence.outcome.result().response.response
+                if snapshot is not None:
+                    self._response_stops[persistence.model_index] = overall_stop(
+                        snapshot.status, snapshot.failure
+                    )
             del self._response_workers[worker]
 
     def _clear_processing_status(self) -> bool:
@@ -386,7 +417,11 @@ class ChatTurnExecution:
         index = persistence.model_index
         cancellation = CancellationSignal()
         links = ExitStack()
-        links.enter_context(self.cancellation.on_cancel(cancellation.cancel))
+        links.enter_context(
+            self.cancellation.on_cancel(
+                lambda: cancellation.cancel(self.cancellation.reason or "requested")
+            )
+        )
         observation_token = CURRENT_QUERY_OBSERVATION.set(self._query_observation)
         try:
             if startup_error is not None:
@@ -395,16 +430,19 @@ class ChatTurnExecution:
             chat_agent = create_chat_agent(
                 self.setup, self.user, index, cancellation, self._auto_filters
             )
-            persistence.tool_ids = {
-                tool.name: tool.id for tool in chat_agent.application_tools
-            }
+            tool_ids = {tool.name: tool.id for tool in chat_agent.application_tools}
+            persistence.tool_ids = dict(tool_ids)
+            # Restored and child agents build their own tools from these.
             if isinstance(chat_agent, DeepResearchAgent):
+                # Deep research offers its tools unchanged.
+                configured_tools = chat_agent.application_tools
                 if self.setup.research_tool_id is None:
                     raise ValueError("Deep research tool configuration is missing")
                 persistence.tool_ids[RESEARCH_AGENT_TOOL_NAME] = (
                     self.setup.research_tool_id
                 )
             else:
+                configured_tools = chat_agent.configured_tools
                 persistence.initial_citations = dict(chat_agent.initial_citations)
             branch = load_chat_branch(persistence.message_id)
             if branch.chat_session_id != self.setup.chat_session_id:
@@ -438,7 +476,7 @@ class ChatTurnExecution:
             directory = ChatAgentDirectory(
                 history_store=history_store,
                 llm=persistence.llm,
-                tools=chat_agent.application_tools,
+                tools=configured_tools,
                 user_identity=self.setup.user_identity,
                 store=store,
             )
@@ -448,7 +486,7 @@ class ChatTurnExecution:
                     build_agent=partial(
                         restore_chat_agent,
                         llm=persistence.llm,
-                        tools=chat_agent.application_tools,
+                        tools=configured_tools,
                         user_identity=self.setup.user_identity,
                     ),
                     directory=directory,
@@ -487,14 +525,10 @@ class ChatTurnExecution:
                     messages=self.setup.input_messages,
                     max_steps=chat_agent.max_steps,
                     cancellation=cancellation,
+                    deadline_at=self._deadline_at,
                     coordinator=coordinator,
                     event_dispatcher=self.delivery.events,
-                    on_event=ResponsePresenter(
-                        emitter,
-                        tool_ids={
-                            tool.name: tool.id for tool in chat_agent.application_tools
-                        },
-                    ).consume,
+                    on_event=ResponsePresenter(emitter, tool_ids=tool_ids).consume,
                 )
 
             def response_saved(completion: Future[RunState]) -> None:
@@ -513,7 +547,7 @@ class ChatTurnExecution:
             return run
         except BaseException as failure:
             try:
-                persistence.save_failure(failure)
+                persistence.save_failure(failure, cancellation.reason)
             except Exception:
                 logger.exception(
                     "Response startup finalization failed for model %d", index
@@ -524,6 +558,20 @@ class ChatTurnExecution:
         finally:
             CURRENT_QUERY_OBSERVATION.reset(observation_token)
 
+    def _turn_stop(self) -> OverallStop | None:
+        """The stop packet the turn sends when it, not a response run, ended the work."""
+        if self.cancellation.reason == "deadline":
+            return overall_stop(
+                RunStatus.CANCELLED,
+                RunFailure(
+                    kind=RunFailureKind.DEADLINE,
+                    message="The chat turn reached its time limit.",
+                ),
+            )
+        if self._stopped_by_user:
+            return overall_stop(RunStatus.CANCELLED, None)
+        return None
+
     def _poll_control(self) -> None:
         with self._lock:
             stores = tuple(self._stores)
@@ -533,6 +581,13 @@ class ChatTurnExecution:
             except Exception:
                 self.cancellation.cancel()
                 logger.exception("Chat ownership control failed; will retry")
+
+        if (
+            not self.cancellation.cancelled
+            and datetime.now(timezone.utc) >= self._deadline_at + _DEADLINE_BACKSTOP
+        ):
+            logger.warning("Chat turn passed its deadline; cancelling remaining work")
+            self.cancellation.cancel("deadline")
 
         now = time.monotonic()
         if (
@@ -614,12 +669,12 @@ def create_chat_agent(
         )
         tools = [tool for tool_list in tools_by_type.values() for tool in tool_list]
 
-        if setup.forced_tool_id and setup.forced_tool_id not in {
+        if setup.preferred_tool_id is not None and setup.preferred_tool_id not in {
             tool.id for tool in tools
         }:
             raise OnyxError(
                 OnyxErrorCode.BAD_REQUEST,
-                f"Forced tool {setup.forced_tool_id} not found in tools",
+                f"Preferred tool {setup.preferred_tool_id} not found in tools",
             )
 
         agent_id = str(setup.chat_session_id)
@@ -641,6 +696,18 @@ def create_chat_agent(
                 agent_id=agent_id,
                 messages=list(setup.messages),
                 allowed_tools=tools,
+                additional_context=setup.additional_context,
+                context_files=ExtractedContextFiles(
+                    file_texts=[],
+                    image_files=setup.extracted_context_files.image_files,
+                    use_as_search_filter=False,
+                    total_token_count=sum(
+                        image.token_count
+                        for image in setup.extracted_context_files.image_files
+                    ),
+                    file_metadata=[],
+                    uncapped_token_count=None,
+                ),
                 llm=llm,
                 token_counter=get_llm_token_counter(llm),
                 user_identity=setup.user_identity,
@@ -658,7 +725,9 @@ def create_chat_agent(
             agent_id=agent_id,
             messages=list(setup.messages),
             tools=tools,
+            code_mode=CODE_MODE_ENABLED,
             custom_agent_prompt=setup.custom_agent_prompt,
+            additional_context=setup.additional_context,
             context_files=setup.extracted_context_files,
             persona=setup.persona,
             base_system_prompt=setup.base_system_prompt,
@@ -667,7 +736,7 @@ def create_chat_agent(
             user_memory_context=setup.user_memory_context,
             llm=llm,
             token_counter=get_llm_token_counter(llm),
-            forced_tool_id=setup.forced_tool_id,
+            preferred_tool_id=setup.preferred_tool_id,
             user_identity=setup.user_identity,
             chat_files=setup.chat_files_for_tools,
             reasoning_effort=setup.reasoning_effort,

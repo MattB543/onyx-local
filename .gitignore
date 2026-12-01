@@ -18,6 +18,7 @@
 .idea
 __pycache__/
 *.py[cod]
+.hypothesis/
 
 # testing
 /web/test-results/

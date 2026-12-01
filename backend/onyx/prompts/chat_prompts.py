@@ -90,7 +90,7 @@ If you do have enough to answer, remember to provide INLINE citations using the 
 
 
 IMAGE_GEN_REMINDER = """
-Very briefly describe the image(s) generated. Do not include any links or attachments.
+Do not link or embed the generated image(s). Continue the task if needed; otherwise briefly describe them.
 """.strip()
 
 
@@ -113,6 +113,20 @@ Here is some additional context which may be relevant to the user query:
 
 {additional_context}
 """.strip()
+
+
+TOOL_PREFERENCE_REMINDER = (
+    "The user selected these operations for this request: {operations}. "
+    "{guidance} "
+    "If the selected operations are unsuitable or unavailable, explain why."
+)
+TOOL_PREFERENCE_GUIDANCE = (
+    "Prefer them when they help answer the request. "
+    "You may use other available tools or answer without tools."
+)
+TOOL_PREFERENCE_LAST_STEP_GUIDANCE = (
+    "No more tools can run. Answer from the available evidence."
+)
 
 
 TOOL_CALL_RESPONSE_CROSS_MESSAGE = """

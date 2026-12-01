@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { RichStr } from "@opal/types";
 import { useTranslations } from "next-intl";
 import useSWR from "swr";
 import { SWR_KEYS } from "@/lib/swr-keys";
@@ -43,10 +44,18 @@ import {
   type SkillSharingDraft,
 } from "@/lib/skills/sharing";
 import type { MinimalUserSnapshot } from "@/lib/types";
-import { Button, Card, SelectCard, Text } from "@opal/components";
+import {
+  Button,
+  Card,
+  MessageCard,
+  SelectCard,
+  Tabs,
+  Text,
+} from "@opal/components";
 import {
   SvgArrowExchange,
   SvgArrowLeft,
+  SvgBubbleText,
   SvgLock,
   SvgOrganization,
   SvgBlocks,
@@ -55,6 +64,7 @@ import {
   SvgUsers,
 } from "@opal/icons";
 import { markdown } from "@opal/utils";
+import { SkillPreviewDetails } from "@/sections/modals/SkillPreviewModal";
 
 type ShareModalView = "share" | "transfer";
 
@@ -72,12 +82,20 @@ type ShareSkillModalProps = {
   | {
       mode: "edit";
       skillId: string;
+      initialTab?: "details" | "sharing";
+      fallbackTitle?: string | RichStr;
       onSaved: () => void;
     }
 );
 
 export default function ShareSkillModal(props: ShareSkillModalProps) {
   const { open, onClose } = props;
+  const initialTab =
+    props.mode === "edit" ? (props.initialTab ?? "sharing") : "sharing";
+  const [tab, setTab] = useState<"details" | "sharing">(initialTab);
+  const [detailsVisited, setDetailsVisited] = useState(
+    initialTab === "details"
+  );
   const skillId = props.mode === "edit" ? props.skillId : null;
   const {
     data: loadedSkill,
@@ -91,10 +109,7 @@ export default function ShareSkillModal(props: ShareSkillModalProps) {
   const skill = props.mode === "create" ? props.draft : loadedSkill;
   const t = useTranslations("skills.modals");
   const skillCopy = useTranslations("skills");
-  const permissionOptions = useSharePermissionOptions({
-    VIEWER: t("share.permissionMenu.canUse"),
-    EDITOR: t("share.permissionMenu.canEdit"),
-  });
+  const permissionOptions = useSharePermissionOptions();
   const scopeOptions = useShareScopeOptions();
   const { data: shareableUsersData } = useShareableUsers({
     includeApiKeys: true,
@@ -134,6 +149,8 @@ export default function ShareSkillModal(props: ShareSkillModalProps) {
     if (!open) {
       setShowIndividualAccess(false);
       setHydrated(false);
+      setTab(initialTab);
+      setDetailsVisited(initialTab === "details");
       setDraftState(null);
       return;
     }
@@ -141,7 +158,8 @@ export default function ShareSkillModal(props: ShareSkillModalProps) {
     const nextState: SkillShareDraftState = {
       groupShares: skill.group_shares,
       isPublic: skill.public_permission !== null,
-      publicPermission: skill.public_permission ?? "VIEWER",
+      // The organization can only view; editors are named users and groups.
+      publicPermission: "VIEWER",
       userShares: skill.user_shares,
     };
     setInstallationPolicy(skill.installation_policy);
@@ -154,7 +172,7 @@ export default function ShareSkillModal(props: ShareSkillModalProps) {
     setTransferTarget(null);
     setView("share");
     setHydrated(true);
-  }, [open, skill, hydrated, skillId, isValidating]);
+  }, [open, skill, hydrated, skillId, isValidating, initialTab]);
 
   const effectiveState = useMemo(() => {
     if (!draftState) return null;
@@ -172,6 +190,12 @@ export default function ShareSkillModal(props: ShareSkillModalProps) {
     !skill?.external_app &&
     (skill?.user_permission === "OWNER" ||
       (isAdmin && skill?.user_permission === "EDITOR"));
+  // Publishing is one-way: a saved published skill shows no private option.
+  const isPublished = props.mode === "edit" && initialState?.isPublic === true;
+  const isPublishing = !!effectiveState?.isPublic && !isPublished;
+  const viewerLabel = permissionOptions.find(
+    (option) => option.value === "VIEWER"
+  )?.label;
   const canTransfer =
     props.mode === "edit" &&
     !!skill &&
@@ -380,49 +404,57 @@ export default function ShareSkillModal(props: ShareSkillModalProps) {
     return (
       <Section gap={6} height="auto" alignItems="stretch">
         <Section gap={3} height="auto" alignItems="stretch">
-          <Content
-            title={t("share.accessTitle")}
-            sizePreset="main-ui"
-            variant="section"
-          />
+          <Content font="main-ui-action" title={t("share.accessTitle")} />
           <Card border="solid" padding={2}>
-            <Section
-              flexDirection="row"
-              justifyContent="between"
-              wrap
-              gap={2}
-              height="auto"
-              padding={2}
-            >
-              <SharePermissionMenu
-                ariaLabel={t("share.scopeMenu.ariaLabel")}
-                disabled={!canEditOrgVisibility}
-                onChange={(scope) => {
-                  setDraftState((currentDraftState) =>
-                    currentDraftState
-                      ? { ...currentDraftState, isPublic: scope === "PUBLIC" }
-                      : currentDraftState
-                  );
-                }}
-                options={scopeOptions}
-                showTriggerIcon
-                value={effectiveState.isPublic ? "PUBLIC" : "PRIVATE"}
+            {isPublished ? (
+              <ShareAccessRow
+                icon={SvgOrganization}
+                title={t("share.published.title")}
+                description={t("share.published.description")}
+                rightChildren={
+                  viewerLabel ? (
+                    <StaticPermissionLabel
+                      icon={SvgBubbleText}
+                      label={viewerLabel}
+                    />
+                  ) : undefined
+                }
               />
-              <SharePermissionMenu
-                ariaLabel={t("share.organizationPermissionMenu.ariaLabel")}
-                disabled={!canEditOrgVisibility}
-                onChange={(permission) => {
-                  setDraftState((currentDraftState) =>
-                    currentDraftState
-                      ? { ...currentDraftState, publicPermission: permission }
-                      : currentDraftState
-                  );
-                }}
-                options={permissionOptions}
-                value={effectiveState.publicPermission}
-              />
-            </Section>
+            ) : (
+              <Section
+                flexDirection="row"
+                justifyContent="between"
+                wrap
+                gap={2}
+                height="auto"
+                padding={2}
+              >
+                <SharePermissionMenu
+                  ariaLabel={t("share.scopeMenu.ariaLabel")}
+                  disabled={!canEditOrgVisibility}
+                  onChange={(scope) => {
+                    setDraftState((currentDraftState) =>
+                      currentDraftState
+                        ? { ...currentDraftState, isPublic: scope === "PUBLIC" }
+                        : currentDraftState
+                    );
+                  }}
+                  options={scopeOptions}
+                  showTriggerIcon
+                  value={effectiveState.isPublic ? "PUBLIC" : "PRIVATE"}
+                />
+              </Section>
+            )}
           </Card>
+          {isPublishing && (
+            <MessageCard
+              variant="warning"
+              outerPadding={1}
+              innerPadding={1}
+              title={t("share.publishWarning.title")}
+              description={t("share.publishWarning.description")}
+            />
+          )}
           {skill.external_app && (
             <Text color="text-03" font="secondary-body">
               {t("share.externalAppNotice", {
@@ -435,10 +467,9 @@ export default function ShareSkillModal(props: ShareSkillModalProps) {
         {isAdmin && (
           <Section gap={3} height="auto" alignItems="stretch">
             <Content
+              font="main-ui-action"
               title={t("share.installation.title")}
               description={t("share.installation.description")}
-              sizePreset="main-ui"
-              variant="section"
             />
             <Section
               role="group"
@@ -524,13 +555,12 @@ export default function ShareSkillModal(props: ShareSkillModalProps) {
         {(!effectiveState.isPublic || showIndividualAccess) && (
           <Section gap={3} height="auto" alignItems="stretch">
             <Content
+              font="main-ui-action"
               title={t(
                 effectiveState.isPublic
                   ? "share.individualAccessTitle"
                   : "share.peopleTitle"
               )}
-              sizePreset="main-ui"
-              variant="section"
             />
             {canEditShares ? (
               <AddPeoplePicker
@@ -630,11 +660,7 @@ export default function ShareSkillModal(props: ShareSkillModalProps) {
           </Section>
         )}
         <Section gap={3} height="auto" alignItems="stretch">
-          <Content
-            title={t("share.ownershipTitle")}
-            sizePreset="main-ui"
-            variant="section"
-          />
+          <Content font="main-ui-action" title={t("share.ownershipTitle")} />
           <Card border="solid" padding={2}>
             {skill.owner ? (
               <ShareAccessRow
@@ -690,23 +716,30 @@ export default function ShareSkillModal(props: ShareSkillModalProps) {
   return (
     <Modal open={open} onOpenChange={(isOpen) => !isOpen && closeModal()}>
       <Modal.Content
-        height="fit"
+        height={props.mode === "edit" && view !== "transfer" ? "lg" : "fit"}
         width={view === "transfer" ? "sm" : "lg"}
         maxHeight="80dvh"
-        position="top"
       >
         <Modal.Header
           icon={view === "transfer" ? SvgArrowExchange : SvgBlocks}
           title={
             !skill
-              ? t("share.accessTitle")
+              ? props.mode === "edit"
+                ? (props.fallbackTitle ?? t("preview.fallbackTitle"))
+                : t("share.accessTitle")
               : view === "transfer"
                 ? markdown(
                     t("share.header.transferTitle", { name: skill.name })
                   )
                 : skill.name
           }
-          description={view === "transfer" ? undefined : t("share.description")}
+          description={
+            view === "transfer"
+              ? undefined
+              : props.mode === "edit"
+                ? loadedSkill?.description
+                : t("share.description")
+          }
           gap={1}
           onClose={closeModal}
         />
@@ -723,6 +756,46 @@ export default function ShareSkillModal(props: ShareSkillModalProps) {
               selectedTarget={transferTarget}
               users={transferableUsersData ?? []}
             />
+          ) : props.mode === "edit" ? (
+            <Tabs
+              value={tab}
+              variant="contained"
+              gap={6}
+              onValueChange={(value) => {
+                if (saving || (value !== "details" && value !== "sharing"))
+                  return;
+                setTab(value);
+                if (value === "details") setDetailsVisited(true);
+              }}
+            >
+              <Tabs.List>
+                <Tabs.Trigger value="details" disabled={saving}>
+                  {t("tabs.details")}
+                </Tabs.Trigger>
+                <Tabs.Trigger value="sharing" disabled={saving}>
+                  {t("tabs.sharing")}
+                </Tabs.Trigger>
+              </Tabs.List>
+              <Tabs.Content
+                value="details"
+                keepMounted
+                hidden={tab !== "details"}
+              >
+                {detailsVisited && (
+                  <SkillPreviewDetails
+                    skillId={props.skillId}
+                    unavailableReason={loadedSkill?.unavailable_reason}
+                  />
+                )}
+              </Tabs.Content>
+              <Tabs.Content
+                value="sharing"
+                keepMounted
+                hidden={tab !== "sharing"}
+              >
+                {renderSharingContent()}
+              </Tabs.Content>
+            </Tabs>
           ) : (
             renderSharingContent()
           )}
@@ -750,9 +823,12 @@ export default function ShareSkillModal(props: ShareSkillModalProps) {
               onClick={closeModal}
               prominence="secondary"
             >
-              {canEditShares || view === "transfer"
+              {view === "transfer" ||
+              (canEditShares && (tab === "sharing" || isDirty))
                 ? t("share.cancelButton.label")
-                : t("share.doneButton.label")}
+                : props.mode === "edit" && tab === "details"
+                  ? t("preview.closeButton.label")
+                  : t("share.doneButton.label")}
             </Button>
             {view === "transfer" ? (
               <Button
@@ -763,7 +839,7 @@ export default function ShareSkillModal(props: ShareSkillModalProps) {
               >
                 {t("share.transferButton.label")}
               </Button>
-            ) : canEditShares ? (
+            ) : canEditShares && (tab === "sharing" || isDirty) ? (
               <Button
                 disabled={!isDirty || saving || !!loadError}
                 onClick={handleSave}

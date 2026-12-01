@@ -113,7 +113,17 @@ class SendMessageRequest(BaseModel):
     llm_overrides: list[LLMOverride] | None = None
 
     allowed_tool_ids: list[int] | None = None
-    forced_tool_id: int | None = None
+    preferred_tool_id: int | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_forced_action(cls, data: Any) -> Any:
+        if isinstance(data, dict) and data.get("forced_tool_id") is not None:
+            raise ValueError(
+                "forced_tool_id is no longer supported. Use preferred_tool_id for "
+                "an optional Action preference; invocation is not guaranteed."
+            )
+        return data
 
     file_descriptors: list[FileDescriptor] = []
     index_for_later_file_ids: list[str] = []
@@ -161,6 +171,12 @@ class SendMessageRequest(BaseModel):
     # (not shown in chat history). Used e.g. by the Chrome extension to pass
     # the current tab URL when "Read this tab" is enabled.
     additional_context: str | None = None
+
+    @model_validator(mode="after")
+    def check_preference_supported(self) -> "SendMessageRequest":
+        if self.deep_research and self.preferred_tool_id is not None:
+            raise ValueError("preferred_tool_id is not supported with deep_research")
+        return self
 
     @model_validator(mode="after")
     def check_chat_session_id_or_info(self) -> "SendMessageRequest":
@@ -305,6 +321,8 @@ class ChatSessionDetailResponse(BaseModel):
     # True for sessions pinned to an incognito record mode, so a reload can
     # restore the incognito UI state.
     incognito: bool = False
+    # Set on a paged load when the current branch has messages before the page.
+    has_older_messages: bool = False
     # Set for the owner of a branch while the original session still exists.
     forked_from_chat_session_id: UUID | None = None
     forked_from_description: str | None = None

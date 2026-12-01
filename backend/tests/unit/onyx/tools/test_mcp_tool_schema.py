@@ -13,6 +13,7 @@ a JSON-Schema-valid `parameters` dict with a `properties` key.
 from unittest.mock import patch
 
 import pytest
+from mcp.types import CallToolResult, TextContent
 
 from onyx.agents.tools import ToolInvocation
 from onyx.db.enums import MCPAuthenticationType, MCPOAuthProviderMode
@@ -20,7 +21,7 @@ from onyx.db.models import MCPServer
 from onyx.llm.cancellation import CancellationSignal
 from onyx.llm.models import ToolDefinition, ToolResult
 from onyx.tools.interface import Tool
-from onyx.tools.models import ToolContext
+from onyx.tools.models import CodeModeExposure, ToolContext
 from onyx.tools.tool_constructor import _disambiguate_mcp_tool_names
 from onyx.tools.tool_implementations.mcp.mcp_tool import (
     MCPTool,
@@ -96,6 +97,10 @@ class _StaticTool(Tool):
     @property
     def display_name(self) -> str:
         return self._name
+
+    @property
+    def code_mode_exposure(self) -> CodeModeExposure:
+        return CodeModeExposure.IMMEDIATE
 
     def tool_definition(self) -> ToolDefinition:
         return ToolDefinition(
@@ -228,7 +233,9 @@ class TestMCPToolLLMNames:
 
         with patch(
             "onyx.tools.tool_implementations.mcp.mcp_tool.call_mcp_tool",
-            return_value='{"ok": true}',
+            return_value=CallToolResult(
+                content=[TextContent(type="text", text='{"ok": true}')]
+            ),
         ) as mock_call_mcp_tool:
             mcp_tool.run(
                 ToolInvocation(
@@ -246,3 +253,13 @@ class TestMCPToolLLMNames:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-xv"])
+
+
+def test_external_schema_keeps_open_objects_and_non_strict_default() -> None:
+    schema = {
+        "type": "object",
+        "properties": {"metadata": {"type": "object", "properties": {}}},
+    }
+    definition = _make_tool(schema).tool_definition()
+    assert not definition.strict
+    assert definition.parameters == schema

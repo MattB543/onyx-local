@@ -55,7 +55,6 @@ def _prompt(tools: list[Tool], timezone: str | None) -> ChatPrompt:
             results=[],
             previous_results=[],
             is_last_step=False,
-            ran_image_gen=False,
             timezone=timezone,
         )
 
