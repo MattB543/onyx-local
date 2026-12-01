@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef } from "react";
-import { Message } from "@/app/app/interfaces";
+import { Message } from "@/app/app/types";
 import { OnyxDocument, MinimalOnyxDocument } from "@/lib/search/types";
 import HumanMessage from "@/app/app/message/HumanMessage";
 import MessageSwitcher from "@/app/app/message/MessageSwitcher";
@@ -10,7 +10,7 @@ import { MinimalAgent } from "@/lib/agents/types";
 import { LlmDescriptor, LlmManager } from "@/lib/hooks";
 import AgentMessage from "@/app/app/message/messageComponents/AgentMessage";
 import MultiModelResponseView from "@/app/app/message/MultiModelResponseView";
-import { MultiModelResponse } from "@/app/app/message/interfaces";
+import { MultiModelResponse } from "@/app/app/message/types";
 import { getMultiModelResponses } from "@/app/app/message/multiModel";
 import { getChainEndError } from "@/sections/chat/chainEndError";
 import { SelectedModel } from "@/sections/model-selector/MultiModelSelector";
@@ -34,12 +34,13 @@ import Link from "next/link";
 import { useTranslations } from "next-intl";
 
 /** Width constraint for normal (non-multi-model) messages. */
-// Reading-width cap only applies at md and up — below that the window is too
-// narrow for it to matter, so chat is always full width (and the top-bar
-// toggle is hidden).
-const MSG_MAX_W = "md:max-w-chat-message";
-// Full width keeps a max-width (100%), so the switch animates instead of jumping.
-const MSG_FULL_W = "md:max-w-full";
+// The chat column's width comes from the page (`--app-chat-column-width`, set
+// by AppPage for its compact and full-width modes). A page that does not set
+// it gets the compact reading width. The cap only applies at md and up — below
+// that the window is too narrow for it to matter, so chat is always full width
+// (and the top-bar toggle is hidden).
+const MSG_W =
+  "md:max-w-[var(--app-chat-column-width,var(--width-chat-message-max))]";
 
 /** Animates the full-width toggle; every surface it widens uses this. */
 export const FULL_WIDTH_TRANSITION =
@@ -85,7 +86,11 @@ export interface ChatUIProps {
   /** Currently selected models for multi-model comparison. */
   selectedModels?: SelectedModel[];
 
-  /** When on, messages drop the reading-width cap and fill the window. */
+  /**
+   * When on, the chat is in full-width mode: messages use its padding layout.
+   * Their width comes from the page's `--app-chat-column-width`, not from
+   * this prop.
+   */
   fullWidthChat?: boolean;
 }
 
@@ -123,11 +128,8 @@ const ChatUI = React.memo(
     const emptyDocs = useMemo<OnyxDocument[]>(() => [], []);
     const emptyChildrenIds = useMemo<number[]>(() => [], []);
 
-    // Reading-width cap on messages; full-width mode widens it to 100%.
-    const msgWidth = cn(
-      fullWidthChat ? MSG_FULL_W : MSG_MAX_W,
-      FULL_WIDTH_TRANSITION
-    );
+    // Reading-width cap on messages, from the page's chat column width.
+    const msgWidth = cn(MSG_W, FULL_WIDTH_TRANSITION);
 
     // Lookup: model identifier → provider slug (for icon resolution).
     const modelProviderLookup = useMemo(
@@ -199,8 +201,8 @@ const ChatUI = React.memo(
       [messageTree, modelProviderLookup]
     );
 
-    const lastMessage = messages[messages.length - 1];
-    // After a reload the error text is on the message, not in the store.
+    // The error message that ends the chain, when no multi-model panel
+    // shows it.
     const chainEndError = getChainEndError(messages, messageTree);
     // A failed retry's error pages to the turn's earlier replies.
     const errorSiblings =
@@ -317,25 +319,10 @@ const ChatUI = React.memo(
                   )}
                 </div>
               );
-            } else if (message.type === "assistant") {
-              if ((error || loadError) && i === messages.length - 1) {
-                return (
-                  <div
-                    key={`error-${message.nodeId}`}
-                    className={cn("p-4 w-full self-center", msgWidth)}
-                  >
-                    <ErrorBanner
-                      resubmit={onResubmit}
-                      error={error || loadError || ""}
-                      errorCode={message.errorCode || undefined}
-                      isRetryable={message.isRetryable ?? true}
-                      details={message.errorDetails || undefined}
-                      stackTrace={message.stackTrace || undefined}
-                    />
-                  </div>
-                );
-              }
-
+            } else if (
+              message.type === "assistant" ||
+              message.type === "error"
+            ) {
               const previousMessage = i !== 0 ? messages[i - 1] : null;
 
               // Skip assistant messages already rendered in MultiModelResponseView
@@ -361,68 +348,89 @@ const ChatUI = React.memo(
                   key={messageReactComponentKey}
                   className={cn("w-full self-center", msgWidth)}
                 >
-                  <AgentMessage
-                    fullWidthChat={fullWidthChat}
-                    rawPackets={message.packets}
-                    packetCount={message.packetCount}
-                    chatState={chatStateData}
-                    nodeId={message.nodeId}
-                    messageId={message.messageId}
-                    currentFeedback={message.currentFeedback}
-                    llmManager={llmManager}
-                    otherMessagesCanSwitchTo={
-                      parentMessage?.childrenNodeIds ?? emptyChildrenIds
-                    }
-                    onMessageSelection={selectMessage}
-                    onRegenerate={createRegenerator}
-                    onBranch={branchHandler}
-                    parentMessage={previousMessage}
-                    processingDurationSeconds={
-                      message.processingDurationSeconds
-                    }
-                  />
+                  {(message.type !== "error" || message.packets.length > 0) && (
+                    <AgentMessage
+                      fullWidthChat={fullWidthChat}
+                      rawPackets={message.packets}
+                      packetCount={message.packetCount}
+                      restoredPacketCount={message.restoredPacketCount}
+                      chatState={chatStateData}
+                      nodeId={message.nodeId}
+                      messageId={message.messageId}
+                      currentFeedback={message.currentFeedback}
+                      llmManager={llmManager}
+                      otherMessagesCanSwitchTo={
+                        parentMessage?.childrenNodeIds ?? emptyChildrenIds
+                      }
+                      onMessageSelection={selectMessage}
+                      onRegenerate={createRegenerator}
+                      onBranch={branchHandler}
+                      parentMessage={previousMessage}
+                      processingDurationSeconds={
+                        message.processingDurationSeconds
+                      }
+                      hideFooter={message.type === "error"}
+                      disableTTS={message.type === "error"}
+                    />
+                  )}
+                  {message.type === "error" && (
+                    <ErrorBanner
+                      resubmit={
+                        chatState === "input" && i === messages.length - 1
+                          ? onResubmit
+                          : undefined
+                      }
+                      error={message.errorMessage ?? ""}
+                      errorCode={message.errorCode ?? undefined}
+                      isRetryable={message.isRetryable ?? true}
+                      details={message.errorDetails ?? undefined}
+                      stackTrace={message.stackTrace}
+                    />
+                  )}
+                  {/* An error message has no toolbar, so a failed retry's
+                      error gets its own pager back to the turn's earlier
+                      replies. */}
+                  {chainEndError?.nodeId === message.nodeId &&
+                    errorSiblings.length > 1 && (
+                      <div
+                        className="flex pt-1"
+                        data-testid="ChatUI/error-switcher"
+                      >
+                        <MessageSwitcher
+                          disableForStreaming={chatState !== "input"}
+                          currentPage={
+                            errorSiblings.indexOf(chainEndError.nodeId) + 1
+                          }
+                          totalPages={errorSiblings.length}
+                          handlePrevious={() => {
+                            const i = errorSiblings.indexOf(
+                              chainEndError.nodeId
+                            );
+                            const prev = errorSiblings[i - 1];
+                            if (prev !== undefined) selectMessage(prev);
+                          }}
+                          handleNext={() => {
+                            const i = errorSiblings.indexOf(
+                              chainEndError.nodeId
+                            );
+                            const next = errorSiblings[i + 1];
+                            if (next !== undefined) selectMessage(next);
+                          }}
+                        />
+                      </div>
+                    )}
                 </div>
               );
             }
             return null;
           })}
 
-          {/* Error banner when last message is user message or error type.
-              Skip for multi-model per-panel errors — those are shown in
-              their own panel, not as a global banner. */}
-          {(((error !== null || loadError !== null) &&
-            lastMessage?.type === "user") ||
-            chainEndError) && (
+          {(error || loadError) && (
             <div className={cn("p-4 w-full self-center", msgWidth)}>
               <ErrorBanner
-                resubmit={onResubmit}
-                error={chainEndError?.message || error || loadError || ""}
-                errorCode={lastMessage?.errorCode || undefined}
-                isRetryable={lastMessage?.isRetryable ?? true}
-                details={lastMessage?.errorDetails || undefined}
-                stackTrace={lastMessage?.stackTrace || undefined}
+                resubmit={chatState === "input" ? onResubmit : undefined}
+                error={error || loadError || ""}
               />
-              {chainEndError && errorSiblings.length > 1 && (
-                <div className="flex pt-1" data-testid="ChatUI/error-switcher">
-                  <MessageSwitcher
-                    disableForStreaming={chatState !== "input"}
-                    currentPage={
-                      errorSiblings.indexOf(chainEndError.nodeId) + 1
-                    }
-                    totalPages={errorSiblings.length}
-                    handlePrevious={() => {
-                      const i = errorSiblings.indexOf(chainEndError.nodeId);
-                      const prev = errorSiblings[i - 1];
-                      if (prev !== undefined) selectMessage(prev);
-                    }}
-                    handleNext={() => {
-                      const i = errorSiblings.indexOf(chainEndError.nodeId);
-                      const next = errorSiblings[i + 1];
-                      if (next !== undefined) selectMessage(next);
-                    }}
-                  />
-                </div>
-              )}
             </div>
           )}
         </div>

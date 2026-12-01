@@ -5,10 +5,7 @@ import { Button } from "@opal/components";
 import { CopyButton } from "@opal/components";
 import { getErrorIcon, getErrorTitle } from "./errorHelpers";
 import { inferSavedErrorCode } from "@/sections/chat/chainEndError";
-import {
-  RateLimitDetails,
-  RATE_LIMITED_ERROR_CODE,
-} from "@/app/app/interfaces";
+import { RateLimitDetails, RATE_LIMITED_ERROR_CODE } from "@/app/app/types";
 import { useTranslations } from "next-intl";
 
 const COUNTDOWN_TICK_MS = 1_000;

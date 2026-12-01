@@ -1254,7 +1254,7 @@
       "decisionModel": {
         "title": "نموذج القرار",
         "openAiDecisionsModelName": "قرارات OpenAI (GPT-6 Luna)",
-        "description": "اختر نموذجًا لميزات التصنيف والمراجعة المستقبلية. لا يستخدم Onyx هذا النموذج بعد.",
+        "description": "يستخدم البحث الداخلي هذا النموذج لترتيب النتائج وتحديد مقدار السياق المضاف. يمكنك أيضًا تعيينه في تفضيلات الدردشة.",
         "clear": "مسح",
         "notConfigured": "غير مُعدّ",
         "saveFailed": "تعذّر تحديث نموذج القرار"
@@ -2225,9 +2225,9 @@
         "description": "يُنشئ عناوين الجلسات. يعمل النموذج السريع منخفض التكلفة بشكل جيد.",
         "title": "نموذج تسمية المحادثات"
       },
-      "searchSelectionModel": {
-        "description": "يختار المستندات المسترجعة ويتحقق منها. يمكن لنموذج سريع ومنخفض التكلفة تقليل تكاليف البحث، لكنه قد يؤثر في جودة الإجابات.",
-        "title": "نموذج اختيار البحث"
+      "searchDecisionModel": {
+        "description": "يختار المستندات المسترجعة ويحدد مقدار السياق المضاف. يرتبها نموذج القرار في استدعاء واحد. ويختارها نموذج اللغة كما كان من قبل.",
+        "title": "نموذج قرار البحث"
       },
       "taskModels": {
         "loadFailed": "تعذر تحميل نماذج المهام",
@@ -2408,7 +2408,7 @@
       "toasts": {
         "chatNamingUpdateFailed": "تعذر تحديث نموذج تسمية المحادثة",
         "providerResolveFailed": "تعذّر تحديد الموفر",
-        "searchSelectionUpdateFailed": "تعذر تحديث نموذج اختيار مستندات البحث",
+        "searchDecisionUpdateFailed": "تعذر تحديث نموذج قرار البحث",
         "settingsUpdateFailed": "فشل تحديث الإعدادات",
         "systemPromptUpdateFailed": "فشل تحديث مطالبة النظام",
         "toolsUpdateFailed": "فشل تحديث الأدوات",
@@ -5818,6 +5818,9 @@
         },
         "uploaded": {
           "label": "{count, plural, one {تم رفع # ملف} other {تم رفع # ملفات}}"
+        },
+        "uploadedWithWarning": {
+          "label": "{count, plural, one {تم رفع # ملف} other {تم رفع # ملفات}}, غير مكتمل: {error}"
         }
       },
       "sensitiveWarning": {
@@ -12104,6 +12107,9 @@
       "failedFiles": {
         "toast": "{count, plural, one {فشل ملف وتمت إزالته: {names}} other {فشلت ملفات وتمت إزالتها: {names}}}"
       },
+      "firstOpenLoader": {
+        "ariaLabel": "جارٍ تحميل المحادثة"
+      },
       "newChatButton": {
         "label": "بدء محادثة جديدة"
       },
@@ -12338,7 +12344,9 @@
           "speakingPlaceholder": "{appName} يتحدث..."
         },
         "sendButton": {
-          "processingFilesTooltip": "في انتظار انتهاء معالجة الملفات المرفقة"
+          "processingFilesTooltip": "في انتظار انتهاء معالجة الملفات المرفقة",
+          "stoppingLabel": "جارٍ الإيقاف…",
+          "reloadLabel": "تحقق مجددًا"
         },
         "tabReadingButton": {
           "readLabel": "قراءة هذا التبويب",
@@ -13667,6 +13675,10 @@
       "incognito": {
         "title": "أنت في وضع التخفي"
       }
+    },
+    "readiness": {
+      "stopFailed": "تعذر إيقاف الرد. حاول مرة أخرى.",
+      "checkFailed": "تعذر التأكد من انتهاء الرد. تحقق مجددًا قبل إرسال رسالة أخرى."
     }
   },
   "common": {

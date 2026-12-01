@@ -29,8 +29,21 @@ from sqlalchemy.orm import Session, joinedload, load_only, selectinload
 from sqlalchemy.sql.expression import ColumnElement
 from sqlalchemy.sql.selectable import CTE
 
-from onyx.agents.models import CompactionCheckpoint
-from onyx.chat.response_models import HistoryLink, SessionAncestor
+from onyx.agents.models import (
+    CompactionCheckpoint,
+    ExecutionStatus,
+    RunFailure,
+    RunFailureKind,
+    RunStatus,
+)
+from onyx.chat.errors import chat_error
+from onyx.chat.models import (
+    HistoryLink,
+    MessageRendering,
+    PresentationMode,
+    SessionAncestor,
+)
+from onyx.chat.response import message_thinking
 from onyx.configs.chat_configs import HARD_DELETE_CHATS
 from onyx.configs.constants import (
     ANONYMOUS_USER_UUID,
@@ -45,14 +58,19 @@ from onyx.context.search.models import (
     extract_image_url_from_metadata,
 )
 from onyx.context.search.models import SearchDoc as ServerSearchDoc
-from onyx.db.enums import IncognitoRecordMode, record_mode_persists_content
+from onyx.db.enums import (
+    IncognitoRecordMode,
+    record_mode_persists_content,
+)
 from onyx.db.models import (
     ChatMessage,
     ChatMessage__SearchDoc,
+    ChatResponseItem,
     ChatSession,
     ChatSessionSharedStatus,
     FileRecord,
     Persona,
+    StoredToolResult,
     Tool,
     ToolCall,
     User,
@@ -73,16 +91,21 @@ from onyx.file_store.utils import (
     chat_image_gen_metadata,
     plaintext_file_name_for_id,
 )
+from onyx.llm.models import AssistantMessage, GenerationRequestParams, TextContent
+from onyx.llm.models import ToolCall as AgentToolCall
 from onyx.llm.override_models import LLMOverride, PromptOverride
 from onyx.server.query_and_chat.models import (
     AUTO_PLACE_AFTER_LATEST_MESSAGE,
     ChatMessageDetail,
 )
+from onyx.server.query_and_chat.streaming_models import StreamingError
 from onyx.tools.constants import (
     FILE_READER_TOOL_ID,
     IMAGE_GENERATION_TOOL_ID,
     PYTHON_TOOL_ID,
 )
+from onyx.tools.models import FileReadResult, LlmPythonExecutionResult
+from onyx.tools.tool_implementations.images.models import FinalImageGenerationResponse
 from onyx.utils.logger import setup_logger
 from onyx.utils.postgres_sanitization import sanitize_string
 
@@ -99,7 +122,21 @@ def visible_chat_messages_filter() -> ColumnElement[bool]:
     return ChatMessage.message_type != MessageType.SUMMARY
 
 
-# Note: search/streaming packet helpers moved to streaming_utils.py
+def session_descendants(root_id: UUID | None = None) -> CTE:
+    """Map conversations to their policy-owning root for lifecycle queries."""
+    roots = select(
+        ChatSession.id, ChatSession.id.label("root_id"), ChatSession.time_created
+    ).where(ChatSession.spawned_by_message_id.is_(None))
+    if root_id is not None:
+        roots = roots.where(ChatSession.id == root_id)
+    descendants = roots.cte("session_descendants", recursive=True)
+    # UNION stops traversal if corrupt ancestry repeats a row.
+    return descendants.union(
+        select(ChatSession.id, descendants.c.root_id, ChatSession.time_created)
+        .select_from(ChatSession)
+        .join(ChatMessage, ChatMessage.id == ChatSession.spawned_by_message_id)
+        .join(descendants, ChatMessage.chat_session_id == descendants.c.id)
+    )
 
 
 def get_chat_session_by_id(
@@ -151,6 +188,19 @@ def get_chat_session_by_id(
         raise ValueError("Chat session has been deleted")
 
     return chat_session
+
+
+def get_owned_chat_session(
+    chat_session_id: UUID | str, user_id: UUID, db_session: Session
+) -> ChatSession | None:
+    """Read a root session with this exact owner, including deleted sessions."""
+    return db_session.scalar(
+        select(ChatSession).where(
+            ChatSession.id == chat_session_id,
+            ChatSession.user_id == user_id,
+            ChatSession.spawned_by_message_id.is_(None),
+        )
+    )
 
 
 def get_chat_sessions_by_slack_thread_id(
@@ -716,6 +766,7 @@ def add_chats_to_session_from_slack_thread(
     slack_chat_session_id: UUID,
     new_chat_session_id: UUID,
 ) -> None:
+    """Copy displayed conversation content and commit the new message tree."""
     source_session = db_session.get(ChatSession, slack_chat_session_id)
     if source_session and source_session.incognito_record_mode is not None:
         raise ValueError("Incognito chat sessions cannot be duplicated")
@@ -729,10 +780,11 @@ def add_chats_to_session_from_slack_thread(
         user_id=None,  # Ignore user permissions for this
         db_session=db_session,
         skip_permission_check=True,
+        prefetch_response_items=True,
     ):
         if chat_message.message_type == MessageType.SYSTEM:
             continue
-        # Duplicate the message
+        reasoning = get_chat_message_reasoning(chat_message)
         new_root_message = create_new_chat_message(
             db_session=db_session,
             chat_session_id=new_chat_session_id,
@@ -742,8 +794,10 @@ def add_chats_to_session_from_slack_thread(
             error=chat_message.error,
             token_count=chat_message.token_count,
             message_type=chat_message.message_type,
-            reasoning_tokens=chat_message.reasoning_tokens,
+            reasoning_tokens=reasoning,
+            commit=False,
         )
+    db_session.commit()
 
 
 def add_search_docs_to_chat_message(
@@ -772,14 +826,17 @@ def add_search_docs_to_tool_call(
 
     Args:
         tool_call_id: The ID of the tool call
-        search_doc_ids: List of search document IDs to link
+        search_doc_ids: Search document IDs to link, in the order the tool
+            returned them (stored as each link's position)
         db_session: The database session
     """
     from onyx.db.models import ToolCall__SearchDoc
 
-    for search_doc_id in search_doc_ids:
+    for position, search_doc_id in enumerate(search_doc_ids):
         tool_call_search_doc = ToolCall__SearchDoc(
-            tool_call_id=tool_call_id, search_doc_id=search_doc_id
+            tool_call_id=tool_call_id,
+            search_doc_id=search_doc_id,
+            position=position,
         )
         db_session.add(tool_call_search_doc)
 
@@ -791,6 +848,9 @@ def get_chat_messages_by_session(
     skip_permission_check: bool = False,
     prefetch_top_two_level_tool_calls: bool = True,
     prefetch_message_details: bool = False,
+    # Only the session replay reads tool call search docs; building chat
+    # history for a new message does not, so it skips this load.
+    prefetch_tool_call_search_docs: bool = False,
 ) -> list[ChatMessage]:
     if not skip_permission_check:
         # bug if we ever call this expecting the permission check to not be skipped
@@ -810,6 +870,7 @@ def get_chat_messages_by_session(
 
     if prefetch_message_details:
         stmt = stmt.options(
+            selectinload(ChatMessage.response_items),
             selectinload(ChatMessage.chat_message_feedbacks),
             selectinload(ChatMessage.search_docs),
         )
@@ -817,11 +878,13 @@ def get_chat_messages_by_session(
     # This should handle both the top level tool calls and deep research
     # If there are future nested agents, this can be extended.
     if prefetch_top_two_level_tool_calls:
-        # Load tool_calls and their direct children (one level deep)
+        # Load tool_calls and their direct children (one level deep), and on
+        # request their search docs
+        tool_call_loads = [selectinload(ToolCall.tool_call_children)]
+        if prefetch_tool_call_search_docs:
+            tool_call_loads.append(selectinload(ToolCall.search_docs))
         stmt = stmt.options(
-            selectinload(ChatMessage.tool_calls).selectinload(
-                ToolCall.tool_call_children
-            )
+            selectinload(ChatMessage.tool_calls).options(*tool_call_loads)
         )
         result = db_session.scalars(stmt).unique().all()
     else:
@@ -864,54 +927,15 @@ def get_or_create_root_message(
         return new_root_message
 
 
-def reserve_message_id(
-    db_session: Session,
-    chat_session_id: UUID,
-    parent_message: int,
-    message_type: MessageType = MessageType.ASSISTANT,
-    model_display_name: str | None = None,
-) -> ChatMessage:
-    # Create an temporary holding chat message to the updated and saved at the end
-    empty_message = ChatMessage(
-        chat_session_id=chat_session_id,
-        parent_message_id=parent_message,
-        latest_child_message_id=None,
-        message="Response was terminated prior to completion, try regenerating.",
-        token_count=15,
-        message_type=message_type,
-        model_display_name=model_display_name,
-    )
-
-    # Add the empty message to the session
-    db_session.add(empty_message)
-    db_session.flush()
-
-    # Get the parent message and set its child pointer to the current message
-    parent_chat_message = (
-        db_session.query(ChatMessage).filter(ChatMessage.id == parent_message).first()
-    )
-    if parent_chat_message:
-        parent_chat_message.latest_child_message_id = empty_message.id
-
-    # Committing because it's ok to recover this state. More clear to the user than it is now.
-    # Ideally there's a special UI for a case like this with a regenerate button but not needed for now.
-    db_session.commit()
-
-    return empty_message
-
-
-def reserve_multi_model_message_ids(
+def reserve_chat_response_ids(
     db_session: Session,
     chat_session_id: UUID,
     parent_message_id: int,
     model_display_names: list[str],
-) -> list[ChatMessage]:
-    """Reserve N assistant message placeholders for multi-model parallel streaming.
-
-    All messages share the same parent (the user message). The parent's
-    latest_child_message_id points to the LAST reserved message so that the
-    default history-chain walker picks it up.
-    """
+) -> list[int]:
+    """Reserve assistant responses and select the last response as the active branch."""
+    if not model_display_names:
+        raise ValueError("At least one response model is required")
     reserved: list[ChatMessage] = []
     for display_name in model_display_names:
         msg = ChatMessage(
@@ -919,7 +943,7 @@ def reserve_multi_model_message_ids(
             parent_message_id=parent_message_id,
             latest_child_message_id=None,
             message="Response was terminated prior to completion, try regenerating.",
-            token_count=15,  # placeholder; updated on completion by llm_loop_completion_handle
+            token_count=15,
             message_type=MessageType.ASSISTANT,
             model_display_name=display_name,
         )
@@ -939,7 +963,7 @@ def reserve_multi_model_message_ids(
         parent.latest_child_message_id = reserved[-1].id
 
     db_session.commit()
-    return reserved
+    return [message.id for message in reserved]
 
 
 def set_preferred_response(
@@ -1230,6 +1254,33 @@ def translate_db_search_doc_to_saved_search_doc(
     )
 
 
+def get_chat_message_reasoning(chat_message: ChatMessage) -> str | None:
+    """Read displayed thinking from the accepted answer or latest partial output."""
+    # Legacy responses have no recorded SDK steps.
+    if chat_message.response_status is None:
+        return chat_message.reasoning_tokens
+    for item in sorted(
+        chat_message.response_items,
+        key=lambda item: item.step_index,
+        reverse=True,
+    ):
+        if chat_message.response_status == RunStatus.COMPLETE and not item.is_answer:
+            continue
+        rendering = (
+            MessageRendering.model_validate(item.rendering)
+            if item.rendering is not None
+            else MessageRendering()
+        )
+        if rendering.mode != PresentationMode.ANSWER:
+            continue
+        return message_thinking(
+            item.message,
+            rendering.think_tool,
+            text_as_thinking=rendering.text_as_thinking,
+        )
+    return None
+
+
 def translate_db_message_to_chat_message_detail(
     chat_message: ChatMessage,
     remove_doc_content: bool = False,
@@ -1264,20 +1315,42 @@ def translate_db_message_to_chat_message_detail(
     top_documents = sorted(
         top_documents, key=lambda doc: doc.score or 0.0, reverse=True
     )
+    request_params = (
+        GenerationRequestParams.model_validate(
+            chat_message.request_params, extra="ignore"
+        )
+        if chat_message.request_params is not None
+        else None
+    )
+    error_info = (
+        chat_error(chat_message.response_failure)
+        if chat_message.response_failure is not None
+        else StreamingError(error=chat_message.error)
+        if chat_message.error is not None
+        else None
+    )
+    if error_info is not None and request_params is not None:
+        error_info.details = {
+            **(error_info.details or {}),
+            "model": request_params.model_name,
+            "provider": request_params.model_provider,
+        }
     chat_msg_detail = ChatMessageDetail(
         chat_session_id=chat_message.chat_session_id,
         message_id=chat_message.id,
         parent_message=chat_message.parent_message_id,
         latest_child_message=chat_message.latest_child_message_id,
         message=chat_message.message,
-        reasoning_tokens=chat_message.reasoning_tokens,
-        request_params=chat_message.request_params,
+        reasoning_tokens=get_chat_message_reasoning(chat_message),
+        request_params=request_params,
         message_type=chat_message.message_type,
         context_docs=top_documents,
         citations=converted_citations,
         time_sent=chat_message.time_sent,
         files=chat_message.files or [],
-        error=chat_message.error,
+        error=error_info.error if error_info is not None else None,
+        error_info=error_info,
+        response_status=chat_message.response_status,
         current_feedback=current_feedback,
         processing_duration_seconds=chat_message.processing_duration_seconds,
         preferred_response_id=chat_message.preferred_response_id,
@@ -1501,46 +1574,6 @@ def create_chat_history_chain(
     return mainline_messages
 
 
-def find_summary_for_ancestry(
-    db_session: Session,
-    session_id: UUID,
-    message_ids: list[int],
-) -> ChatMessage | None:
-    """Find a summary on selected ancestry; IDs must run from newest to oldest."""
-    if not message_ids:
-        return None
-    # One array parameter keeps the query the same size however long the history is.
-    ancestry = bindparam("ancestry", message_ids, type_=postgresql.ARRAY(Integer))
-    return db_session.scalar(
-        select(ChatMessage)
-        .where(
-            ChatMessage.chat_session_id == session_id,
-            ChatMessage.message_type == MessageType.SUMMARY,
-            ChatMessage.parent_message_id == any_(ancestry),
-        )
-        # Nearest ancestor first, then the newest summary on that ancestor.
-        .order_by(
-            func.array_position(ancestry, ChatMessage.parent_message_id),
-            ChatMessage.id.desc(),
-        )
-        .limit(1)
-    )
-
-
-def find_summary_for_branch(
-    db_session: Session,
-    chat_history: list[ChatMessage],
-) -> ChatMessage | None:
-    """Find the summary on the nearest selected ancestor, regardless of save time."""
-    if not chat_history:
-        return None
-    return find_summary_for_ancestry(
-        db_session,
-        chat_history[0].chat_session_id,
-        [message.id for message in reversed(chat_history)],
-    )
-
-
 # --- Chat forking ("Branch from here") ---
 
 _FORK_TITLE_MAX_LEN = 200
@@ -1560,6 +1593,62 @@ class ForkResult:
 
 def _fork_title(description: str | None) -> str:
     return f"Branch of {description or _FORK_UNTITLED_LABEL}"[:_FORK_TITLE_MAX_LEN]
+
+
+# The failure a branch shows for a response that had not finished in the
+# source. Its execution state (owner, checkpoint) belongs to the source run.
+_FORK_UNFINISHED_RESPONSE = "The response was not finished when the chat was branched."
+
+# The ids that the chat runtime gives its messages embed the id of a chat
+# message: `chat:<id>` (a question; also `chat:<id>:file:<file id>` and
+# `chat:<id>:context`), `<id>:<step>` (one model generation of response <id>),
+# `<id>:<step>:result:<call id>` (a tool result), `run:<id>:input:<n>` (the
+# instruction of a child run). Responses saved before the shared runtime use
+# `chat:<id>` and `chat:<id>:step:<n>...`.
+_RUNTIME_MESSAGE_ID = re.compile(r"(chat:|run:)?([0-9]+)(:.*)?", re.DOTALL)
+_RUNTIME_FILE_SUFFIX = ":file:"
+
+
+def _fork_runtime_message_id(
+    message_id: str | None,
+    message_ids: dict[int, int],
+    file_map: dict[str, str] | None = None,
+) -> str | None:
+    """The id that a runtime message of the source has in the branch, or None
+    when the id does not name a copied chat message. `message_ids` maps the
+    source's chat message ids to the branch's."""
+    match = _RUNTIME_MESSAGE_ID.fullmatch(message_id or "")
+    if match is None:
+        return None
+    new_id = message_ids.get(int(match.group(2)))
+    if new_id is None:
+        return None
+    prefix, suffix = match.group(1) or "", match.group(3) or ""
+    if prefix == "chat:" and suffix.startswith(_RUNTIME_FILE_SUFFIX) and file_map:
+        file_id = suffix[len(_RUNTIME_FILE_SUFFIX) :]
+        suffix = _RUNTIME_FILE_SUFFIX + file_map.get(file_id, file_id)
+    return f"{prefix}{new_id}{suffix}"
+
+
+def _fork_response_outcome(
+    response: ChatMessage,
+) -> tuple[RunStatus | None, RunFailure | None]:
+    """The saved outcome of a response, as its copy in a branch records it. A
+    response that never finished cannot be resumed in the branch (its
+    checkpoint and its owner are bound to the source response), so its copy
+    is a failed response, as upstream records an abandoned one."""
+    status = response.response_status
+    if status is None or status.is_terminal:
+        return status, response.response_failure
+    return RunStatus.ERROR, RunFailure(
+        kind=RunFailureKind.EXECUTION, message=_FORK_UNFINISHED_RESPONSE
+    )
+
+
+def _fork_execution_status(status: ExecutionStatus | None) -> ExecutionStatus | None:
+    """A generation or tool call that was still running in the source did not
+    finish in the branch."""
+    return ExecutionStatus.ERROR if status == ExecutionStatus.RUNNING else status
 
 
 # Path of `build_frontend_file_url` / `build_full_frontend_file_url`.
@@ -1712,6 +1801,56 @@ class _ForkFileRemap:
                 response = json.dumps(remapped)
         return self.text(response) or ""
 
+    def assistant_message(
+        self,
+        message: AssistantMessage,
+        new_id: str,
+        call_kinds: dict[str, str | None],
+    ) -> AssistantMessage:
+        """A saved model generation for the branch: its id, the chat-file URLs
+        in its text and the file ids in its tool-call arguments. Thinking is
+        kept byte for byte, because providers verify its signature.
+        `call_kinds` maps the tool-call ids to the tools that ran them."""
+        copy = message.model_copy(deep=True)
+        copy.id = new_id
+        for block in copy.content:
+            if isinstance(block, TextContent):
+                block.text = self.text(block.text) or ""
+            elif isinstance(block, AgentToolCall):
+                block.arguments = self.tool_arguments(
+                    block.arguments, call_kinds.get(block.id)
+                )
+        return copy
+
+    def tool_result(
+        self,
+        result: StoredToolResult | None,
+        tool_kind: str | None,
+        message_ids: dict[int, int],
+    ) -> StoredToolResult | None:
+        """A saved tool result for the branch: its id, and the file ids in its
+        text and in the typed details that the UI and the model replay."""
+        if result is None:
+            return None
+        copy = result.model_copy(deep=True)
+        copy.id = (
+            _fork_runtime_message_id(copy.id, message_ids, self._file_map) or copy.id
+        )
+        copy.content = self.tool_response(copy.content, tool_kind)
+        details = copy.details
+        if isinstance(details, FinalImageGenerationResponse):
+            for image in details.generated_images:
+                image.file_id = self.file_id(image.file_id)
+                image.url = self.text(image.url) or image.url
+        elif isinstance(details, LlmPythonExecutionResult):
+            for generated_file in details.generated_files:
+                generated_file.file_link = (
+                    self.text(generated_file.file_link) or generated_file.file_link
+                )
+        elif isinstance(details, FileReadResult):
+            details.file_id = self._uuid_file_id(details.file_id)
+        return copy
+
     def _uuid_file_id(self, raw_file_id: str) -> str:
         """File Reader takes each spelling of a UUID that `UUID()` accepts."""
         try:
@@ -1805,10 +1944,13 @@ def _generated_file_refs(
     generated_images: list[dict] | None,
     tool_call_response: str | None,
     tool_call_arguments: dict[str, Any] | None,
+    result: StoredToolResult | None = None,
 ) -> tuple[list[str], list[str]]:
     """The generated-file ids in the typed fields of one tool call, as
     `(outputs, inputs)`. Outputs are the files that the call wrote. Inputs are
-    the reference images that the model gave to the image tool."""
+    the reference images that the model gave to the image tool. `result` is the
+    call's saved result under the shared runtime, whose typed details name the
+    files that the result text may not."""
     outputs: list[str] = []
     inputs: list[str] = []
 
@@ -1820,6 +1962,15 @@ def _generated_file_refs(
     # The column is written only from an image generation result.
     for image in generated_images or []:
         add_output(image)
+
+    details = result.details if result is not None else None
+    if isinstance(details, FinalImageGenerationResponse):
+        outputs.extend(image.file_id for image in details.generated_images)
+    elif isinstance(details, LlmPythonExecutionResult):
+        for generated_file in details.generated_files:
+            file_id = _file_id_from_chat_file_url(generated_file.file_link)
+            if file_id:
+                outputs.append(file_id)
 
     if tool_kind == IMAGE_GENERATION_TOOL_ID:
         # Rows from before the `generated_images` column: ids in the response.
@@ -1934,6 +2085,7 @@ def _copy_fork_files(
     user: User,
     source: ChatSession,
     path: list[ChatMessage],
+    child_runs: list["_ForkChildRun"],
     tool_calls: list[ToolCall],
     tool_kinds: dict[int, str | None],
     prefill_text: str | None,
@@ -1946,12 +2098,26 @@ def _copy_fork_files(
     The pass is complete before a row is written, because a reference to a
     file can come before the message that holds the file."""
     outputs: list[str] = []
+    # Every text that is copied: the messages of the path and of the child
+    # runs under it, and the text of each saved model generation.
+    copied_messages = [
+        *path,
+        *(message for run in child_runs for message in (run.question, run.response)),
+    ]
+    texts = [message.message for message in copied_messages]
+    texts.extend(
+        block.text
+        for message in copied_messages
+        for item in message.response_items
+        for block in item.message.content
+        if isinstance(block, TextContent)
+    )
     # A link in a message, or in the prefill, can name a generated file of a
     # sibling response, which is not on the copied path. It is an input: the
     # branch gets a copy only if the file carries the stamp of the source.
     inputs: list[str] = [
         file_id
-        for text in (*(message.message for message in path), prefill_text)
+        for text in (*texts, prefill_text)
         for file_id in _chat_file_ids_in_text(text)
     ]
     for tool_call in tool_calls:
@@ -1960,6 +2126,7 @@ def _copy_fork_files(
             generated_images=tool_call.generated_images,
             tool_call_response=tool_call.tool_call_response,
             tool_call_arguments=tool_call.tool_call_arguments,
+            result=tool_call.result,
         )
         outputs.extend(call_outputs)
         inputs.extend(call_inputs)
@@ -2024,9 +2191,14 @@ def _clone_tool_call(
     doc_map: dict[int, int],
     remap: _ForkFileRemap,
     tool_kinds: dict[int, str | None],
+    message_ids: dict[int, int],
+    tool_call_ids: dict[int, int],
 ) -> list[int]:
     """Clone one tool call and its descendants. Returns every cloned search doc
-    id linked under it so the caller can also link them to the message."""
+    id linked under it so the caller can also link them to the message.
+
+    `message_ids` maps the chat messages copied so far (source id to branch
+    id); `tool_call_ids` is filled with the same map for tool calls."""
     tool_kind = _tool_kind_of(tool_kinds, tool_call)
     new_tool_call = ToolCall(
         chat_session_id=new_session_id,
@@ -2040,14 +2212,20 @@ def _clone_tool_call(
         tool_call_arguments=remap.tool_arguments(
             tool_call.tool_call_arguments, tool_kind
         ),
-        # Replay reads generated-file ids out of the response text.
-        tool_call_response=remap.tool_response(tool_call.tool_call_response, tool_kind),
+        # A call saved before the shared runtime keeps its output here, and
+        # replay reads generated-file ids out of it.
+        legacy_response=remap.tool_response(tool_call.legacy_response, tool_kind),
+        # The shared runtime's record of the call: without it the branch
+        # would show the call with no result and the model would see none.
+        operation_status=_fork_execution_status(tool_call.operation_status),
+        result=remap.tool_result(tool_call.result, tool_kind, message_ids),
         tool_call_tokens=tool_call.tool_call_tokens,
         # Points at the branch's copies: both `file_id` and `url` carry the id.
         generated_images=remap.generated_images(tool_call.generated_images),
     )
     db_session.add(new_tool_call)
     db_session.flush()
+    tool_call_ids[tool_call.id] = new_tool_call.id
 
     doc_ids = [
         _clone_search_doc(db_session, doc, doc_map) for doc in tool_call.search_docs
@@ -2071,6 +2249,248 @@ def _clone_tool_call(
                 doc_map=doc_map,
                 remap=remap,
                 tool_kinds=tool_kinds,
+                message_ids=message_ids,
+                tool_call_ids=tool_call_ids,
+            )
+        )
+    return doc_ids
+
+
+def _clone_response_record(
+    db_session: Session,
+    src: ChatMessage,
+    new_message: ChatMessage,
+    children_by_parent: dict[int, list[ToolCall]],
+    doc_map: dict[int, int],
+    remap: _ForkFileRemap,
+    tool_kinds: dict[int, str | None],
+    message_ids: dict[int, int],
+    tool_call_ids: dict[int, int],
+) -> list[int]:
+    """Copy what the shared runtime saved for response `src` onto its copy
+    `new_message`: the outcome, each model generation (`chat_response_item`)
+    and each tool call with its result. A response saved before the shared
+    runtime has only tool calls. Returns the cloned search doc ids.
+
+    The UI replays a reopened chat from these rows, and the next message's
+    prompt is built from them, so a branch without them would show an answer
+    with no tool results and could not be continued faithfully."""
+    new_message.response_status, new_message.response_failure = _fork_response_outcome(
+        src
+    )
+    tool_calls = sorted(
+        src.tool_calls or [], key=lambda tc: (tc.turn_number, tc.tab_index)
+    )
+    # The saved generation names its calls by id; the tool that ran each one
+    # is on the tool call row of the same step.
+    call_kinds: dict[int, dict[str, str | None]] = {}
+    for tool_call in tool_calls:
+        call_kinds.setdefault(tool_call.turn_number, {})[tool_call.tool_call_id] = (
+            _tool_kind_of(tool_kinds, tool_call)
+        )
+    for item in sorted(src.response_items, key=lambda item: item.step_index):
+        # Item ids are primary keys and embed the response's message id.
+        new_item_id = (
+            _fork_runtime_message_id(item.id, {src.id: new_message.id})
+            or f"{new_message.id}:{item.step_index}"
+        )
+        db_session.add(
+            ChatResponseItem(
+                id=new_item_id,
+                chat_message_id=new_message.id,
+                step_index=item.step_index,
+                message=remap.assistant_message(
+                    item.message, new_item_id, call_kinds.get(item.step_index, {})
+                ),
+                generation_status=_fork_execution_status(item.generation_status),
+                is_answer=item.is_answer,
+                # Sources are named by document id, which a copy keeps.
+                rendering=item.rendering,
+            )
+        )
+    doc_ids: list[int] = []
+    for tool_call in tool_calls:
+        doc_ids.extend(
+            _clone_tool_call(
+                db_session=db_session,
+                tool_call=tool_call,
+                new_session_id=new_message.chat_session_id,
+                new_message_id=new_message.id,
+                # A child run's tool calls also point at the call that started
+                # the run, which was copied before them.
+                new_parent_tool_call_id=(
+                    tool_call_ids.get(tool_call.parent_tool_call_id)
+                    if tool_call.parent_tool_call_id is not None
+                    else None
+                ),
+                children_by_parent=children_by_parent,
+                doc_map=doc_map,
+                remap=remap,
+                tool_kinds=tool_kinds,
+                message_ids=message_ids,
+                tool_call_ids=tool_call_ids,
+            )
+        )
+    db_session.flush()
+    return doc_ids
+
+
+@dataclass(frozen=True)
+class _ForkChildRun:
+    """One run of a child agent (deep research, coding): the instruction and
+    the response, both rows of the child's own chat session."""
+
+    question: ChatMessage
+    response: ChatMessage
+
+
+def _load_fork_child_runs(
+    db_session: Session, path: list[ChatMessage]
+) -> list[_ForkChildRun]:
+    """The child-agent runs that the tool calls of `path` started, parents
+    before children and, per level, oldest first (so a run comes after the run
+    of the same agent that it continues)."""
+    runs: list[_ForkChildRun] = []
+    seen: set[int] = set()
+    invoking_ids = [tool_call.id for src in path for tool_call in src.tool_calls or []]
+    for _depth in range(MAX_AGENT_DEPTH + 1):
+        if not invoking_ids:
+            break
+        questions = {
+            question.id: question
+            for question in db_session.scalars(
+                select(ChatMessage).where(
+                    ChatMessage.invoking_tool_call_id.in_(invoking_ids)
+                )
+            ).all()
+        }
+        if not questions:
+            break
+        responses = db_session.scalars(
+            select(ChatMessage)
+            .where(
+                ChatMessage.parent_message_id.in_(list(questions)),
+                ChatMessage.message_type == MessageType.ASSISTANT,
+            )
+            .options(
+                selectinload(ChatMessage.response_items),
+                selectinload(ChatMessage.tool_calls).selectinload(ToolCall.search_docs),
+            )
+        ).all()
+        invoking_ids = []
+        for response in sorted(responses, key=lambda response: response.id):
+            question = (
+                questions.get(response.parent_message_id)
+                if response.parent_message_id is not None
+                else None
+            )
+            if question is None or response.id in seen:
+                continue
+            if len(runs) >= MAX_AGENT_HISTORY_RUNS:
+                raise OnyxError(
+                    OnyxErrorCode.BAD_REQUEST,
+                    "This chat has too many agent runs to branch",
+                )
+            seen.add(response.id)
+            runs.append(_ForkChildRun(question=question, response=response))
+            invoking_ids.extend(tool_call.id for tool_call in response.tool_calls or [])
+    return runs
+
+
+def _copy_fork_child_runs(
+    db_session: Session,
+    user: User,
+    new_persona_id: int | None,
+    child_runs: list[_ForkChildRun],
+    doc_map: dict[int, int],
+    remap: _ForkFileRemap,
+    tool_kinds: dict[int, str | None],
+    message_ids: dict[int, int],
+    tool_call_ids: dict[int, int],
+) -> list[int]:
+    """Copy the child-agent runs under the copied path. Each child agent is a
+    chat session of its own (`spawned_by_message_id`), so the branch gets its
+    own child sessions, linked to the branch's tool calls. Returns the cloned
+    search doc ids, which the caller links to the branch as the source's are.
+
+    A run is skipped when its invoking tool call, the response that created
+    its agent, or the run it continues is not copied. The copied part of an
+    agent's history is then still one chain, as the runtime requires."""
+    new_sessions: dict[UUID, ChatSession] = {}
+    doc_ids: list[int] = []
+    for run in child_runs:
+        question, response = run.question, run.response
+        old_session = db_session.get(ChatSession, question.chat_session_id)
+        if (
+            old_session is None
+            or old_session.spawned_by_message_id is None
+            or question.invoking_tool_call_id is None
+        ):
+            continue
+        new_creator_id = message_ids.get(old_session.spawned_by_message_id)
+        new_invoking_id = tool_call_ids.get(question.invoking_tool_call_id)
+        new_predecessor_id: int | None = None
+        if question.parent_message_id is not None:
+            new_predecessor_id = message_ids.get(question.parent_message_id)
+            if new_predecessor_id is None:
+                continue
+        if new_creator_id is None or new_invoking_id is None:
+            continue
+
+        new_session = new_sessions.get(old_session.id)
+        if new_session is None:
+            new_session = ChatSession(
+                spawned_by_message_id=new_creator_id,
+                user_id=user.id,
+                persona_id=new_persona_id,
+                onyxbot_flow=False,
+                incognito_record_mode=None,
+                agent_name=old_session.agent_name,
+                description=old_session.description,
+                restoration_config=old_session.restoration_config,
+            )
+            db_session.add(new_session)
+            db_session.flush()
+            new_sessions[old_session.id] = new_session
+
+        new_question = ChatMessage(
+            chat_session_id=new_session.id,
+            parent_message_id=new_predecessor_id,
+            invoking_tool_call_id=new_invoking_id,
+            message=remap.text(question.message) or "",
+            token_count=question.token_count,
+            message_type=MessageType.USER,
+            time_sent=question.time_sent,
+        )
+        db_session.add(new_question)
+        db_session.flush()
+        new_response = ChatMessage(
+            chat_session_id=new_session.id,
+            parent_message_id=new_question.id,
+            message=remap.text(response.message) or "",
+            token_count=response.token_count,
+            message_type=MessageType.ASSISTANT,
+            error=response.error,
+            time_sent=response.time_sent,
+            model_display_name=response.model_display_name,
+            request_params=response.request_params,
+        )
+        db_session.add(new_response)
+        db_session.flush()
+        new_question.latest_child_message_id = new_response.id
+        message_ids[question.id] = new_question.id
+        message_ids[response.id] = new_response.id
+        doc_ids.extend(
+            _clone_response_record(
+                db_session=db_session,
+                src=response,
+                new_message=new_response,
+                children_by_parent={},
+                doc_map=doc_map,
+                remap=remap,
+                tool_kinds=tool_kinds,
+                message_ids=message_ids,
+                tool_call_ids=tool_call_ids,
             )
         )
     return doc_ids
@@ -2168,6 +2588,7 @@ def fork_chat_session(
             .where(ChatMessage.id.in_(path_ids))
             .options(
                 selectinload(ChatMessage.search_docs),
+                selectinload(ChatMessage.response_items),
                 selectinload(ChatMessage.tool_calls).selectinload(ToolCall.search_docs),
             )
         ).unique().all()
@@ -2183,21 +2604,18 @@ def fork_chat_session(
         if nested.parent_tool_call_id is not None:
             children_by_parent.setdefault(nested.parent_tool_call_id, []).append(nested)
 
-    # Local import: compression pulls in the LLM stack (and imports this module).
-    from onyx.chat.compression import load_branch_summary
+    # The child-agent runs (deep research, coding) that the path started.
+    child_runs = _load_fork_child_runs(db_session, path)
 
-    # Summaries are SUMMARY rows whose cutoff is `chat:<message id>`. A summary
-    # is carried only when its parent and its cutoff message are both copied
-    # (`load_branch_summary` drops one whose cutoff is not on the path).
-    branch_summary = load_branch_summary(db_session, path) if path else None
-    summary: ChatMessage | None = None
-    summary_cutoff_id: int | None = None
-    if (
-        branch_summary is not None
-        and branch_summary.message.parent_message_id in path_ids
+    # A context summary is a SUMMARY row whose cutoff names a runtime message.
+    # It is carried only when its parent is copied and its cutoff names a
+    # copied message (checked once the copies have ids, in `_copy_fork_path`).
+    summary = find_summary_for_branch(db_session, path) if path else None
+    if summary is not None and (
+        summary.parent_message_id not in path_ids
+        or summary.last_summarized_message_id is None
     ):
-        summary = branch_summary.message
-        summary_cutoff_id = branch_summary.cutoff_id
+        summary = None
 
     persona_id = DEFAULT_PERSONA_ID
     if source.persona_id is not None and user_can_access_persona(
@@ -2244,10 +2662,10 @@ def fork_chat_session(
             user=user,
             source=source,
             path=path,
+            child_runs=child_runs,
             summary=summary,
-            summary_cutoff_id=summary_cutoff_id,
             prefill_text=prefill_source.message if prefill_source else None,
-            new_session_id=new_session.id,
+            new_session=new_session,
             root=root,
             children_by_parent=children_by_parent,
         )
@@ -2285,19 +2703,34 @@ def _copy_fork_path(
     user: User,
     source: ChatSession,
     path: list[ChatMessage],
+    child_runs: list[_ForkChildRun],
     summary: ChatMessage | None,
-    summary_cutoff_id: int | None,
     prefill_text: str | None,
-    new_session_id: UUID,
+    new_session: ChatSession,
     root: ChatMessage,
     children_by_parent: dict[int, list[ToolCall]],
 ) -> None:
-    """Copy the path messages (docs, tool calls, files) and the summary into
-    the new session. Flushes only; the caller commits. `prefill_text` is the
-    message that the client will send into the branch; its links get copies.
-    `summary_cutoff_id` is the path message that `summary` covers up to."""
+    """Copy the path into the new session: the messages with their docs,
+    files and tool calls, what the shared runtime saved for each response
+    (outcome, model generations, tool results), the child-agent runs under
+    them, and the summary. Flushes only; the caller commits. `prefill_text` is
+    the message that the client will send into the branch; its links get
+    copies.
+
+    Not copied, on purpose: `chat_response_checkpoint` rows. A checkpoint is
+    the paused execution state of one response, bound to that response's id
+    and to a digest of its history, and only its owning run can resume it. A
+    response that was paused or running in the source becomes a failed
+    response in the branch (`_fork_response_outcome`). Context summaries of a
+    child agent are not copied either: the runtime ignores a missing summary
+    and compacts the agent's history again when it is next used."""
+    new_session_id = new_session.id
     path_tool_calls: list[ToolCall] = []
-    pending = [tool_call for src in path for tool_call in src.tool_calls or []]
+    pending = [
+        tool_call
+        for src in (*path, *(run.response for run in child_runs))
+        for tool_call in src.tool_calls or []
+    ]
     while pending:
         tool_call = pending.pop()
         path_tool_calls.append(tool_call)
@@ -2315,6 +2748,7 @@ def _copy_fork_path(
         user=user,
         source=source,
         path=path,
+        child_runs=child_runs,
         tool_calls=path_tool_calls,
         tool_kinds=tool_kinds,
         prefill_text=prefill_text,
@@ -2325,6 +2759,10 @@ def _copy_fork_path(
 
     doc_map: dict[int, int] = {}
     msg_map: dict[int, ChatMessage] = {}
+    # Source id to branch id, for chat messages and for tool calls. Runtime
+    # ids embed message ids; child runs hang off tool calls.
+    message_ids: dict[int, int] = {}
+    tool_call_ids: dict[int, int] = {}
     previous_new = root
     for src in path:
         new_msg = create_new_chat_message(
@@ -2354,22 +2792,20 @@ def _copy_fork_path(
                 for num, old_id in src.citations.items()
                 if old_id in doc_map
             }
-        for tool_call in sorted(
-            src.tool_calls or [], key=lambda tc: (tc.turn_number, tc.tab_index)
-        ):
-            message_doc_ids.extend(
-                _clone_tool_call(
-                    db_session=db_session,
-                    tool_call=tool_call,
-                    new_session_id=new_session_id,
-                    new_message_id=new_msg.id,
-                    new_parent_tool_call_id=None,
-                    children_by_parent=children_by_parent,
-                    doc_map=doc_map,
-                    remap=remap,
-                    tool_kinds=tool_kinds,
-                )
+        message_ids[src.id] = new_msg.id
+        message_doc_ids.extend(
+            _clone_response_record(
+                db_session=db_session,
+                src=src,
+                new_message=new_msg,
+                children_by_parent=children_by_parent,
+                doc_map=doc_map,
+                remap=remap,
+                tool_kinds=tool_kinds,
+                message_ids=message_ids,
+                tool_call_ids=tool_call_ids,
             )
+        )
         # Tool-call docs are also linked to the message: orphan cleanup only
         # looks at chat_message__search_doc.
         add_search_docs_to_chat_message(
@@ -2388,28 +2824,47 @@ def _copy_fork_path(
         msg_map[src.id] = new_msg
         previous_new = new_msg
 
+    # The cutoff names a message of the path (a question, a model generation
+    # or a tool result), so it is mapped before the child runs join the map.
+    summary_cutoff = (
+        _fork_runtime_message_id(
+            summary.last_summarized_message_id, message_ids, file_map
+        )
+        if summary is not None
+        else None
+    )
     if (
         summary is not None
         and summary.parent_message_id is not None
-        and summary_cutoff_id is not None
+        and summary_cutoff is not None
     ):
-        # Local import: compression imports this module.
-        from onyx.chat.compression import chat_message_cutoff
-
         # Summaries live off the latest_child chain by design.
         db_session.add(
             ChatMessage(
                 chat_session_id=new_session_id,
                 parent_message_id=msg_map[summary.parent_message_id].id,
-                last_summarized_message_id=chat_message_cutoff(
-                    msg_map[summary_cutoff_id].id
-                ),
+                last_summarized_message_id=summary_cutoff,
                 message_type=MessageType.SUMMARY,
                 message=remap.text(summary.message) or "",
                 token_count=summary.token_count,
                 time_sent=summary.time_sent,
             )
         )
+
+    # A child run's sources are saved on the response of the root chat that
+    # the run belongs to, and were cloned with it (same `doc_map`), so the
+    # ids that this returns need no further link.
+    _copy_fork_child_runs(
+        db_session=db_session,
+        user=user,
+        new_persona_id=new_session.persona_id,
+        child_runs=child_runs,
+        doc_map=doc_map,
+        remap=remap,
+        tool_kinds=tool_kinds,
+        message_ids=message_ids,
+        tool_call_ids=tool_call_ids,
+    )
     db_session.flush()
 
 
@@ -2427,42 +2882,17 @@ def get_fork_origin_for_owner(
     return origin.id, origin.description
 
 
-def session_descendants(root_id: UUID | None = None) -> CTE:
-    """Map conversations to their policy-owning root for lifecycle queries."""
-    roots = select(
-        ChatSession.id, ChatSession.id.label("root_id"), ChatSession.time_created
-    ).where(ChatSession.spawned_by_message_id.is_(None))
-    if root_id is not None:
-        roots = roots.where(ChatSession.id == root_id)
-    descendants = roots.cte("session_descendants", recursive=True)
-    # UNION stops traversal if corrupt ancestry repeats a row.
-    return descendants.union(
-        select(ChatSession.id, descendants.c.root_id, ChatSession.time_created)
-        .select_from(ChatSession)
-        .join(ChatMessage, ChatMessage.id == ChatSession.spawned_by_message_id)
-        .join(descendants, ChatMessage.chat_session_id == descendants.c.id)
-    )
-
-
-def get_owned_chat_session(
-    chat_session_id: UUID | str, user_id: UUID, db_session: Session
-) -> ChatSession | None:
-    """Read a root session with this exact owner, including deleted sessions."""
-    return db_session.scalar(
-        select(ChatSession).where(
-            ChatSession.id == chat_session_id,
-            ChatSession.user_id == user_id,
-            ChatSession.spawned_by_message_id.is_(None),
-        )
-    )
-
-
 def load_message_branch(
     chat_session_id: UUID,
     parent_id: int | None,
     db_session: Session,
 ) -> tuple[list[ChatMessage], ChatMessage]:
-    """Select the requested branch before adding a user message."""
+    """Select the requested branch before adding a user message.
+
+    Fork: a parent that is in the session but off the mainline is adopted (see
+    `adopt_branch_of_message`) instead of rejected. Only flushed; the caller's
+    next commit saves the switch.
+    """
     history = create_chat_history_chain(
         chat_session_id, db_session, prefetch_top_two_level_tool_calls=False
     )
@@ -2472,10 +2902,30 @@ def load_message_branch(
     elif parent_id is None or parent_id == root.id:
         return [], root
     else:
-        parent_index = next(
-            (index for index, message in enumerate(history) if message.id == parent_id),
-            None,
-        )
+
+        def index_of_parent() -> int | None:
+            return next(
+                (
+                    index
+                    for index, message in enumerate(history)
+                    if message.id == parent_id
+                ),
+                None,
+            )
+
+        parent_index = index_of_parent()
+        # The client sends from the branch it shows. A branch switch that has
+        # not reached the server (e.g. a pager click still in flight) leaves
+        # that branch off the mainline, so adopt it.
+        if parent_index is None and adopt_branch_of_message(
+            chat_session_id=chat_session_id,
+            message_id=parent_id,
+            db_session=db_session,
+        ):
+            history = create_chat_history_chain(
+                chat_session_id, db_session, prefetch_top_two_level_tool_calls=False
+            )
+            parent_index = index_of_parent()
         if parent_index is None:
             raise ValueError(
                 "The new message sent is not on the latest mainline of messages"
@@ -2495,10 +2945,37 @@ def load_message_branch(
             .options(
                 load_only(ChatMessage.id),
                 selectinload(ChatMessage.response_items),
+                selectinload(ChatMessage.search_docs),
                 selectinload(ChatMessage.tool_calls),
             )
         ).all()
     return history, parent
+
+
+def find_summary_for_ancestry(
+    db_session: Session,
+    session_id: UUID,
+    message_ids: list[int],
+) -> ChatMessage | None:
+    """Find a summary on selected ancestry; IDs must run from newest to oldest."""
+    if not message_ids:
+        return None
+    # One array parameter keeps the query the same size however long the history is.
+    ancestry = bindparam("ancestry", message_ids, type_=postgresql.ARRAY(Integer))
+    return db_session.scalar(
+        select(ChatMessage)
+        .where(
+            ChatMessage.chat_session_id == session_id,
+            ChatMessage.message_type == MessageType.SUMMARY,
+            ChatMessage.parent_message_id == any_(ancestry),
+        )
+        # Nearest ancestor first, then the newest summary on that ancestor.
+        .order_by(
+            func.array_position(ancestry, ChatMessage.parent_message_id),
+            ChatMessage.id.desc(),
+        )
+        .limit(1)
+    )
 
 
 def checkpoint_from_summary(message: ChatMessage | None) -> CompactionCheckpoint | None:
@@ -2509,6 +2986,20 @@ def checkpoint_from_summary(message: ChatMessage | None) -> CompactionCheckpoint
     return CompactionCheckpoint(
         summary=message.message,
         covered_through_message_id=message.last_summarized_message_id,
+    )
+
+
+def find_summary_for_branch(
+    db_session: Session,
+    chat_history: list[ChatMessage],
+) -> ChatMessage | None:
+    """Find the summary on the nearest selected ancestor, regardless of save time."""
+    if not chat_history:
+        return None
+    return find_summary_for_ancestry(
+        db_session,
+        chat_history[0].chat_session_id,
+        [message.id for message in reversed(chat_history)],
     )
 
 

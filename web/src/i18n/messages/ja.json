@@ -1254,7 +1254,7 @@
       "decisionModel": {
         "title": "判断モデル",
         "openAiDecisionsModelName": "OpenAI Decisions (GPT-6 Luna)",
-        "description": "今後の分類・レビュー機能に使用するモデルを選択します。Onyx はまだこのモデルを使用しません。",
+        "description": "社内検索はこのモデルを使って結果を順位付けし、追加するコンテキストの量を決めます。チャット設定でも設定できます。",
         "clear": "解除",
         "notConfigured": "未設定",
         "saveFailed": "判断モデルを更新できませんでした"
@@ -2225,9 +2225,9 @@
         "description": "セッションのタイトルを生成します。高速で低コストのモデルが適しています。",
         "title": "チャット命名モデル"
       },
-      "searchSelectionModel": {
-        "description": "取得したドキュメントを選択して確認します。高速で低コストのモデルは検索コストを削減できますが、回答の品質に影響する場合があります。",
-        "title": "検索ドキュメント選択モデル"
+      "searchDecisionModel": {
+        "description": "取得したドキュメントを選び、追加するコンテキストの量を決めます。判定モデルは1回の呼び出しで順位付けします。言語モデルは従来どおり選択します。",
+        "title": "検索判定モデル"
       },
       "taskModels": {
         "loadFailed": "タスクモデルを読み込めませんでした",
@@ -2408,7 +2408,7 @@
       "toasts": {
         "chatNamingUpdateFailed": "チャット名の生成モデルの更新に失敗しました",
         "providerResolveFailed": "プロバイダーを解決できませんでした",
-        "searchSelectionUpdateFailed": "検索選択モデルの更新に失敗しました",
+        "searchDecisionUpdateFailed": "検索判定モデルを更新できませんでした",
         "settingsUpdateFailed": "設定の更新に失敗しました",
         "systemPromptUpdateFailed": "システムプロンプトの更新に失敗しました",
         "toolsUpdateFailed": "ツールの更新に失敗しました",
@@ -5818,6 +5818,9 @@
         },
         "uploaded": {
           "label": "{count, plural, one {#件のファイルをアップロードしました} other {#件のファイルをアップロードしました}}"
+        },
+        "uploadedWithWarning": {
+          "label": "{count, plural, one {#件のファイルをアップロードしました} other {#件のファイルをアップロードしました}}、不完全: {error}"
         }
       },
       "sensitiveWarning": {
@@ -12104,6 +12107,9 @@
       "failedFiles": {
         "toast": "{count, plural, one {ファイルの処理に失敗したため削除しました：{names}} other {ファイルの処理に失敗したため削除しました：{names}}}"
       },
+      "firstOpenLoader": {
+        "ariaLabel": "チャットを読み込んでいます"
+      },
       "newChatButton": {
         "label": "新しいチャットを開始"
       },
@@ -12338,7 +12344,9 @@
           "speakingPlaceholder": "{appName} が話しています..."
         },
         "sendButton": {
-          "processingFilesTooltip": "添付ファイルの処理が完了するのを待っています"
+          "processingFilesTooltip": "添付ファイルの処理が完了するのを待っています",
+          "stoppingLabel": "停止中…",
+          "reloadLabel": "もう一度確認"
         },
         "tabReadingButton": {
           "readLabel": "このタブを読み取る",
@@ -13667,6 +13675,10 @@
       "incognito": {
         "title": "シークレットモードです"
       }
+    },
+    "readiness": {
+      "stopFailed": "応答を停止できませんでした。もう一度お試しください。",
+      "checkFailed": "応答の完了を確認できませんでした。次のメッセージを送信する前に、もう一度確認してください。"
     }
   },
   "common": {

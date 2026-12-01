@@ -3,7 +3,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { NextIntlClientProvider } from "next-intl";
 import { SWRConfig } from "swr";
 import englishMessages from "@/i18n/messages/en.json";
-import { ChatFileType } from "@/app/app/interfaces";
+import { ChatFileType } from "@/app/app/types";
 import { ProjectsProvider, useProjectsContext } from "@/lib/projects/providers";
 import { type ProjectFile, UserFileStatus } from "@/lib/projects/types";
 

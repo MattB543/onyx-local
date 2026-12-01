@@ -1,5 +1,4 @@
-import Text from "@/refresh-components/texts/Text";
-import { Button } from "@opal/components";
+import { Text, Button } from "@opal/components";
 import { SvgFileText, SvgMaximize2 } from "@opal/icons";
 import { clickOnKeyDown, cn } from "@opal/utils";
 import { useTranslations } from "next-intl";
@@ -13,10 +12,10 @@ export default function Attachments({ fileName, open }: AttachmentsProps) {
   const nameClassName = "flex flex-col px-2";
   const nameBody = (
     <>
-      <Text as="p" secondaryAction>
+      <Text as="p" font="secondary-action" color="text-05">
         {fileName}
       </Text>
-      <Text as="p" secondaryBody text03>
+      <Text as="p" font="secondary-body" color="text-03">
         {t("document.label")}
       </Text>
     </>

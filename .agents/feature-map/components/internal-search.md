@@ -53,7 +53,7 @@ downstream, so it should not hand-craft time or source scoping into the query te
 
 | Method | Path | Handler | Notes |
 |---|---|---|---|
-| POST | `/search` | `search` (`server/features/search/api.py`) | Runs the same `SearchTool.run()` pipeline as chat, for programmatic callers (onyx-cli, Craft sandbox, integrations). Returns the LLM-selected and expanded sections, no LLM answer. Opens its own `search_api` trace and `internal_search` function span, because it does not pass through the chat loop or `tool_runner.py`; see [[observability]]. |
+| POST | `/search` | `search` (`server/features/search/api.py`) | Runs the same `SearchTool.search()` pipeline as chat, for programmatic callers (onyx-cli, Craft sandbox, integrations). Returns the LLM-selected and expanded sections, no LLM answer. Opens its own `search_api` trace and `internal_search` function span, because it does not pass through the chat runtime or `tools/interface.py`; see [[observability]]. |
 | POST | `/admin/search` | `admin_search` (`server/query_and_chat/query_backend.py`) | Admin-only. Calls `document_index.keyword_retrieval` or `random_retrieval` directly, bypassing this whole pipeline. Used for admin document inspection, not for chat. |
 | GET | `/query/valid-tags` | `get_tags` (`server/query_and_chat/query_backend.py`) | Tag autocomplete for the filter UI. |
 
@@ -119,6 +119,7 @@ run()                                              search_tool.py
  5. merge_individual_chunks                          context/search/pipeline.py
  6. _trim_sections_by_tokens                          search_tool.py
     select_sections_for_expansion                     secondary_llm_flows/document_filter.py
+    (or, when enabled, rank_sections_listwise          secondary_llm_flows/decision_rerank_expansion.py)
  7. expand_section_with_context (parallel per doc)    search_utils.py
       └─ _retrieve_adjacent_chunks → document_index.id_based_retrieval
  8. merge_overlapping_sections                        search_utils.py
@@ -143,14 +144,15 @@ Slack (optional) ─► _run_slack_search ────────────�
 
 Runs, in one parallel batch, whichever of these apply:
 - `semantic_query_rephrase` and `keyword_query_expansion` (`secondary_llm_flows/query_expansion.py`),
-  unless `override_kwargs.skip_query_expansion` is set (a repeat search within the
+  unless `ToolContext.skip_search_query_expansion` is set (a repeat search within the
   same turn defers entirely to the LLM's own query).
 - `decide_search_scope` (`secondary_llm_flows/source_filter.py`), gated by
-  `auto_detect_filters` and skipped once `_scope_decision_settled` latches to
+  `auto_detect_filters` and skipped once `SearchContext.scope_decision_settled` latches to
   `True` for the rest of the turn (a "no source directive" result cannot flip
   back mid-turn).
-- `decide_time_filter` (`secondary_llm_flows/time_filter.py`), computed once per
-  turn and cached in `_time_filter`/`_time_filter_computed`.
+- `decide_time_filter` (`secondary_llm_flows/time_filter.py`), computed while the
+  prior context lacks a time decision. The completed step retains the first decision
+  in `SearchContext.time_filter`/`time_filter_computed`, including a decision with no filter.
 
 `decide_search_scope` returns a `list[DocumentSource] | None`, restricted to
 `connected_sources` (`db/connector.py:fetch_unique_document_sources`) intersected
@@ -162,11 +164,17 @@ rather than applied.
 
 When the scope narrows to a subset of sources, `run` appends a note to the
 response (`_build_scope_note`) that names the sources covered and the queries run, so a repeat
-call can vary its terms. Each call also records a `SearchCycle`, which
-`decide_search_scope` reads on later calls in the same turn. It also passes the
+call can vary its terms. Each completed retrieval returns planning metadata. Chat and research fold that metadata into
+`SearchContext` after the step. `decide_search_scope` reads its `SearchCycle` records on later steps. It also passes the
 deduplicated `searched_sources` of those cycles as a separate prompt field, so a
 BACKOFF directive ("check A first, then B") advances to the next unsearched source
 while the subject stays the same.
+
+Chat and research own this context. A fresh run resets it; a resumed run restores it from the checkpoint.
+Sibling searches read the same prior-step context. Their completion order does not change later planning.
+The first new time decision and last new expansion in model-call order are retained.
+A completed retrieval with no hits still records a cycle. Errors and explicit empty source selections do not.
+The selection client resolves only when results need selection. Each invocation tracks its own primary-model cost check, shared by Slack retrieval and selection fallback.
 
 ### 4.3 Parallel retrieval lanes
 
@@ -217,7 +225,8 @@ There is **no reranking model in this path**. `RerankingModel`
 its only instantiation in the codebase is inside `warm_up_cross_encoder`, itself
 marked `# No longer used` and called from nowhere
 (`grep -rn "warm_up_cross_encoder" backend/` returns only its own definition).
-The functional replacement for a reranker is the LLM selection stage in 4.5.
+The functional replacement for a reranker is the LLM selection stage in 4.5,
+or, when a Search Decision Model is set, the decision-model rerank in 4.5.1.
 
 ### 4.4 Rank fusion and chunk merge
 
@@ -230,7 +239,8 @@ first appeared (fixed first-seen order, not round-robin).
 `merge_individual_chunks` (`context/search/pipeline.py`) then joins chunks from
 the same document whose `chunk_id`s differ by exactly 1 into one
 `InferenceSection`, keeping the position of the section's earliest-ranked chunk.
-The merged list is capped to `override_kwargs.num_hits`.
+The merged list is capped to `override_kwargs.num_hits`. Decision-model rerank and expansion
+(4.5.1) reads the first `RERANK_POOL_SIZE = 100` merged sections instead.
 
 ### 4.5 LLM selection
 
@@ -268,6 +278,44 @@ without changing the original evidence. Rewrites retain their primary-model limi
 An oversized fixed prompt takes the flow's local fallback without a provider
 call. The final answer's evidence allowance remains independent.
 
+### 4.5.1 Decision-model rerank and expansion
+
+`SearchTool._resolve_decision_client` runs once per search call. It returns a decision
+client only when all of these are true:
+
+- A default decision model is configured (`get_decision_client()`). Admins set
+  it with the Search Decision Model row on Chat Preferences, or on the
+  Decision Models page.
+- Where PostHog is available (cloud), the flag
+  `onyx-search-decision-rerank-expansion` is on for the tenant. With the NoOp
+  provider (self-hosted), the configured model is enough.
+- The turn persists content (`current_turn_persists_content()`). The decision
+  client carries no incognito request policy, so content-free turns keep LLM
+  selection.
+
+When all are true, LLM selection is replaced:
+
+1. The first 100 merged sections are trimmed to
+   `RERANK_TOKEN_BUDGET_MULTIPLIER = 4` times the selection budget.
+2. `rank_sections_listwise` (`secondary_llm_flows/decision_rerank_expansion.py`) sends all
+   of them in one decision request, with one comparative yes/no question per
+   section (`LLMFlow.SEARCH_SECTION_RERANK`). The probabilities are comparable
+   only within one request, so the sections are never split across requests.
+3. The `MAX_SELECTED_SECTIONS = 10` most probable sections are kept. Equal
+   probabilities keep fusion order. Picks from beyond the top hits get search docs.
+4. While the ranking call runs, the first `RERANK_SPECULATIVE_EXPANSIONS = 10`
+   sections in fusion order are expanded in background threads, with the
+   decision model only. Search waits only for the selected ones and reuses that
+   work. A failed background expansion makes no LLM call; the normal pass
+   expands that section if it is selected.
+
+The client uses `DECISION_TIMEOUT_S = 5`. If the client cannot be built
+(for example, on a cost limit) or the ranking call fails, the same search runs
+LLM selection (4.5) and expands with the LLM.
+The decision client is resolved before the primary model's cost check. If the
+primary budget is exhausted, search still ranks and expands with the decision
+model, without LLM fallbacks; a failed rerank then raises the budget error.
+
 ### 4.6 Context expansion
 
 For each selected section, `expand_section_with_context` (`search_utils.py`) runs
@@ -281,6 +329,11 @@ result makes `expand_section_with_context` return `None`, but `expand_section_sa
 then keeps the original section. This stage never drops a selected section. `FULL_DOCUMENT` fetches `FULL_DOC_NUM_CHUNKS_AROUND = 5`
 chunks on each side via `_retrieve_adjacent_chunks`, which calls
 `document_index.id_based_retrieval`.
+
+On the decision-model path, `decide_context_expansion`
+(`secondary_llm_flows/decision_rerank_expansion.py`, `LLMFlow.SEARCH_CONTEXT_EXPANSION_DECISION`)
+classifies first, with the same four levels. If that call fails or the model
+refuses, `classify_section_relevance` classifies instead.
 
 ### 4.7 Final merge and serialization
 
@@ -326,8 +379,8 @@ the LLM, assigning one citation number per unique `document_id` starting at
    `rich_response` fields back into the prompt, and do not trim
    `llm_facing_response` content out of `rich_response`.
 4. **Citation numbering ranges are per tool call, not per turn.**
-   `tool_runner.py` advances `starting_citation_num` by 100 for every tool call
-   in a parallel batch specifically to avoid collisions between concurrent
+   `ToolBatch` supplies each call index. Search tools add
+   `CITATIONS_PER_TOOL_CALL * invocation.call_index` to the base to avoid collisions between concurrent
    `SearchTool`/`WebSearchTool`/`OpenURLTool` calls. A change that shares one
    counter across calls will silently collide citations.
 5. **The tool must keep working with `DISABLE_VECTOR_DB=true` meaning
@@ -364,7 +417,7 @@ the LLM, assigning one citation number per unique `document_id` starting at
   rather than through that mechanism.
 - [[citations]]: `convert_inference_sections_to_llm_string` produces the
   citation-tagged string and mapping this component hands back.
-- [[tools-framework]]: `SearchTool` implements `Tool`; `tool_runner.py` merges
+- [[tools-framework]]: `SearchTool` implements `Tool`; `backend/onyx/agents/tool_execution.py:ToolBatch` merges
   repeated calls and allocates the citation range.
 - [[llm-providers]]: section selection and relevance classification use the
   optional SEARCH_SELECTION default, falling back directly to the persona's
@@ -374,7 +427,7 @@ the LLM, assigning one citation number per unique `document_id` starting at
 - [[core-chat-loop]]: `construct_tools` attaches `SearchTool` per turn; the loop
   executes it like any other tool and folds its `ToolResponse` into history.
 - [[web-search]]: a separate tool (`WebSearchTool`), not part of this component,
-  but merged alongside it by the same `tool_runner.py` citation-range logic.
+  but merged alongside it by the same `backend/onyx/agents/tool_execution.py:ToolBatch` citation-range logic.
 - The onyx-cli/programmatic `/search` endpoint (`server/features/search/api.py`)
   and the EE Search UI backend both reuse pieces of this pipeline outside the
   chat loop; see §2.
@@ -449,8 +502,8 @@ than launching Playwright ad hoc.
   replace `tool_call.tool_args`, so history shows what the model wrote. See also
   [[core-chat-loop]] §9.
 - **The time decision is cached per turn. The scope decision is cached only when
-  it finds no source directive.** `_time_filter_computed` latches after the first
-  `decide_time_filter` call. `_scope_decision_settled` latches only when
+  it finds no source directive.** `SearchContext.time_filter_computed` latches after the first
+  completed step with a time decision. `scope_decision_settled` latches only when
   `decide_search_scope` returns `None`. If it returns a source list, the next
   `internal_search` call in the same turn runs the decision again.
 - **`hybrid_alpha == 0.0` short-circuits to pure keyword retrieval**

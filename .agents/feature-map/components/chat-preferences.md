@@ -144,9 +144,9 @@ A schema change here is a KV-blob field addition, not a migration; see root
 ## 4. How it works
 
 Chat Preferences starts with two cards. The chat card holds Default Language,
-Chat Naming Model, Multi-Model Generation, Deep Research and Chat Auto-Scroll.
-The search card holds Search Selection Model, Search Mode and Auto-Detect
-Search Filters. Temperature Control and Reasoning Control are on Language
+Chat Naming Model, Multi-Model Generation, Deep Research, Chat Auto-Scroll,
+Search Mode and Auto-Detect Search Filters. The search card holds Search
+Decision Model. Temperature Control and Reasoning Control are on Language
 Models. `ChatTaskModelSettings` exports one row component for each task model.
 Each row owns its model-provider fetch. Each selector starts with a Global
 Default row above a divider: "Chat Default", since an unset task runs on the
@@ -154,6 +154,14 @@ chat's own model (search selection in the Search UI uses the workspace
 default instead).
 Global Default clears the designation. Each row saves independently from the
 page's workspace settings.
+
+Search Decision Model lists language models and decision models together. A
+model that is both is listed once and counts as a decision model. Picking a
+decision model sets the DECISION default and clears SEARCH_SELECTION, so
+internal search ranks with the decision model (internal-search 4.5.1).
+Picking a language model sets SEARCH_SELECTION and clears DECISION, so search
+keeps LLM selection with that model. Chat Default clears both. The DECISION
+default is the same value the Decision Models page shows.
 CHAT_NAMING controls naming; SEARCH_SELECTION controls document selection and
 relevance checks. Neither changes query rewrites, and neither falls back to
 the other. Language Models retains provider configuration and the default chat
@@ -201,8 +209,7 @@ do it on the agent itself, not from chat-preferences.
 
 ### 4.2 Basic information and organization profile
 
-`db/memory.py:get_memories(user, db_session)` builds one `UserMemoryContext`
-from `backend/onyx/context/models.py`
+`db/memory.py:get_memories(user, db_session)` builds one `UserMemoryContext` from `context/models.py`
 per turn (called from `process_message.py:build_chat_turn`, owned by
 [[core-chat-loop]]). It reads `user.personal_name`, `user.personal_role`,
 `user.email` for basic info, and calls
@@ -239,7 +246,7 @@ later prompts via `USER_MEMORIES_PROMPT` while `use_memories` is on. When
 (`without_memories()`), but the memory tool can still write them.
 
 The actual write happens after the tool call resolves, in
-`chat/llm_loop.py` (around the `MemoryToolResponse` handling): a new memory
+`backend/onyx/tools/tool_implementations/memory/memory_tool.py:MemoryTool._run`: a new memory
 calls `db/memory.py:add_memory`, an update to an existing one calls
 `update_memory_at_index`. Both require `user_memory_context.user_id` to be
 set; an incognito turn (see §4.6) skips the write entirely and returns an
@@ -358,7 +365,7 @@ in §4.4.
 | If your change… | Also check |
 |---|---|
 | adds a new setting that reaches the prompt | Storage (`User` column, KV blob field, or new table), the API endpoint, both UIs (admin and/or `/app/settings/chat-preferences`), `prompt_utils.py:_build_user_information_section` or `build_system_prompt`'s explicit position for it, and an eval per [[context-assembly]] §8 |
-| changes memory behavior (`enable_memory_tool`, `use_memories`, `MAX_MEMORIES_PER_USER`, incognito refusal) | `tool_constructor.py`'s injection, `llm_loop.py`'s `MemoryToolResponse` handling, [[tools-framework]]'s bypass documentation, and the incognito refusal path |
+| changes memory behavior (`enable_memory_tool`, `use_memories`, `MAX_MEMORIES_PER_USER`, incognito refusal) | `tool_constructor.py`'s injection, `backend/onyx/tools/tool_implementations/memory/memory_tool.py:MemoryTool._run`, [[tools-framework]]'s bypass documentation, and the incognito refusal path |
 | changes a workspace setting (`Settings` fields) | Every reader of `load_settings()` (`process_message.py`, `server/features/search/api.py`, `prompt_utils.py:get_company_context`); a stale cached read after `store_settings` is a common failure mode |
 | adds or edits an input prompt field | `InputPrompt`'s unique constraints (user-owned vs. public partial index); `InputPrompt__User` per-user disable state |
 | changes the default assistant's tool set or system prompt | [[agents-personas]] (the row this modifies is a `Persona`); every user whose chats use the default agent |
