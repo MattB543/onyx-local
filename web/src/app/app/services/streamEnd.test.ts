@@ -9,7 +9,6 @@ import { Packet, PacketType, StopReason } from "./streamingModels";
 function packet(type: PacketType, modelIndex?: number | null): Packet {
   return {
     placement: { turn_index: 0, model_index: modelIndex },
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     obj: { type } as any,
   };
 }

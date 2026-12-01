@@ -26,7 +26,6 @@ function ClickableTableRow({
 }: {
   url: `/admin/bots/${number}`;
   children: React.ReactNode;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   [key: string]: any;
 }) {
   const router = useRouter();

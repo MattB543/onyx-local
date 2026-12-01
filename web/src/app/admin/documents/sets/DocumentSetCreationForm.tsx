@@ -31,7 +31,6 @@ import { FederatedConnectorSelector } from "@/components/FederatedConnectorSelec
 import { useFederatedConnectors } from "@/lib/connectors/hooks";
 
 interface SetCreationPopupProps {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   ccPairs: ConnectorStatus<any, any>[];
   onClose: () => void;
   existingDocumentSet?: DocumentSetSummary;

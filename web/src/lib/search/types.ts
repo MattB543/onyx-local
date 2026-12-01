@@ -21,7 +21,6 @@ export type SearchType = (typeof SearchType)[keyof typeof SearchType];
 
 export interface ToolResponse {
   id?: string | null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   response?: any;
 }
 export interface ExtendedToolResponse extends ToolResponse {
@@ -149,7 +148,6 @@ export interface SearchRequestArgs {
     chat_session_id: string
   ) => void;
   finishedSearching: () => void;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   updateComments: (comments: any) => void;
   selectedSearchType: SearchType | null;
 }

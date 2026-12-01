@@ -822,7 +822,6 @@ export default function AgentEditorPage({
       // Collect enabled MCP tool IDs
       mcpServers.forEach((server) => {
         const serverFieldName = `mcp_server_${server.id}`;
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const serverData = (values as any)[serverFieldName];
 
         if (
@@ -846,7 +845,6 @@ export default function AgentEditorPage({
       // Collect enabled OpenAPI tool IDs
       openApiTools.forEach((openApiTool) => {
         const toolFieldName = `openapi_tool_${openApiTool.id}`;
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         if ((values as any)[toolFieldName] === true) {
           toolIds.push(openApiTool.id);
         }

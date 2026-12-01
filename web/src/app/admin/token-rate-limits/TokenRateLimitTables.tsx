@@ -183,7 +183,6 @@ export const GenericTokenRateLimitTable = ({
   fetchUrl: string;
   description?: string;
   hideHeading?: boolean;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   responseMapper?: (data: any) => TokenRateLimitDisplay[];
   isAdmin?: boolean;
 }) => {

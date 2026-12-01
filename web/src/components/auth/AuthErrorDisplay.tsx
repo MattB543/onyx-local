@@ -7,7 +7,6 @@ import { toast } from "@opal/layouts";
 export default function AuthErrorDisplay({
   searchParams,
 }: {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   searchParams: any;
 }) {
   const t = useTranslations("auth.errorDisplay");

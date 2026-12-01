@@ -238,7 +238,6 @@ export interface CustomToolDelta extends BaseObj {
   tool_name: string;
   tool_id?: number | null;
   response_type: string;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   data?: any;
   file_ids?: string[] | null;
   error?: CustomToolErrorInfo | null;

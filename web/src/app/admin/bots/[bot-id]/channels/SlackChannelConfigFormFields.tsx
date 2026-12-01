@@ -46,7 +46,6 @@ export interface SlackChannelConfigFormFieldsProps {
   nonSearchAgents: MinimalAgent[];
   standardAnswerCategoryResponse: StandardAnswerCategoryResponse;
   slack_bot_id: number;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   formikProps: any;
 }
 
@@ -63,7 +62,6 @@ export function SlackChannelConfigFormFields({
   const t = useTranslations("admin.slackBots");
   const { appName } = useSettings();
   const router = useRouter();
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { values, setFieldValue } = useFormikContext<any>();
   const [viewUnselectableSets, setViewUnselectableSets] = useState(false);
   const [viewSyncEnabledAgents, setViewSyncEnabledAgents] = useState(false);
@@ -111,7 +109,6 @@ export function SlackChannelConfigFormFields({
     const uniqueDescriptors = new Map();
     documentSets.forEach((ds: DocumentSetSummary) => {
       const ccPairSummaries = getCcPairSummaries(ds);
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       ccPairSummaries.forEach((summary: any) => {
         if (
           summary.access_type === "private" &&
@@ -548,7 +545,6 @@ export function SlackChannelConfigFormFields({
               <StandardAnswerCategoryDropdownField
                 standardAnswerCategoryResponse={standardAnswerCategoryResponse}
                 categories={values.standard_answer_categories}
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
                 setCategories={(categories: any) =>
                   setFieldValue("standard_answer_categories", categories)
                 }
@@ -575,7 +571,7 @@ export function SlackChannelConfigFormFields({
                     {t("form.privacyAlert.connectors.title")}
                   </h4>
                   <div className="max-h-40 overflow-y-auto border-t border-text-subtle flex-col gap-y-2">
-                    {memoizedPrivateConnectors.map((ccpairinfo: any) => ( /* eslint-disable-line @typescript-eslint/no-explicit-any */
+                    {memoizedPrivateConnectors.map((ccpairinfo: any) => (
                       <Link
                         key={ccpairinfo.id}
                         href={`/admin/connector/${ccpairinfo.id}`}

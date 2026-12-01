@@ -13,7 +13,6 @@ import { useTranslations } from "next-intl";
 import Link from "next/link";
 
 interface ConnectorTitleProps {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   connector: Connector<any>;
   ccPairId: number;
   ccPairName: string;

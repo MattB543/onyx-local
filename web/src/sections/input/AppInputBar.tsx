@@ -348,7 +348,7 @@ const AppInputBar = React.memo(
       if (initialMessage) {
         setMessage(initialMessage);
       }
-    }, [initialMessage, initialMessageKey]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [initialMessage, initialMessageKey]);
     const shouldShowRecordingWaveformBelow =
       isRecording &&
       !isVoicePlaybackActive &&

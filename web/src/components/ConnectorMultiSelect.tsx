@@ -19,7 +19,6 @@ import { SvgX } from "@opal/icons";
 interface ConnectorMultiSelectProps {
   name: string;
   label: string;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   connectors: ConnectorStatus<any, any>[];
   selectedIds: number[];
   onChange: (selectedIds: number[]) => void;
