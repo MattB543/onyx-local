@@ -2200,3 +2200,172 @@ conflict density is low (144 conflicted files over the whole range).
   deletion not verified). 54 fork-only modules import, 415 imported-function calls match
   their signatures; 694 MIT routes with custom jobs; 591 revisions under the single head
   `f0f7c9eb6ab4`; 9 catalogs × 7,888 keys. 1,634 targeted tests passed.
+
+## Batch 12 — 0317fc57bc = upstream tip (2026-12-01, 205 commits, 205→0 behind; ~78 min merge. SYNC MERGE COMPLETE)
+
+- Merge commit 231cd01f3e; follow-ups a71944973e, 3ec8366f44, bc6019b674, 556d4b2564,
+  3382da53d4, e73c4e5823, fd9c619c1d, ff39150da0, 0eb36aef24, 2ac40da3fa, c18578ee39.
+  **The merge commit alone cannot start a chat with a fork tool** (a71944973e) and does
+  not import tools on Windows (3ec8366f44).
+- Conflicts: 39 (as probed; nine are the i18n catalogs).
+  - Blends: `chat/agent.py` (upstream `ChatFeature` signature + fork `timezone`; the
+    fork's `saved.timezone` restore check RETIRED — upstream dropped the whole check),
+    `chat/restoration.py` (`timezone=state.timezone` is now the only carrier into a
+    resumed turn), `chat/files.py` (plaintext helper moved upstream;
+    `add_raw_upload_token_counts` kept), `chat/prompt_utils.py` +
+    `prompts/tool_prompts.py` (upstream signatures; `CRM_GUIDANCE` and the calendar line
+    follow the tools section), `chat/renderer.py` (fork PAYLOAD branch +
+    `self._own_end`), `db/chat.py` (import union; chat delete = upstream batches + fork
+    "promoted raw upload is kept" + plaintext delete), `tools/constants.py` (fork names +
+    `WEB_FETCH`; `CITEABLE_TOOLS_NAMES` removed with upstream), `useChatController.ts`,
+    `ChatUI.tsx`, `FileCard.tsx`, `useTypewriter.ts`, `MessageTextRenderer.tsx` (fork
+    `flush` — a user stop snaps the typewriter text — kept; upstream does not cover it).
+  - Both sides: `main.py`, `chat_backend.py`, `sandbox/spill.py`, `streamingModels.ts`,
+    `AppInputBar.tsx`, `providers.tsx` (+test), `useChatSessionController.ts`.
+  - TAKE THEIRS + fork port: `AgentMessage.tsx`, `MessageToolbar.tsx`,
+    `MultiModelResponseView.tsx`, `AppPage.tsx`, `transformers.ts`.
+  - ACCEPT DELETE (fork delta ported to the new path): old-path `HumanMessage.tsx`,
+    `MemoizedTextComponents.test.tsx`; `renderMessageComponent.test.tsx` moved with the
+    tree.
+  - `svcSS.ts` — KEEP OURS + `magicLinkEnabled`.
+  - Nine i18n catalogs — key union: 9 × 8,162 keys, 14 fork keys, upstream values.
+- Out-of-marker fixes:
+  - In the merge: `crm_search` re-added to `CITEABLE_TOOLS_NAMES`, which moved to
+    `chat/citation_utils.py` with the conflict only at the deletion.
+  - a71944973e — **upstream sorts tools by `Tool.rank`; the seven fork tools had none, so
+    every chat with one raised AttributeError.** Added `ToolRank.CRM` / `CALENDAR` (an
+    edit to upstream's `tools/ordering.py`; CRM tools now follow upstream's built-ins);
+    new `test_fork_tools_order.py`.
+  - 3ec8366f44 — `os.register_at_fork` guard in `fleet_telemetry.py`.
+  - bc6019b674 — alembic merge `d3a8e1c47b56`.
+  - 556d4b2564 — chat fork: artifact `name`, `version_reason`, PENDING index status
+    copied; `preview_file_id` not copied; publish result text names the branch's artifact.
+  - ff39150da0 — CRM guidance placement in the prompt token estimate (one upstream test
+    edited).
+  - 0eb36aef24 — web: stale import paths; **duplicate `Message.timeSent`: both sides
+    added the field with different meanings — upstream stamps each live node, which split
+    live multi-model turns in the fork's grouping** (fixed + test); raw uploads not
+    removable while uploading; three test files.
+  - 2ac40da3fa — route manifest (+49 fork routes; fixture pins `ENABLE_CUSTOM_JOBS`).
+  - c18578ee39 — `__init__.py` in the fork KV test dir (a basename clash with a new
+    upstream test stopped unit collection).
+  - 3382da53d4, e73c4e5823, fd9c619c1d — fork tests ported; new timezone-restoration test.
+- Status of the flagged items: nothing left under `web/src/app/app/message/`; `onBranch`
+  on assistant and user messages; edit-in-composer and branch prefill are separate paths.
+  The step-list "cap" is a scroll area, nothing is dropped; `forkToolsTimeline.test.tsx`
+  passes unchanged. Tool dump of the seven tools byte-identical before / after. Fork
+  tools have no approval scope in either approval mode; `process_email_crm.py` matches
+  the `run_chat_turn` signature. No fork importer of the moved custom-tool module, the
+  removed `/api/skills` routes, the audit module (moved to EE) or the usage-limits
+  module. `buildFileKey` and `getTempIdMap` present; a pasted-text "attachment" is a
+  composer tile inside the message text (no upload, no file). Spill exemption, renderer
+  branches and ACP starts intact. Magic link off by default. Suggested questions only
+  with `IS_PLAYGROUND=true`. Nothing sandbox-related starts without Firecracker + a
+  template (`SANDBOX_RUNTIME` defaults to `pod`); new beat
+  `check-for-chat-artifact-indexing` every 20 s is a no-op without artifacts. Held-back
+  `.claude/settings.json` / `.codex/hooks.json` untouched by upstream in this range.
+- Least sure: branch prefill vs upstream's new composer drafts (`AppInputBar.tsx`),
+  traced on paper only; two new `ToolRank` members in an upstream enum; the shared
+  `timeSent` for live multi-model replies relies on nothing restamping nodes mid-stream;
+  branch artifact copies start PENDING for search indexing (fake DB only); an owner can
+  no longer read a deleted chat's files (upstream #18645; fork test changed to match).
+- New upstream patterns:
+  - A class attribute upstream only ANNOTATES on the base (`rank`) breaks fork subclasses
+    with no conflict, ruff or ty signal — only at runtime.
+  - A constant can move files with the conflict only at the deletion; the fork entry is
+    lost at the destination.
+  - Both sides can add the same field with different meanings (`timeSent`).
+  - A new upstream test basename can stop the whole unit collection; targeted runs do
+    not show it.
+  - A resent message's files are now the caller's job (`resendFiles`).
+  - New recurring conflicts: `tools/ordering.py`, `chat/citation_utils.py`,
+    `FileCard.tsx`, `AppInputBar.tsx`, the moved message components.
+- Verification (agent): ruff clean; ty gate PASS (69/112, none new); nine backend lint
+  checks pass; pytest fork + blended on HEAD 2,335 passed / 3 failed (2 Windows `tzset`,
+  route-contract GET-write); full unit suite in shards (21,666 collected) ≈21,300 passed,
+  ≈450 failed or errored, all Windows / no-Redis classes (code-mode `monty` ≈180,
+  `os.uname` ≈95, craft sandbox ≈85, pptx, zoom, `SIGALRM`), none in fork code, not
+  compared with a pre-batch run. Mutation checks: rank removed → 6 fail; restoration
+  timezone → 1; shared time → 1; error mapping → 7. `get_application()` +
+  `check_router_auth` 688 routes (698 MIT + custom jobs, 700 with magic link); 41 fork
+  modules import; single head `d3a8e1c47b56`; tsc 0; jest 178 suites / 2,000 passed;
+  oxlint 2 pre-existing fork errors. `sync-verify.sh --full`: 10 pass / 4 fail / 1 skip
+  (conflict-marker false positive in an upstream lint test; next build cannot resolve
+  `next` through junctioned `node_modules`; unit suite — the collection clash, since
+  fixed; secrets grep — hits in upstream fixtures against a far-behind origin/main).
+  Route contract: manifest test passes; the GET-write test fails on five fork routes
+  (Calendar authorize / callback, `/user/crm/contacts`, `/user/crm/settings`,
+  `/search-settings/unstructured-api-key-set`). Nothing installed in main's venv. NOT
+  RUN: next build, external_dependency_unit, integration, e2e, oxfmt, browser, live
+  Celery, migrations on a database.
+- DEPLOY FLAGS: migrations 00a73eb4dccf, 651681a57efa, 78852b5a0db6, 933a21d46472,
+  a4253e609025, c14c2689b392, ce6d912380d7, d04326aae2f9, d6ab08737c37, merge
+  d3a8e1c47b56 — **a4253e609025 and c14c2689b392 commit mid-run and build indexes
+  concurrently.** Web: `shiki` 3.23.0 added; highlight.js, lowlight, rehype-highlight,
+  `@jvmr/pptx-to-html` removed (`bun install`). Python: dev group only. Env:
+  `MAGIC_LINK_ENABLED` (off), `DISABLE_POSTGRES_QUERY_CONTENT_FILTER`, `IS_PLAYGROUND`
+  (off). Routes: `/api/skills` gone (now `/api/plugins`). No image or service change in
+  `docker-compose.prod.yml`. Telemetry (unless `DISABLE_TELEMETRY=true`) now also sends
+  usage / setup / weekly chat counts, tool call and failure counts by kind (fork tools
+  count as `other`), login and MCP failure counts, the pre-v5 install ID. User-visible:
+  Shiki highlighting; edit a sent message in the composer; long pastes become a tile;
+  upload progress and cancel; message times; **PowerPoint / Word previews now need a
+  sandbox VM** (in-browser renderer removed).
+- Codex review (astra high, strict brief): **ISSUES**, two findings in the web composer,
+  both SKIPPED after triage (follow-ups, not regressions against the pre-sync behaviour):
+  1. (Codex: MUST-FIX) Branch from a user message, edit the prefilled text, refresh — the
+     edit is gone. `AppPage.tsx` passes the branch prefill as `initialMessage`, and
+     upstream's new draft storage in `AppInputBar.tsx` is off whenever that prop is
+     non-empty (upstream's rule for a URL prompt). Skipped: before this sync a refresh
+     lost any unsent text in every chat; the branched chat simply does not get upstream's
+     new draft persistence while the prefill is applied. Possible follow-up: switch draft
+     storage off only for a URL prompt (`initialMessage && !initialMessageKey`).
+  2. (SHOULD-FIX) Start a raw upload, edit an earlier message, press Escape — the
+     restored draft has lost the attachment (`beginChatUpload` does not register the
+     temporary id with upstream's `trackUpload`). Skipped: rare sequence.
+  Verified OK: all seven fork tools keep names and schemas, stay direct tools under both
+  runtime shapes (GPT and Gemini use the OpenAI shape), construction / ranking / binding
+  / dispatch / renderer lookup / ACP packets pass; prompt keeps CRM guidance, calendar
+  instruction and the timezone date line, also after checkpoint restoration; `crm_search`
+  still citeable; CRM write tools have no approval scope in interactive and `NO_APPROVER`
+  turns (143 custom-job tests); both branch buttons, session-keyed prefill, origin row,
+  error pager, live multi-model grouping, single-model timestamps on reload; stop flushes
+  the full text; upload success / rejection cleanup / resend / edit / regeneration keep
+  their files; branch copies own artifact rows, versions, blobs, thumbnails, and the beat
+  task picks up copied PENDING rows with bounded retries; replay gives one start, one
+  delta, one end per call; 54 fork-only modules import, 415 calls match signatures, 1,073
+  local web imports resolve; single head `d3a8e1c47b56`; 702 MIT routes (704 with magic
+  link); `svcSS.ts` sets `magicLinkEnabled` on both paths; 9 catalogs × 8,162 keys.
+  1,830 targeted tests passed (one upstream crawler deadline test failed on timing).
+  Not verified by Codex: browser behaviour, jest, live Celery, live indexing.
+
+## Post-sync (2026-12-01) — main at 0 behind upstream (0317fc57bc)
+
+- Route contract: five fork GET handlers that write by design are baselined with a
+  reason in `route_contract_baseline.json` (Calendar OAuth authorize / callback, parity
+  with gmail / google-drive; `/user/crm/settings` and `/user/crm/contacts` create the
+  single CRM settings row on first use; `/search-settings/unstructured-api-key-set`
+  read-repairs a legacy plaintext key). `test_route_contract.py`: 6 passed.
+- Checks run on main after the last merge: `ruff check backend/` clean; ty gate PASS
+  (ty 0.0.63, 69 production / 112 tests, none new); alembic single head `d3a8e1c47b56`;
+  secrets grep over the whole fork delta (`git diff upstream/main HEAD`) — only
+  placeholders and generated-password lines. Everything else in the batch 12
+  verification list was run by the batch agent on the identical tree.
+- NOT RUN in this sync: `next build`, external_dependency_unit, integration (incl.
+  `test_chat_fork.py`), e2e, oxfmt, a browser pass, live Celery email→CRM, migrations
+  against a database, code mode / sandbox VM, real AWS KMS. Main's `.venv` and
+  `web/node_modules` are still the pre-sync installs plus a few packages agents added
+  for verification — rebuild both before running the app (the venv from the current
+  pins, `bun install` in `web/`, rebuild `web/lib/shared`).
+- Open owner decisions (not applied): Vespa removed upstream vs the tunnel compose and
+  `scripts/run_infra.ps1`; nginx 1.25.5 → 1.30.7 in the tunnel compose; upstream agent
+  hooks in `.claude/settings.json` / `.codex/hooks.json` held back; telemetry on unless
+  `DISABLE_TELEMETRY=true`; `LICENSE_ENFORCEMENT_ENABLED=false` kept as the fork's
+  opt-out; `postgres_query` in every chat with internal search
+  (`DISABLE_POSTGRES_QUERY_TOOL=true` turns it off).
+- Skipped Codex findings since batch 8 (earlier batches list theirs in their own
+  sections): a branch from a user message drops its `@` skill in the prefill (b8);
+  `scripts/decrypt.py --key` on an `ONYXENC2` value exits 1 (b9); the two composer
+  findings above (b12).
+- Leftover agent worktree folders under `.claude/worktrees/` that Windows could not
+  delete ("Filename too long"); their branches are deleted.
