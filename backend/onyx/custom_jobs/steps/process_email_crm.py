@@ -5,6 +5,7 @@ from typing import Any
 from onyx.auth.users import get_anonymous_user
 from onyx.chat.process_message import run_chat_turn
 from onyx.custom_jobs.types import BaseStep, StepContext, StepResult
+from onyx.integrations.models import ApprovalMode
 from onyx.server.query_and_chat.models import (
     ChatSessionCreationRequest,
     MessageOrigin,
@@ -270,7 +271,6 @@ class ProcessEmailCrmStep(BaseStep):
         # turn (only the HTTP router in chat_backend.py inspects it).
         new_message_request = SendMessageRequest(
             message=prompt,
-            allowed_tool_ids=None,
             file_descriptors=[],
             deep_research=False,
             origin=MessageOrigin.API,
@@ -292,13 +292,17 @@ class ProcessEmailCrmStep(BaseStep):
             # sees only documents the anonymous user can access.
             # run_chat_turn (upstream #17329) drains the turn's stream and
             # returns the saved response once execution and saving have ended.
-            # Nobody can answer an approval request here (upstream #17809), so
-            # the turn asks for none, as the Slack bot and the evals do: an MCP
-            # tool on the persona runs without one instead of parking the turn.
+            # Nobody can answer here, so the turn must never park waiting for
+            # a person. `NO_APPROVER` is what upstream's Slack bot passes
+            # (upstream #17794): an integration action whose policy is Ask is
+            # not offered to the model at all, and the root agent gets no
+            # question tool (upstream #18008; an anonymous user gets none
+            # either). The CRM tools and Calendar Search have no approval
+            # policy and run as before.
             response = run_chat_turn(
                 new_msg_req=new_message_request,
                 user=user,
-                ask_for_approval=False,
+                approval_mode=ApprovalMode.NO_APPROVER,
             )
         except Exception as e:
             logger.exception("ProcessEmailCrmStep: chat pipeline error")

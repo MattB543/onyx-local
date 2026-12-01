@@ -12,6 +12,7 @@ from onyx.custom_jobs.steps.fetch_email_trigger_payload import (
 from onyx.custom_jobs.steps.process_email_crm import ProcessEmailCrmStep, _build_prompt
 from onyx.custom_jobs.types import StepContext
 from onyx.db.enums import CustomJobStepStatus
+from onyx.integrations.models import ApprovalMode
 
 
 def _context(
@@ -260,7 +261,10 @@ def test_build_prompt_instructs_update_before_create_when_record_exists() -> Non
             }
         )
 
-    assert "If a relevant contact already exists, update it with reliable net-new" in prompt
+    assert (
+        "If a relevant contact already exists, update it with reliable net-new"
+        in prompt
+    )
     assert (
         "If a relevant organization already exists, update it with reliable net-new"
         in prompt
@@ -275,7 +279,9 @@ def test_build_prompt_instructs_update_before_create_when_record_exists() -> Non
     assert "Unresolved attendees do not block the interaction" in prompt
 
 
-def test_process_email_crm_success_uses_context_db_session_and_legacy_fallbacks() -> None:
+def test_process_email_crm_success_uses_context_db_session_and_legacy_fallbacks() -> (
+    None
+):
     step = ProcessEmailCrmStep()
     context = _context(
         step_config={"persona_id": 123},
@@ -331,9 +337,12 @@ def test_process_email_crm_success_uses_context_db_session_and_legacy_fallbacks(
     assert handle_kwargs["user"] is fake_user
     # Upstream removed the bypass_acl kwarg (#14943); passing it would TypeError.
     assert "bypass_acl" not in handle_kwargs
-    # Nobody can answer an approval request in a worker (upstream #17809), so
-    # the turn must not ask for one and park.
-    assert handle_kwargs["ask_for_approval"] is False
+    # Nobody can answer in a worker, so the turn must never park waiting for
+    # an approval (upstream #17809) or for an answer to a question (upstream
+    # #18008). `NO_APPROVER` is the Slack bot's mode: an Ask action is not
+    # offered, and only an `INTERACTIVE` turn gets the question tool.
+    assert handle_kwargs["approval_mode"] is ApprovalMode.NO_APPROVER
+    assert "ask_for_approval" not in handle_kwargs
 
     req = handle_kwargs["new_msg_req"]
     assert "From: alice@example.com" in req.message
