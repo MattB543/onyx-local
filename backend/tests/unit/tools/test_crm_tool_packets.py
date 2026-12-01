@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from onyx.chat.citation_utils import CITEABLE_TOOLS_NAMES
 from onyx.configs.constants import FileOrigin
 from onyx.db.enums import CrmAttendeeRole, CrmInteractionType
 from onyx.db.models import CrmContact, CrmInteraction
@@ -35,7 +36,6 @@ from onyx.server.query_and_chat.streaming_models import (
     CrmUpdateToolStart,
     SectionEnd,
 )
-from onyx.chat.citation_utils import CITEABLE_TOOLS_NAMES
 from onyx.tools.interface import Tool
 from onyx.tools.models import ToolCallException
 from onyx.tools.tool_implementations.crm.crm_create_tool import CrmCreateTool
