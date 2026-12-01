@@ -1410,3 +1410,86 @@ conflict density is low (144 conflicted files over the whole range).
   FKs; 405 direct Onyx calls across 54 fork-only Python files; 531 revisions, single head;
   647 MIT-mode routes; 9 catalogs × 7,226 keys. Note (unchanged by this batch, both tips):
   the email trigger fires for an email whose index write FAILED as well as for successes.
+
+## Batch 5 — 9d513227e1 (2026-11-30, 230 commits, 1245→1015 behind; ~29 min merge)
+
+- Merge commit e17fca697b; follow-ups 85850cdb40, 775ff7b1c7, bba4f10b18, 74322d715e.
+  Batch stops just before upstream's chat-session rework (#16770 and neighbours), which gets
+  its own batch.
+- Conflicts: 27 (as probed).
+  - **8 × `.github/*.md` — git DIRECTORY-RENAME detection, not real conflicts.** Upstream
+    #16873 deleted its whole `docs/` (77 files), moved `docs/assets/*.png` to
+    `.github/assets/`, and #16859 added `documentation/` (Mintlify). Git guessed the fork's
+    own docs should move to `.github/`. KEPT at `docs/`, byte-identical
+    (`git rm --cached` + `git checkout main -- <path>`). Will recur while upstream has no
+    `docs/`.
+  - Blends: `backend/Dockerfile` (upstream `build_ca_bundle` secret mount + fork hashless
+    install), `utils/encryption.py` (import line only — upstream added `MASK_CREDENTIAL_SHORT`
+    + whole-placeholder mask detection; KMS code, key derivation, envelope format, mode
+    selection untouched), `process_message.py` (imports), `prompt_utils.py` + `llm_loop.py`
+    (`timezone` + upstream `include_user_info`; `CRM_GUIDANCE` intact), `db/chat.py` (fork
+    chat-fork code + upstream child-session helpers), `db/models.py`, `multi_llm.py` (fork
+    `_call_litellm(opts, max_tokens_arg)`; upstream moved the timeout read inside the env
+    lock), `session_loading.py` (imports; 7 replay branches intact), `lib/auth/svcSS.ts`
+    (`defaultLanguage` in fallback + success path), `lib/utils.ts` (fork `cn`),
+    `useChatController.ts` (fork `t` kept, upstream's became `tApp`), `MessageToolbar.tsx`,
+    `AppInputBar.tsx`, `ChatPreferencesPage.tsx`.
+  - TAKE THEIRS + port: `chat/chat_utils.py` — #16711 moved the chat-file loader to new
+    `backend/onyx/chat/files.py`; the fork raw-upload token-count delta was ported there
+    (numstat 58/5 before and after). **`chat/files.py` replaces `chat_utils.py` in the
+    recurring table.** `web/src/app/api/[...path]/route.ts` (cosmetic).
+  - Accepted deletes: onboarding `FinalStep.tsx`, `NameStep.tsx` (memo-only delta).
+  - `.claude/settings.json` / `.codex/hooks.json`: untouched by upstream in this range.
+- Out-of-marker fixes: 85850cdb40 (`tool_call.tool_id` nullable → chat fork skips None; fork
+  test DB fake taught upstream's `session_descendants` CTE + `yield_per` in hard delete);
+  775ff7b1c7 (litellm 1.100.4 maps a Bedrock 403 to `PermissionDeniedError` itself — test
+  premise only; new required `restoreInputBar` prop in two fork controller tests);
+  bba4f10b18 (alembic merge `52ac978ef538` = 14c3734a3998 + 3951a74ef078); 74322d715e
+  (51 fork-only `eslint-disable` comments removed from 32 web files — upstream #16597 makes
+  unused directives an error; shrinks the b4a033ab62 residue).
+- **CARRY INTO BATCH 6:** chat fork does not copy `chat_response_item`,
+  `chat_response_checkpoint`, `ToolCall.result/operation_status`, or child sessions
+  (`spawned_by_message_id`). Upstream added the writers (`db/chat_response.py`,
+  `db/chat_subagents.py`, `onyx/agents/`) but no live module imports them in this range;
+  `save_chat_turn` still writes only the legacy rows.
+- New upstream patterns: a litellm bump can invalidate "guard the premise" assertions in
+  fork tests; upstream lint ratchets (`reportUnusedDisableDirectives`, no-em-dash,
+  suppression reasons); any new SQL shape in hard delete needs the `test_chat_fork_files.py`
+  fakes updated; fork `timezone` in the system prompt makes it differ per user timezone
+  (defeats upstream's new cross-user prompt caching for those users only — accepted).
+- Verification (agent): ruff clean; ty gate PASS (69/121, none new); fork suites 584 run →
+  4 failed → fixed (22/22); blended areas 3536 passed / 3 failed (2 known Windows + the
+  access-denial premise test, fixed 11/11); `get_application()` + `check_router_auth` 642
+  routes (652 with the license opt-out + custom jobs); encryption round trip OK; alembic
+  single head `52ac978ef538`; tsc 0; 9 catalogs × 7,269 keys; jest 103 suites 969 passed / 14
+  failed in two upstream suites (first-test 5 s timeouts under load; 5/5 and 9/9 alone);
+  oxlint 2 known fork a11y errors. Installed in main's venv: `litellm==1.100.4` (ty gate
+  needs it). NOT RUN: external_dependency_unit + integration, next build, oxfmt, full unit
+  suite, browser checks. KMS tests ran against boto3 1.39 (upstream pins 1.43.3).
+- DEPLOY FLAGS: migrations b209881eaf72, d7f46adc4d49 (cost overrides re-keyed to model
+  configuration; unmatched rows dropped), 9071f636d5f2, c5178de73522, ca7cc9a98a6b,
+  3951a74ef078, merge 52ac978ef538. Python ⇒ venv rebuild: litellm 1.100.4, boto3 1.43.3 /
+  botocore 1.43.46 (aioboto3 removed), mcp 1.30.0, fastmcp 3.4.10, authlib 1.9.1, oauthlib
+  4.0.0, opentelemetry 1.45.1, pypdf 6.21.2, pyjwt 2.15.0, tornado 6.6. Web ⇒ bun install:
+  next 16.4.1, @sentry/nextjs 10.75.2, dompurify 3.4.17, katex 0.18, docx-preview 0.4.0,
+  `xlsx` 0.20.3 (SheetJS CDN tarball), Storybook removed. Env: `IMAGE_MODEL_NAME` default is
+  now `gpt-image-2.5-flare`; new optional `LOG_EXPORT_KUBERNETES_*`,
+  `SANDBOX_RESOURCE_GRACE_SECONDS`. Images: code-interpreter 0.4.10. User-visible: only a
+  credential's OWNER can edit/share/rename/delete it (Calendar credentials too); password
+  reset revokes personal access tokens; separate Manage Connectors / Manage Document Sets
+  toggles; new onboarding; Claude thinking stays on through the tool loop; telemetry also
+  reports user count and answer votes.
+- Codex review (astra high, strict brief): **PASS**. 471 targeted tests. Verified: MIT mode
+  selects the fork encryption implementation; HEAD decrypts pre-batch KMS envelopes from two
+  key versions and legacy AES-CBC at all three key lengths; KV encryption/re-encryption
+  unchanged; raw uploads; chat branches (normal chat still writes only legacy rows; hard
+  delete follows `spawned_by_message_id`, the fork-origin FK is `SET NULL`, so deleting a
+  chat does not delete its branches); credential-ownership change does not affect shared
+  Calendar indexing/search, the Docs job, anonymous email→CRM or IMAP retention edits; 266
+  LLM tests on litellm 1.100.4; prompt has timezone + Calendar instruction + CRM guidance;
+  all 14 `AuthTypeMetadata` fields in both svcSS paths; 699 imports / 417 calls across 54
+  fork-only Python files; 652 MIT-mode routes; 42 fork revisions reachable.
+  Two SHOULD-FIX, both UPSTREAM behaviour in upstream code, not fixed (edge cases): Add
+  Connector trims a new-account password with leading/trailing spaces (`newAccount.ts:137`);
+  the credential editor rejects a new password that looks like a mask, e.g. `Mail...2026`
+  (`server/documents/credential.py:470`).
