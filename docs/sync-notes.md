@@ -1721,3 +1721,134 @@ conflict density is low (144 conflicted files over the whole range).
   uploaded-credential flow uses the CURRENT tab like Gmail/Drive (corrects the merge
   description); Calendar search tolerates a null `creator_id`; 54 fork-only backend files
   clean; 665 MIT-mode routes; 45 fork revisions reachable; 9 catalogs × 7,437 keys.
+
+## Batch 8 — 8882ef88a7 (2026-12-01, 159 commits, 665→506 behind; ~63 min merge)
+
+- Merge commit 6b63cffd9f; follow-ups dc27f7864b, c57bcddbb4, 472b53b64d, cf665773db.
+  **The merge commit alone fails ruff I001 / ty in `db/chat.py` and tsc in four fork test
+  files.**
+- Conflicts: 41 (as probed; no `docs/` rename conflicts).
+  - Blends: `access/access.py` (upstream's db helpers; fork chat-upload owner check and
+    CRM profile-picture check kept, their queries moved to `backend/onyx/db/access.py`),
+    `chat/agent.py` (upstream subagent params + fork `timezone`; `build_chat_agent` passes
+    it to every agent, children included), `chat/prompt_utils.py`, `chat/renderer.py`,
+    `chat_backend.py`, `query_and_chat/models.py`, `streaming_models.py`,
+    `google_utils/resources.py` (`GoogleCalendarService` in upstream's new
+    `build_google_service`), `db/chat.py` (all chat-fork code + upstream
+    `reserve_stream_id`; `load_message_branch` adopts an off-mainline parent unless
+    `any_branch`), `file_store/utils.py` (fork raw-upload fallback + upstream
+    `get_project_user_files_by_file_ids`; project import made local — new import cycle
+    through fork `db/chat.py`), `multi_llm.py` (upstream's reasoning-item and `include`
+    retries inside fork `_run_attempts`), `lib.tsx`, `streamingModels.ts`, `types.ts`,
+    `HumanMessage.tsx`, `toolDisplayHelpers.tsx`, `ChatUI.tsx`,
+    `useChatController.test.tsx`, `tests/e2e/chat/ChatPage.ts`,
+    `MultiModelResponseView.tsx`, `useChatSessionStore.ts`,
+    `useChatSessionController.ts` (branch queue + upstream status refresh; `forkedFrom` /
+    prefill + `toolSelection`), `useChatController.ts`, `svcSS.ts` (fork never-throw +
+    upstream signature).
+  - TAKE THEIRS + port: `chat/process_message.py` ("Index for later" promotion for direct
+    sends only, `regenerate` check, regeneration commit, indexing enqueue — placed in
+    upstream's reordered `prepare_chat_turn`), `ChatPreferencesPage.tsx` (+ fork
+    `parseMultiLineValues`; CRM section intact).
+  - TAKE THEIRS: `chat/execution.py` (the one fork line moved into `build_chat_agent`),
+    four web-search clients (fork delta at the conflict was line wrapping; image
+    extraction untouched), `multiModel.ts`.
+  - Nine i18n catalogs: key union by script — 9 × 7,602 keys, 14 fork keys present,
+    upstream values.
+- Out-of-marker fixes:
+  - In the merge commit: `multi_llm.py` — upstream turned `is_claude_model` into a
+    FUNCTION, so the fork's `if is_claude_model` was always truthy; now uses the local
+    `is_claude`.
+  - dc27f7864b — `fork_chat_session` also copies `tool_selection`,
+    `chat_response_item.inputs`, mentions / skill messages, `ToolCall.display_name`; fork
+    imported two constants upstream deleted (ImportError when forking a chat with an image
+    or file-reader call; found by ty); queued turns (server-started, no browser request)
+    get the chat's last timezone from the cache (`chat_timezone:<session>`, 7 days).
+  - c57bcddbb4 — email→CRM `run_chat_turn(..., ask_for_approval=False)`; Calendar callback
+    `HTTPException` → `OnyxError`; `assert` → explicit raise (S101); `response_model=`
+    removed from 9 custom-job routes (new upstream lint rule); fork entries in upstream's
+    four new lint baselines (30 `HTTPException` uses, 23 db operations baselined, NOT
+    migrated); KV test patch target.
+  - 472b53b64d — alembic merge `9fcb7dc4f567`.
+  - cf665773db — four fork web test files moved to upstream's failed-turn / settle model.
+- Status of the flagged items: tool approval NOT APPLICABLE to fork tools (only MCP tools
+  get an approval scope, `tool_constructor.py`; no new abstract `Tool` member; a new test
+  asserts all seven have none) and the email step PORTED; tool names and definitions of
+  all seven IDENTICAL to the pre-batch tip (not migrated to upstream's schema builder);
+  branch-from-message, hand-off, prefill, branch queue, error pager, raw uploads,
+  index-for-later, incognito, `regenerate`, `modelDisplayName`, timezone, whitelabel KEPT;
+  **fork failed-retry continuation RETIRED (upstream #17752 — the next message now follows
+  the failed answer, not the earlier good one)** and cut-short refresh RETIRED (settle
+  reattaches); queued messages are NOT copied to a branch and do not block branching;
+  `AuthTypeMetadata` unchanged (14 fields), CRM settings present; no fork importer of a
+  deleted web module.
+- Least sure: retiring the failed-retry continuation (user-visible); a stream cut after
+  the server already finished keeps the cut text until reload; timezone memory is in the
+  cache, not the database; placement of promotion and regeneration commit in
+  `prepare_chat_turn`; new branch copies tested against the fake DB only; baselining
+  instead of migrating.
+- New upstream patterns:
+  - **Upstream now ships lint baselines** (`backend/lint/*_baseline.txt`,
+    `import_boundaries.toml`, `celery_task_allowlist.txt`); fork code needs entries or
+    migration every time it adds an `HTTPException`, a db call outside `db/`, a Celery
+    task or a cross-boundary import. `response_model=` on a route is rejected.
+  - A renamed upstream local can silently change a fork condition (`is_claude_model`
+    variable → function: always truthy, no conflict, no type error).
+  - New recurring conflicts: `chat/execution.py`, `chat_backend.py`,
+    `streaming_models.py`, `useChatSessionStore.ts`, `multiModel.ts`.
+  - The index after the first `git add -A` is the resolution-only state — useful for
+    splitting the merge commit from out-of-marker fixes.
+  - Fork controller tests must mock the current `@/lib/chat/sessionReadiness` API and
+    `useChatSessionQueue`.
+  - Orchestrator: the repo's SessionStart hook appends a PATH block to the session env
+    file on every context compaction; after the third copy the Bash tool ran nothing
+    (only a here-document warning). PowerShell was used from here on.
+- Verification (agent): ruff clean; ty gate PASS (69/112, none new, no baseline update);
+  pytest fork suites 2501 passed; blended areas 3287 passed / 161 failed, all
+  environmental (156 code-mode `monty`, 3 `test_feature_restoration`, csv MIME, crawler);
+  final re-run on HEAD 1110 passed; lint tests 294; `get_application()` +
+  `check_router_auth` 671 routes (681 with the license opt-out + custom jobs); upstream's
+  seven new backend lint checks pass (`env_inventory --check-baseline` fails identically
+  before the batch — 89, pre-existing); alembic single head `9fcb7dc4f567`; tsc 0 (TS
+  7.1.0-dev.20260916.1); jest 101 suites 1085 passed / 37 failed in three suites that pass
+  alone (87/87, 9/9); oxlint 0 errors on touched files. Nothing installed in main's venv.
+  NOT RUN: external_dependency_unit, integration (`test_chat_fork.py` edited blind), e2e,
+  next build, oxfmt, full unit suite, browser checks, live Celery.
+- DEPLOY FLAGS: migrations 01300220f1e1, 26ff9e3664f0, 280f03ce19b2, 2f930589ddab,
+  414dfccc5e24, 43484c519a86, 7a3d5c1e9b42, 7c00f53ab75f, 7d675569f0bc, c4e8a1f2b7d9,
+  ff11c4042c42, merge 9fcb7dc4f567; upstream edited 55bf66dd54dd. Python: oauthlib 4.0.1,
+  pypdf 6.21.4, pyasn1 0.6.5, dnspython 2.9.2, soupsieve 4.1.1, opentelemetry 1.45.2,
+  tornado 6.6.1. Web: next 16.4.5. Env: optional `GOOGLE_DRIVE_CONVERSION_WORKERS`,
+  `NGINX_HTTPS_REDIRECT_ENABLED` (prod nginx templates redirect HTTP→HTTPS; tunnel
+  template unaffected). No compose image changes. User-visible: MCP tool calls ask for
+  approval unless the server marks them read-only; messages typed during a response are
+  queued / sent / interrupt (no attachments); failed turns stay in the chat; tool
+  selection is saved per chat; chat agents can start subagents; `@` skills.
+- Codex review (astra high, strict brief): **ISSUES**, two findings.
+  1. FIXED in 74a5db4709: after a failed regeneration, sending a follow-up hid
+     the pager back to the original answer (the fork's error pager rendered only while
+     the error was the LAST message; with upstream #17752 the chat continues after the
+     failed answer). `ChatUI.tsx` now shows the pager on every single-model error with
+     sibling replies; `getChainEndError` became `isSingleModelError(message, tree)`
+     (18 jest tests, one new).
+  2. SKIPPED (edge: new upstream feature × fork feature): "Branch from here" on a USER
+     message that used an `@` skill prefills the text but not the skill selection, so
+     the resend goes without the skill unless it is picked again. Copied history keeps
+     mentions; only the editable prefill drops them. Follow-up if `@` skills get used.
+  Verified by Codex: all seven fork tools keep their pre-batch names and parameter
+  schemas, none has an approval scope in browser or headless chat, one start / one
+  tool-specific delta / one section end live and on replay; email→CRM passes the
+  anonymous user and `ask_for_approval=False` and reads answer + tool calls (live Celery
+  NOT verified); FastAPI still infers the response models of the nine custom-job routes;
+  direct sends verify ownership before promotion and enqueue indexing after commit,
+  queued turns skip promotion; send / edit / regenerate use the expected parents; direct,
+  queued, cache-miss and cache-failure timezone paths; fresh, restored and child agents
+  get the timezone; branch copies keep tool selection, accepted inputs, mentions, skill
+  messages, tool display names, failed-response status — no ordinary chat field missed;
+  raw-upload owner check, public-chat attachment access and CRM profile-picture check
+  keep their predicates; LLM suite 1,393 passed (automatic `max_tokens` only for Claude
+  with `None`, degrade retry re-issues, quota exits, capacity backs off); Calendar v3
+  service through `build_google_service`, callback keeps 401 / 500 and the web handles
+  both; settings fallbacks complete, CRM preferences use `parseMultiLineValues`; 54
+  fork-only modules import, 415 direct calls match signatures, 684 MIT-mode routes, 571
+  revisions under the single head, 9 catalogs × 7,602 keys with the 14 fork keys.
