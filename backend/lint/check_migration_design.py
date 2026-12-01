@@ -20,6 +20,15 @@ _MARKERS = {
     _BACKEND / "alembic" / "versions": "ff11c4042c42",
     _BACKEND / "alembic_tenants" / "versions": "af8d808d89dd",
 }
+# Fork (onyx-local): the fork's own revisions and its merge revisions are not
+# ancestors of upstream's marker, so the marker does not exempt them. They ran
+# on the fork's databases before this check existed (upstream #18018), as
+# upstream's revisions up to its marker did, and an applied revision must not
+# be rewritten. Every revision up to this fork merge revision is exempt too; a
+# revision added after it is checked, whichever side adds it.
+_FORK_MARKERS = {
+    _BACKEND / "alembic" / "versions": "9fcb7dc4f567",
+}
 _FIXES = {
     "not-valid": (
         "Use postgresql_not_valid=True. For a foreign key in add_column, add the "
@@ -291,6 +300,9 @@ def check_chain(directory: Path, marker: str) -> Iterator[str]:
             yield f"{path}:{line}: single-head: Rebase the new revision onto the current head or add a merge revision. Heads: {', '.join(sorted(heads))}."
 
     exempt = _ancestors(parents, marker)
+    fork_marker = _FORK_MARKERS.get(directory)
+    if fork_marker is not None and fork_marker in files:
+        exempt |= _ancestors(parents, fork_marker)
     for revision in files.keys() - exempt:
         path, tree, source = files[revision]
         for line, rule in find_violations(tree, source):

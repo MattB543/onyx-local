@@ -422,6 +422,21 @@ known-first-party = ["onyx", "ee", "tests", "shared_configs", "model_server"]
 # you fix its last finding in that file. An ignore covers new findings of
 # the same code in that file.
 "backend/ee/onyx/background/celery/tasks/tenant_provisioning/tasks.py" = ["DTZ005"] # DTZ005 × 1
+# Fork: the same baseline for fork code that predates these rules (upstream
+# #18017). The dataclasses are internal value objects of the CRM tools, custom
+# jobs, Calendar, chat uploads, the chat fork (`db/chat.py`) and KMS
+# encryption; `db/custom_jobs.py` builds naive local datetimes on purpose and
+# attaches the job's timezone right after. Same rule as above: remove a code
+# after you fix its last finding in that file.
+"backend/onyx/chat/chat_file_utils.py" = ["TID251"] # TID251 × 1
+"backend/onyx/custom_jobs/types.py" = ["TID251"] # TID251 × 1
+"backend/onyx/db/calendar.py" = ["TID251"] # TID251 × 1
+"backend/onyx/db/chat.py" = ["TID251"] # TID251 × 1
+"backend/onyx/db/custom_jobs.py" = ["TID251", "DTZ001"] # TID251 × 1, DTZ001 × 4
+"backend/onyx/db/reencrypt_secret_values.py" = ["TID251"] # TID251 × 1
+"backend/onyx/tools/tool_implementations/crm/models.py" = ["TID251"] # TID251 × 1
+"backend/onyx/tools/tool_implementations/crm/validation.py" = ["TID251"] # TID251 × 1
+"backend/onyx/utils/encryption.py" = ["TID251"] # TID251 × 1
 # Functions above the max-complexity of 20 when C901 was enabled. The trailing
 # number is the highest complexity in that file at the time. Remove an entry
 # once its functions are simplified. NOTE: the ignore is per file, so it also
@@ -457,7 +472,7 @@ known-first-party = ["onyx", "ee", "tests", "shared_configs", "model_server"]
 "backend/onyx/connectors/testrail/connector.py" = ["C901"] # 21
 "backend/onyx/connectors/web/connector.py" = ["C901"] # 23
 "backend/onyx/context/search/federated/slack_search.py" = ["C901"] # 31
-"backend/onyx/db/crm.py" = ["C901"] # 29
+"backend/onyx/db/crm.py" = ["C901", "TID251"] # 29; fork dataclass, see the fork baseline above
 "backend/onyx/db/persona.py" = ["C901"] # 49
 "backend/onyx/deep_research/dr_loop.py" = ["C901"] # 26
 "backend/onyx/document_index/opensearch/search.py" = ["C901"] # 48

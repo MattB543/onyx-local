@@ -447,7 +447,7 @@ def _wait_until_blocked(db_session: Session, pid: int) -> None:
         db_session.commit()
         if wait_type == "Lock":
             return
-        time.sleep(0.05)
+        time.sleep(0.05)  # test-flakes: allow polls pg_stat_activity until the deadline
     raise AssertionError("The second writer never waited on a lock.")
 
 

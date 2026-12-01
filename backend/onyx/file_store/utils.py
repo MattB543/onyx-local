@@ -315,7 +315,9 @@ def save_file_from_url(
 
         if require_image:
             if not resolved_content_type:
-                raise ValueError("Remote image URL did not include a Content-Type header.")
+                raise ValueError(
+                    "Remote image URL did not include a Content-Type header."
+                )
             if not resolved_content_type.startswith("image/"):
                 raise ValueError(
                     f"Remote URL did not return an image Content-Type: {resolved_content_type}"
