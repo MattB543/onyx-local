@@ -1951,3 +1951,131 @@ conflict density is low (144 conflicted files over the whole range).
   helper, KV cache, Unstructured key handling and masking unchanged (287 + 48 tests);
   single head `9fcb7dc4f567`; 684 MIT-mode routes; fixtures are synthetic, no real AWS
   identifiers.
+
+## Batch 10 — dc9fab6251 (2026-12-01, 107 commits, 504→397 behind; ~36 min merge)
+
+- Merge commit 38fe5dc4f1; follow-ups 406e8a6412, 287f41880b, de2d02fef5, b9c3e4292f,
+  787b51b211. **The merge commit alone fails ruff / ty (fork callers) and the fork web
+  tests.** Batch cut around upstream's shared chat/Craft timeline (#17538 … #17991), agent
+  questions (#18008), integrations tables (#17794), the `postgres_query` tool
+  (#17826-#17829) and model-published files (#18093).
+- Conflicts: 21 (as probed).
+  - Blends: `access/access.py` (upstream `get_chat_output_file_row` + inlined stamp
+    check; fork chat-upload owner check and CRM profile-picture check kept; fork
+    `_user_can_access_chat_image_gen_file` RETIRED — upstream inlined it),
+    `chat/agent.py` (upstream `question_tool` + fork `timezone`),
+    `chat/process_message.py` (upstream `USER_INPUT_PENDING` raise + fork
+    `_check_regenerate_flag`), `chat/prompt_utils.py` (`ToolPreference` /
+    `preferred_tool` + `timezone`; `CRM_GUIDANCE` beside `POSTGRES_QUERY_GUIDANCE`),
+    `chat/renderer.py` (`PostgresTool.NAME` + `*PAYLOAD_TOOL_PACKETS` in the
+    generic-delta exclusion), `db/chat.py` (`fork_chat_session` ported from
+    `tool_selection` to `tool_options`), `file_store/utils.py` (upstream
+    `save_chat_output_file` / `chat_output_file_type`; fork SSRF-safe, size-bounded
+    `save_file_from_url` and `chat_image_gen_metadata` kept — upstream's uses plain
+    `requests.get`), `prompts/prompt_utils.py` (fork timezone, else upstream
+    `datetime.now(UTC).astimezone()`), `prompts/tool_prompts.py`, `tools/constants.py`,
+    `pyproject.toml`, `web/.oxlintrc.json` (fork override globs repointed to
+    `src/lib/timeline/chat/renderers/crm/**`), `renderMessageComponent.tsx` (upstream
+    paths + Postgres / PublishFiles; fork CRM check before reasoning),
+    `useChatSessionStore.ts`, `ChatUI.tsx`,
+    `backend/lint/db_ops_outside_db_baseline.txt` (upstream emptied it; regenerated — 6
+    fork files / 23 ops).
+  - TAKE THEIRS + port: `tools/tool_constructor.py` (seven fork branches now
+    `tools.append(...)`), `toolDisplayHelpers.tsx` (fork `getToolName` cases kept;
+    `getToolIcon` RETIRED, upstream removed it).
+  - ACCEPT DELETE: `AgentTimeline.tsx`, `CollapsedStreamingContent.tsx`,
+    `useTimelineExpansion.ts` (fork delta was b4a033ab62 cosmetics).
+- Out-of-marker fixes:
+  - In the merge commit: `CrmToolRenderer(.test).tsx` git-moved to
+    `web/src/lib/timeline/chat/renderers/crm/` (git followed upstream's tree move for
+    fork-MODIFIED files but left the fork-ONLY renderer stranded in the old path).
+  - 406e8a6412 — `process_email_crm.py` passed the removed `ask_for_approval` (TypeError
+    on every run); now `approval_mode=ApprovalMode.NO_APPROVER`.
+  - 287f41880b — chat fork copies published files (`CHAT_ARTIFACT`, branch's own prefix
+    and stamp), answered / cancelled `question_request` rows (waiting ones skipped on
+    purpose), `tool_options`; `approval_request.integration_id` not copied (approvals
+    never are).
+  - de2d02fef5 — fork tools in the shared timeline: steps now START FOLDED and a failed
+    fork call has no `error` packet, so it looked finished — `isPayloadToolErrorPacket`
+    (`packetHelpers.ts`, `transformers.ts`) marks it failed; Calendar icon restored;
+    backend v2 wire `acp_stream.py` gets the seven fork starts and marks an error payload
+    `failed`. New `forkToolsTimeline.test.tsx` (14 tests through `AgentMessage`; 13 fail
+    with the two fork lines mutated), `test_fork_tools_acp_stream.py` (15),
+    `test_fork_tools_construction.py` (all seven through `construct_tools`).
+  - b9c3e4292f — ten fork files baselined for TID251 / DTZ001 in `pyproject.toml`;
+    `_FORK_MARKERS` in `backend/lint/check_migration_design.py` exempts fork revisions up
+    to `9fcb7dc4f567` (7 findings in 4 applied fork migrations otherwise) — an edit to an
+    upstream lint file.
+  - 787b51b211 — alembic merge `b102996d8b58` (65f8d8cd1bf3 + 9fcb7dc4f567).
+- Status of the flagged items: the fork web client uses **v1 packets only** (nothing sends
+  `protocol_version`); three render paths exist and all are covered (v1 → `AgentMessage`
+  → `RunCard` → `findRenderer`; the web's unused chat adapter; the backend v2 wire). Tool
+  schema dump byte-identical before / after. The question tool is offered only for an
+  INTERACTIVE turn of a non-anonymous user, so email→CRM cannot park on one; weekly
+  summary does not call the chat pipeline. `postgres_query` NOT APPLICABLE to fork data:
+  allowlist of five tables (`PostgresToolTable`: document, hierarchy_node, chat_session,
+  chat_message, search_doc), chat history filtered to the caller's own non-deleted,
+  non-incognito sessions, refused for the anonymous user; NOT seeded by a migration and
+  has no tool row — added to every turn with internal search, off with
+  `DISABLE_POSTGRES_QUERY_TOOL=true`. Migration 730bce2814a0 touches only tool rows with
+  `in_code_tool_id IS NULL`.
+- Least sure: `NO_APPROVER` for email→CRM — an Ask-policy MCP / OpenAPI action on that
+  persona is no longer offered (before: it ran unasked; `RUN_WITHOUT_ASKING`, as the
+  evals use, would keep that); question-request and published-file copies tested against
+  the fake DB only; step headers stay "CRM Search" etc. while running and when done (not
+  seen in a browser).
+- New upstream patterns:
+  - **Upstream moved a whole tree** (`app/app/message/messageComponents/timeline` →
+    `lib/timeline`): fork-only files in the old tree are stranded with no conflict; oxlint
+    override globs and the playbook's feature table name the old path.
+  - A new upstream default ("steps start folded") silently hid a fork state (tool error).
+  - Upstream lint checks exempt old code by ancestry of an upstream marker revision; fork
+    revisions need their own marker.
+  - Kwargs of `run_chat_turn` changed twice in two batches (`ask_for_approval` →
+    `approval_mode`) — the headless caller breaks with a TypeError, no conflict.
+  - New recurring conflicts: `backend/lint/*_baseline.txt`, `tools/tool_constructor.py`
+    (rewritten again), `toolDisplayHelpers.tsx`.
+- Verification (agent): ruff clean; ty gate PASS (69/112, none new); pytest fork suites
+  950 passed; blended areas 4,682 passed / 133 failed, all environmental (131 code-mode
+  `monty`, crawler body-bounds, csv MIME); final re-run 685 passed; nine backend lint
+  checks, migration determinism and feature map pass (`env_inventory --check-baseline`
+  fails as before); `get_application()` + `check_router_auth` 655 routes (665 with the
+  license opt-out + custom jobs); alembic single head `b102996d8b58`; tsc 0 (own
+  `@onyx-ai/shared` build); jest 83 suites / 1,034 passed; oxlint 0 errors on touched
+  files; 9 catalogs × 7,314 keys, 14 fork keys. Installed in main's venv:
+  `power-pptx==2.15.0` (`--no-deps`). NOT RUN: external_dependency_unit, integration,
+  e2e, next build, oxfmt, full unit suite, browser, live Celery, migrations against a
+  database, a live v2 stream.
+- DEPLOY FLAGS: migrations 2bb0e564ae2d, 730bce2814a0, 65f8d8cd1bf3, merge b102996d8b58.
+  **730bce2814a0 commits mid-run, drops `chat_session.tool_selection`, and decrypts MCP
+  admin configs for per-user API-key servers — needs KMS access; on failure it only warns
+  and skips the header template.** `docker-compose.prod.yml`: nginx 1.25.5-alpine →
+  1.30.7-alpine — **the tunnel compose still has 1.25.5 and needs the change by hand.**
+  Python: dev-only `power-pptx`; `pre-commit` replaced by `prek`. Env: optional
+  `DISABLE_POSTGRES_QUERY_TOOL`. API: `allowed_tool_ids` / `preferred_tool_id` rejected
+  (use `tool_options`); 19 fewer routes. User-visible: new timeline (steps start folded);
+  agents can ask questions; `postgres_query` in every chat with internal search; MCP /
+  OpenAPI tools become integrations / plugins.
+- Codex review (astra high, strict brief): **PASS**, no findings. Verified: on the web
+  client's v1 path all seven tools have a named step and an expandable body, live and on
+  reload; an error payload marks the folded step failed; parallel calls keep separate
+  steps; each multi-model panel gets its own packets; no duplicate, dropped or
+  permanently running fork step; the new test opens the real `RunCard`. One start, one
+  tool-specific delta, one section end per call incl. error and replay; names, schemas
+  and availability conditions match the pre-batch tip; all seven preferred-tool and
+  disable cases via `tool_options`; 3 prompt tests. `NO_APPROVER` keeps the built-in CRM
+  tools, the anonymous job gets no question tool and cannot park (143 custom-job tests).
+  `postgres_query`: five targets only, history enforces ownership and excludes deleted,
+  incognito and child sessions; **the anonymous email→CRM job DOES receive
+  `postgres_query` when its persona has internal search, but all three history targets
+  reject it before opening a database session** (documents stay under the search ACL).
+  Branching: no new ordinary-chat table or column missed; published files point at
+  separate blobs with the branch's prefix and stamp (40 tests). File access: stamped
+  outputs readable by the owner and readers of a public non-deleted chat; legacy image
+  rule, raw-upload owner check and CRM profile-picture check preserved; every previously
+  protected URL caller still uses the SSRF-safe, size-bounded fetch. Migration
+  730bce2814a0 leaves the seven built-in rows and persona links intact; a simulated
+  decryption failure warns, skips that header template and continues; the lint exemption
+  ends at the ancestors of `9fcb7dc4f567`. 54 fork-only modules import; 665 MIT-mode
+  routes; 575 revisions under the single head; 9 catalogs × 7,314 keys. Tools run 1,131
+  passed (one timeout in an out-of-scope coding-agent test).
