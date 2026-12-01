@@ -284,6 +284,17 @@ def app() -> Iterator[FastAPI]:
         mp.setattr(onyx_main, "OAUTH_PROVIDER_SETTINGS", MagicMock())
         mp.setattr(onyx_main, "ENABLE_PUBLIC_DOCS", False)
         mp.setattr(onyx_main, "APP_API_PREFIX", "")
+        # Fork: the custom-jobs admin routes exist only with this flag. Pinned
+        # on, so the manifest pins their gates too, whatever the environment.
+        # onyx.main imports the router only when the flag is set at import.
+        custom_jobs_api = importlib.import_module("onyx.server.manage.custom_jobs.api")
+        mp.setattr(onyx_main, "ENABLE_CUSTOM_JOBS", True)
+        mp.setattr(
+            onyx_main,
+            "custom_jobs_admin_router",
+            custom_jobs_api.admin_router,
+            raising=False,
+        )
         yield ee_main.get_application()
 
 
