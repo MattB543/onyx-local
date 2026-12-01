@@ -23,12 +23,6 @@ import Text from "@/refresh-components/texts/Text";
 import { Text as OpalText } from "@opal/components";
 import { SvgCalendar, SvgUser } from "@opal/icons";
 
-function BlinkingDot() {
-  return (
-    <span className="animate-pulse flex-none bg-theme-primary-05 inline-block rounded-full h-3 w-3 ml-2 mt-2" />
-  );
-}
-
 function getCrmToolLabel(packetType: PacketType): string {
   switch (packetType) {
     case PacketType.CRM_SEARCH_TOOL_START:
@@ -190,7 +184,9 @@ function renderPayload(payload: JsonObject): JSX.Element {
  * step of the run card: `status` is the step's header, `icon` its rail icon
  * and `content` the body that the step folds away. A running or failed step
  * shows the timeline's own status icon instead (`RunStep`); the step is
- * marked failed by `isPayloadToolErrorPacket`.
+ * marked failed by `isPayloadToolErrorPacket`, and its header then reads
+ * "<tool> failed". A running step without a result has no content, so its
+ * body is the timeline's loading line.
  */
 export const CrmToolRenderer: MessageRenderer<
   CrmToolPacket | CalendarToolPacket,
@@ -226,11 +222,13 @@ export const CrmToolRenderer: MessageRenderer<
       ? deltaPacket.obj.payload
       : null;
 
+  // No content until the result arrives (upstream #18401): a running step
+  // then opens onto the timeline's loading line, and a call that ended
+  // without a result while the response goes on is a plain row, not a body
+  // that waits forever. Once the response has ended, the body says so.
   const content = payload ? (
     renderPayload(payload)
-  ) : !stopPacketSeen ? (
-    <BlinkingDot />
-  ) : (
+  ) : !stopPacketSeen ? null : (
     <Text as="p" text03 className="text-sm">
       No tool payload returned.
     </Text>
@@ -255,10 +253,15 @@ export const CrmToolRenderer: MessageRenderer<
     ]);
   }
 
+  // A failed step keeps its running title, and since upstream #18393 a step
+  // has no red tint: the alert icon and the title are what say that the call
+  // failed, as upstream's own steps do ("Command failed").
+  const failed = payload !== null && !!readString(payload, "error");
+
   return children([
     {
       icon,
-      status: label,
+      status: failed ? `${label} failed` : label,
       supportsCollapsible: true,
       timelineLayout: "timeline",
       content,

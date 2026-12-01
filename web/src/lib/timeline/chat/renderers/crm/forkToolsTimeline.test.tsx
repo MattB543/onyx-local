@@ -4,9 +4,14 @@
  *
  * These tests render a whole response with `AgentMessage`, the chat's entry
  * point: packets -> packet processor -> response sections -> `AgentTimeline`
- * -> `RunCard` -> `ChatStep` -> `findRenderer` -> `CrmToolRenderer` ->
- * `RunStep`. A test of the renderer alone would pass with the step missing
- * from the card, with the wrong header, or with a failed call shown as done.
+ * -> `ChatStep` -> `findRenderer` -> `CrmToolRenderer` -> `RunStep`. A test
+ * of the renderer alone would pass with the step missing from the card, with
+ * the wrong header, or with a failed call shown as done.
+ *
+ * Since upstream #18393 a run of up to five steps shows each step as its own
+ * card ("hoisted"), and a longer run folds them into one run card. A step has
+ * no red tint any more: a failed step shows the timeline's alert icon and its
+ * header says that it failed; a running step shows the spinner.
  */
 import { act, render, screen, within } from "@tests/setup/test-utils";
 import AgentMessage from "@/app/app/message/messageComponents/AgentMessage";
@@ -22,6 +27,22 @@ import type { Message } from "@/app/app/types";
 import type { MinimalAgent } from "@/lib/agents/types";
 import type { JsonObject } from "@/lib/json";
 import { chatPacketsToEvents } from "@/lib/timeline/chat/events";
+
+// The status icons are plain SVGs; mark the two that carry a step's state.
+jest.mock("@/lib/timeline/icons", () => {
+  const actual =
+    jest.requireActual<typeof import("@/lib/timeline/icons")>(
+      "@/lib/timeline/icons"
+    );
+  return {
+    ...actual,
+    STEP_ICONS: {
+      ...actual.STEP_ICONS,
+      failed: () => <svg data-testid="step-failed" />,
+      running: () => <svg data-testid="step-running" />,
+    },
+  };
+});
 
 jest.mock("@/providers/VoiceModeProvider", () => ({
   useVoiceMode: () => ({
@@ -144,18 +165,23 @@ function renderResponse(packets: Packet[], saved: boolean) {
   );
 }
 
-/** The run card's fold button, named by its step count. */
-function runFold(): HTMLElement | null {
-  return screen.queryByRole("button", { name: /^\d+ steps?$/ });
+/** The run card of a long run: the card whose header counts its steps. */
+function runCard(): HTMLElement | null {
+  return (
+    screen
+      .queryByText(/^\d+ steps?$/)
+      ?.closest<HTMLElement>("[data-opal-line-status]") ?? null
+  );
 }
 
-/** Opens the run card when it is folded. Its steps stay closed. */
+/** Opens the run card when there is one and it is folded. Its steps stay
+ * closed. */
 async function openRun() {
   await act(async () => {});
-  const fold = runFold();
-  if (fold?.getAttribute("aria-expanded") === "false") {
-    await act(async () => fold.click());
-  }
+  const fold = runCard()?.querySelector<HTMLElement>(
+    'button[aria-expanded="false"]'
+  );
+  if (fold) await act(async () => fold.click());
 }
 
 /** The step line with this header: the header and, when open, the body. */
@@ -170,6 +196,16 @@ function step(header: string): HTMLElement {
 async function openStep(header: string) {
   const toggle = within(step(header)).getByRole("button", { expanded: false });
   await act(async () => toggle.click());
+}
+
+/** Whether the step's icon is the timeline's failed (alert) icon. */
+function isFailed(header: string): boolean {
+  return within(step(header)).queryByTestId("step-failed") !== null;
+}
+
+/** Whether the step's icon is the timeline's spinner. */
+function isRunning(header: string): boolean {
+  return within(step(header)).queryByTestId("step-running") !== null;
 }
 
 beforeEach(() => {
@@ -201,15 +237,18 @@ describe("a saved response with a CRM call", () => {
     ...answer("Two contacts match.", 1),
   ];
 
-  it("is one folded step with the tool's header, and opens to its payload", async () => {
+  it("is one closed step card with the tool's header, and opens to its payload", async () => {
     const view = renderResponse(packets, true);
     try {
-      await openRun();
-      expect(runFold()).toHaveAccessibleName("1 step");
+      await act(async () => {});
+      // A short run has no run card: the step is its own card.
+      expect(runCard()).toBeNull();
 
-      // Collapsed: the header shows, the payload does not.
-      const line = step("CRM Search");
-      expect(line).toHaveAttribute("data-opal-line-status", "default");
+      // Closed: the header shows, the payload does not, and nothing says
+      // that the call failed or still runs.
+      expect(step("CRM Search")).toBeInTheDocument();
+      expect(isFailed("CRM Search")).toBe(false);
+      expect(isRunning("CRM Search")).toBe(false);
       expect(screen.queryByText("Total")).not.toBeInTheDocument();
 
       await openStep("CRM Search");
@@ -272,14 +311,19 @@ describe("a failed call", () => {
       try {
         await openRun();
 
-        // Steps start closed, so the line itself has to say that the call
-        // failed: the timeline's error line, not a finished step.
-        expect(step(header)).toHaveAttribute("data-opal-line-status", "error");
+        // Steps start closed, so the closed card itself has to say that the
+        // call failed: the timeline's alert icon and the header, not a
+        // finished step under the tool's plain name.
+        const failedHeader = `${header} failed`;
+        expect(isFailed(failedHeader)).toBe(true);
+        expect(screen.queryByText(header)).not.toBeInTheDocument();
         expect(screen.queryByText(error)).not.toBeInTheDocument();
 
-        await openStep(header);
-        expect(within(step(header)).getByText("Error")).toBeInTheDocument();
-        expect(within(step(header)).getByText(error)).toBeInTheDocument();
+        await openStep(failedHeader);
+        expect(
+          within(step(failedHeader)).getByText("Error")
+        ).toBeInTheDocument();
+        expect(within(step(failedHeader)).getByText(error)).toBeInTheDocument();
       } finally {
         view.unmount();
       }
@@ -307,12 +351,13 @@ describe("parallel tool calls of one turn", () => {
   it("are separate steps in call order, each with its own state", async () => {
     const view = renderResponse(packets, true);
     try {
-      await openRun();
-      expect(runFold()).toHaveAccessibleName("3 steps");
+      await act(async () => {});
+      // Three steps are a short run: three cards, no run card and no tabs.
+      expect(runCard()).toBeNull();
       expect(screen.queryByRole("tab")).not.toBeInTheDocument();
 
       const crm = step("CRM List");
-      const calendar = step("Calendar Search");
+      const calendar = step("Calendar Search failed");
       const web = step("Searched the web");
       expect(
         crm.compareDocumentPosition(calendar) & Node.DOCUMENT_POSITION_FOLLOWING
@@ -322,9 +367,9 @@ describe("parallel tool calls of one turn", () => {
       ).toBeTruthy();
 
       // One call failed; its neighbours did not.
-      expect(crm).toHaveAttribute("data-opal-line-status", "default");
-      expect(calendar).toHaveAttribute("data-opal-line-status", "error");
-      expect(web).toHaveAttribute("data-opal-line-status", "default");
+      expect(isFailed("CRM List")).toBe(false);
+      expect(isFailed("Calendar Search failed")).toBe(true);
+      expect(isFailed("Searched the web")).toBe(false);
 
       // Opening one step leaves the others closed.
       await openStep("CRM List");
@@ -338,15 +383,71 @@ describe("parallel tool calls of one turn", () => {
   });
 });
 
+describe("a run of more steps than the timeline shows as cards", () => {
+  // Six calls: one more than upstream's five hoisted step cards.
+  const calls = [
+    ["crm_search", { status: "ok", total: 1 }],
+    ["crm_list", { status: "ok", total: 2 }],
+    ["crm_get", { error: "No contact has that id." }],
+    ["crm_create", { status: "created", name: "Grace Hopper" }],
+    ["crm_update", { status: "updated" }],
+    ["calendar_search", { status: "ok", events: [] }],
+  ] as const;
+  const packets: Packet[] = [
+    ...calls.flatMap(([tool, payload], turn) => [
+      toolStart(tool, 0, turn),
+      ...toolResult(tool, payload, 0, turn),
+    ]),
+    ...answer("All done.", calls.length),
+  ];
+
+  it("is one folded run card whose steps keep their headers and states", async () => {
+    const view = renderResponse(packets, true);
+    try {
+      await act(async () => {});
+      // Folded: the card counts its steps and shows none of them.
+      expect(runCard()).toHaveTextContent("6 steps");
+      expect(screen.queryByText("CRM Search")).not.toBeInTheDocument();
+
+      await openRun();
+      for (const header of [
+        "CRM Search",
+        "CRM List",
+        "CRM Get failed",
+        "CRM Create",
+        "CRM Update",
+        "Calendar Search",
+      ]) {
+        expect(step(header)).toBeInTheDocument();
+        expect(isRunning(header)).toBe(false);
+        expect(isFailed(header)).toBe(header === "CRM Get failed");
+      }
+
+      // A step of the run card opens to its own payload.
+      await openStep("CRM Create");
+      expect(
+        within(step("CRM Create")).getByText("Grace Hopper")
+      ).toBeInTheDocument();
+      await openStep("CRM Get failed");
+      expect(
+        within(step("CRM Get failed")).getByText("No contact has that id.")
+      ).toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+});
+
 describe("a call that streams", () => {
-  it("names the work in the run header, then becomes a finished step", async () => {
+  it("is a running step card, then becomes a finished step", async () => {
     const running: Packet[] = [toolStart("crm_create", 0)];
     const view = renderResponse(running, false);
     try {
       await act(async () => {});
-      // The run works, so its card is open and its header names the call.
-      expect(screen.getByText("Creating CRM record")).toBeInTheDocument();
+      // The call's own card shows that it runs: the spinner on its header.
       expect(step("CRM Create")).toBeInTheDocument();
+      expect(isRunning("CRM Create")).toBe(true);
+      expect(isFailed("CRM Create")).toBe(false);
 
       const finished: Packet[] = [
         ...running,
@@ -368,18 +469,121 @@ describe("a call that streams", () => {
           disableTTS
         />
       );
-      await openRun();
-      expect(
-        screen.queryByText("Creating CRM record")
-      ).not.toBeInTheDocument();
-      expect(step("CRM Create")).toHaveAttribute(
-        "data-opal-line-status",
-        "default"
-      );
+      await act(async () => {});
+      expect(isRunning("CRM Create")).toBe(false);
+      expect(isFailed("CRM Create")).toBe(false);
       await openStep("CRM Create");
       expect(
         within(step("CRM Create")).getByText("Grace Hopper")
       ).toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+});
+
+describe("a call before its result", () => {
+  // Upstream #18401: a running step without content opens onto a loading
+  // line, and a finished step without content is a plain row.
+  it("opens onto the loading line while it runs, then onto its result", async () => {
+    const running: Packet[] = [toolStart("crm_list", 0)];
+    const view = renderResponse(running, false);
+    try {
+      await act(async () => {});
+      expect(isRunning("CRM List")).toBe(true);
+      await openStep("CRM List");
+      expect(within(step("CRM List")).getByRole("status")).toBeInTheDocument();
+      expect(
+        screen.queryByText("No tool payload returned.")
+      ).not.toBeInTheDocument();
+
+      const finished: Packet[] = [
+        ...running,
+        ...toolResult("crm_list", { status: "ok", total: 3 }, 0),
+        ...answer("Three records.", 1),
+      ];
+      view.rerender(
+        <AgentMessage
+          rawPackets={finished}
+          packetCount={finished.length}
+          chatState={chatState}
+          nodeId={ANSWER_NODE_ID}
+          llmManager={null}
+          hideFooter
+          disableTTS
+        />
+      );
+      await act(async () => {});
+      // The step does not stay on the loading line once it finished.
+      expect(isRunning("CRM List")).toBe(false);
+      expect(
+        within(step("CRM List")).queryByRole("status")
+      ).not.toBeInTheDocument();
+      if (
+        within(step("CRM List")).queryByRole("button", { expanded: false })
+      ) {
+        await openStep("CRM List");
+      }
+      expect(within(step("CRM List")).getByText("Total")).toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it.each([
+    ["crm_update", "CRM Update", "The contact is archived."],
+    ["calendar_search", "Calendar Search", "Calendar is not connected."],
+  ] as const)(
+    "%s that fails while the response still runs leaves the loading line",
+    async (tool, header, error) => {
+      // The failed call ended; another call of the response is still running.
+      const packets: Packet[] = [
+        toolStart(tool, 0),
+        toolStart("crm_search", 1),
+        ...toolResult(tool, { error }, 0),
+      ];
+      const view = renderResponse(packets, false);
+      try {
+        await act(async () => {});
+        const failedHeader = `${header} failed`;
+        expect(isFailed(failedHeader)).toBe(true);
+        expect(isRunning(failedHeader)).toBe(false);
+        await openStep(failedHeader);
+        expect(
+          within(step(failedHeader)).queryByRole("status")
+        ).not.toBeInTheDocument();
+        expect(within(step(failedHeader)).getByText(error)).toBeInTheDocument();
+        // Its neighbour still runs, on its own loading line.
+        expect(isRunning("CRM Search")).toBe(true);
+        await openStep("CRM Search");
+        expect(
+          within(step("CRM Search")).getByRole("status")
+        ).toBeInTheDocument();
+      } finally {
+        view.unmount();
+      }
+    }
+  );
+
+  it("that ended without a result is a plain row, not a loading body", async () => {
+    // The call's section ended with no result packet (an interrupted call)
+    // and the response goes on with another call.
+    const packets: Packet[] = [
+      toolStart("crm_get", 0),
+      toolStart("crm_search", 1),
+      {
+        placement: { turn_index: 0, tab_index: 0 },
+        obj: { type: PacketType.SECTION_END },
+      },
+    ];
+    const view = renderResponse(packets, false);
+    try {
+      await act(async () => {});
+      const line = step("CRM Get");
+      expect(isRunning("CRM Get")).toBe(false);
+      expect(within(line).queryByRole("status")).not.toBeInTheDocument();
+      // Nothing to open: no body at all.
+      expect(within(line).queryByRole("button")).not.toBeInTheDocument();
     } finally {
       view.unmount();
     }

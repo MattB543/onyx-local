@@ -20,22 +20,30 @@ function crmGetPackets(payload: JsonObject | null): CrmToolPacket[] {
   return [start, { placement, obj: { type: "crm_get_tool_delta", payload } }];
 }
 
-function renderTool(packets: (CrmToolPacket | CalendarToolPacket)[]) {
+function renderTool(
+  packets: (CrmToolPacket | CalendarToolPacket)[],
+  stopPacketSeen = true
+) {
   return render(
     <CrmToolRenderer
       packets={packets}
       nestedCalls={[]}
-      streamPackets={packets}
       state={{}}
       onComplete={() => {}}
       renderType={RenderType.FULL}
       animate={false}
-      stopPacketSeen
+      stopPacketSeen={stopPacketSeen}
     >
       {(results) => (
         <div>
           {results.map((result, index) => (
-            <div key={index}>{result.content}</div>
+            <div
+              key={index}
+              data-testid="result"
+              data-has-content={result.content !== null}
+            >
+              {result.content}
+            </div>
           ))}
         </div>
       )}
@@ -86,5 +94,19 @@ describe("CrmToolRenderer", () => {
     renderTool(crmGetPackets(null));
 
     expect(screen.getByText("No tool payload returned.")).toBeInTheDocument();
+  });
+
+  it("has no content before the result while the response runs", () => {
+    // The timeline shows its loading line for a running step without content,
+    // and a plain row for a finished one (upstream #18401).
+    renderTool(crmGetPackets(null), false);
+
+    expect(screen.getByTestId("result")).toHaveAttribute(
+      "data-has-content",
+      "false"
+    );
+    expect(
+      screen.queryByText("No tool payload returned.")
+    ).not.toBeInTheDocument();
   });
 });
