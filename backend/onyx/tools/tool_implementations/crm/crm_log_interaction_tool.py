@@ -17,7 +17,7 @@ from onyx.db.crm import (
 from onyx.db.enums import CrmAttendeeRole, CrmInteractionType
 from onyx.llm.models import ToolDefinition, ToolResult
 from onyx.tools.interface import Tool
-from onyx.tools.models import ToolCallException, ToolContext
+from onyx.tools.models import CodeModeExposure, ToolCallException, ToolContext
 from onyx.tools.tool_implementations.crm.attendee_resolution import resolve_attendees
 from onyx.tools.tool_implementations.crm.models import (
     is_crm_schema_available,
@@ -83,6 +83,12 @@ class CrmLogInteractionTool(Tool):
         self._id = tool_id
         self._user_id = user_id
         self._session_factory = sessionmaker(bind=db_session.get_bind())
+
+    @property
+    def code_mode_exposure(self) -> CodeModeExposure:
+        # Fork: with code mode on, this stays its own tool beside
+        # `execute_code`, called and shown exactly as without code mode.
+        return CodeModeExposure.DIRECT
 
     @property
     def id(self) -> int:

@@ -16,7 +16,7 @@ from onyx.db.calendar import search_calendar_events
 from onyx.db.models import Connector
 from onyx.llm.models import ToolDefinition, ToolResult
 from onyx.tools.interface import Tool
-from onyx.tools.models import ToolCallException, ToolContext
+from onyx.tools.models import CodeModeExposure, ToolCallException, ToolContext
 from onyx.tools.tool_implementations.calendar.models import (
     is_calendar_search_schema_available,
     parse_datetime_maybe,
@@ -72,6 +72,12 @@ class SearchCalendarTool(Tool):
                 "Please retry with a valid user context."
             ),
         )
+
+    @property
+    def code_mode_exposure(self) -> CodeModeExposure:
+        # Fork: with code mode on, this stays its own tool beside
+        # `execute_code`, called and shown exactly as without code mode.
+        return CodeModeExposure.DIRECT
 
     @property
     def id(self) -> int:

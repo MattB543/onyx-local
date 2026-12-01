@@ -35,7 +35,7 @@ from onyx.db.models import CrmContact, CrmOrganization, CrmTag
 from onyx.file_store.utils import save_file_from_url
 from onyx.llm.models import ToolDefinition, ToolResult
 from onyx.tools.interface import Tool
-from onyx.tools.models import ToolCallException, ToolContext
+from onyx.tools.models import CodeModeExposure, ToolCallException, ToolContext
 from onyx.tools.tool_implementations.crm.attendee_resolution import resolve_attendees
 from onyx.tools.tool_implementations.crm.models import (
     add_similar_principals,
@@ -139,6 +139,12 @@ class CrmUpdateTool(Tool):
         self._session_factory = sessionmaker(bind=db_session.get_bind())
         self._stage_options = get_allowed_contact_stages(db_session)
         self._category_options = get_contact_category_options(db_session)
+
+    @property
+    def code_mode_exposure(self) -> CodeModeExposure:
+        # Fork: with code mode on, this stays its own tool beside
+        # `execute_code`, called and shown exactly as without code mode.
+        return CodeModeExposure.DIRECT
 
     @property
     def id(self) -> int:
