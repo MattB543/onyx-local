@@ -12,6 +12,12 @@ The generated-file tests run `fork_chat_session` and the hard-delete cleanup
 against `_FakeDb`. It holds ORM objects in memory and answers each statement
 with SQLAlchemy's own criteria evaluator, so the WHERE clauses under test are
 the real ones (the access check included).
+
+The last section covers what upstream's shared chat runtime saves for a
+response (its outcome, each model generation, each tool result, child-agent
+sessions). A branch must carry all of it, with the ids that embed message ids
+remapped: a reopened chat is replayed from these rows and the next message's
+prompt is built from them.
 """
 
 import json
@@ -31,21 +37,27 @@ from sqlalchemy.sql.elements import BinaryExpression
 from sqlalchemy.sql.selectable import CTE
 
 from onyx.access.access import _user_can_access_chat_image_gen_file
+from onyx.agents.models import ExecutionStatus, RunFailureKind, RunStatus
 from onyx.configs.constants import FileOrigin, MessageType
 from onyx.db import chat as chat_db
 from onyx.db.chat import (
     ForkResult,
     _copied_descriptors,
     _delete_copied_files,
+    _fork_runtime_message_id,
     delete_messages_and_files_from_chat_session,
     fork_chat_session,
 )
+from onyx.db.chat_response import read_response_steps
 from onyx.db.enums import ChatSessionSharedStatus
 from onyx.db.file_record import FileRecordNotFoundError
 from onyx.db.models import (
     ChatMessage,
+    ChatResponseCheckpoint,
+    ChatResponseItem,
     ChatSession,
     FileRecord,
+    StoredToolResult,
     Tool,
     ToolCall,
 )
@@ -57,11 +69,20 @@ from onyx.file_store.utils import (
     chat_image_gen_metadata,
     plaintext_file_name_for_id,
 )
+from onyx.llm.models import AssistantMessage, TextContent
+from onyx.llm.models import ToolCall as ModelToolCall
 from onyx.tools.constants import (
     FILE_READER_TOOL_ID,
     IMAGE_GENERATION_TOOL_ID,
     PYTHON_TOOL_ID,
 )
+from onyx.tools.models import (
+    FileReadResult,
+    GeneratedImage,
+    LlmPythonExecutionResult,
+    PythonExecutionFile,
+)
+from onyx.tools.tool_implementations.images.models import FinalImageGenerationResponse
 
 PRIVATE = ChatSessionSharedStatus.PRIVATE
 PUBLIC = ChatSessionSharedStatus.PUBLIC
@@ -471,9 +492,7 @@ class _Chat:
     ) -> ForkResult:
         with (
             patch("onyx.db.chat.get_default_file_store", return_value=self.store),
-            patch(
-                "onyx.chat.compression.find_summary_for_branch", return_value=summary
-            ),
+            patch("onyx.db.chat.find_summary_for_branch", return_value=summary),
         ):
             result = fork_chat_session(
                 self.db,  # ty: ignore[invalid-argument-type]
@@ -1173,3 +1192,591 @@ def test_hard_delete_of_the_source_keeps_the_branch_files() -> None:
 
     assert chat.stored() == branch_files | (source_files - {cited_id})
     assert all(chat.can_read(chat.owner, file_id) for file_id in branch_files)
+
+
+# --- What the shared chat runtime saves for a response ---
+
+
+def _saved_step(
+    chat: _Chat,
+    response: ChatMessage,
+    step_index: int,
+    text: str = "",
+    calls: list[ModelToolCall] | None = None,
+    is_answer: bool = False,
+    generation_status: ExecutionStatus = ExecutionStatus.COMPLETE,
+) -> ChatResponseItem:
+    """One saved model generation of `response`, as the runtime writes it."""
+    item_id = f"{response.id}:{step_index}"
+    item = ChatResponseItem(
+        id=item_id,
+        chat_message_id=response.id,
+        step_index=step_index,
+        message=AssistantMessage(
+            id=item_id, content=[TextContent(text=text), *(calls or [])]
+        ),
+        generation_status=generation_status,
+        is_answer=is_answer,
+        rendering={"mode": "answer", "document_ids": ["doc-1"]},
+    )
+    chat.db.add(item)
+    response.response_items.append(item)
+    return item
+
+
+def _saved_call(
+    chat: _Chat,
+    response: ChatMessage,
+    call: ModelToolCall,
+    tool_id: int | None,
+    content: str,
+    details: Any = None,
+    step_index: int = 0,
+    session: ChatSession | None = None,
+    parent: ToolCall | None = None,
+    operation_status: ExecutionStatus = ExecutionStatus.COMPLETE,
+) -> ToolCall:
+    """The saved record of one tool call of `response`. The output is in
+    `result`; `legacy_response` and `generated_images` are empty, as the
+    runtime leaves them."""
+    tool_call = ToolCall(
+        chat_session_id=(session or chat.source).id,
+        parent_chat_message_id=response.id,
+        parent_tool_call_id=parent.id if parent is not None else None,
+        turn_number=step_index,
+        tab_index=0,
+        tool_id=tool_id,
+        tool_call_id=call.id,
+        tool_call_arguments=call.arguments,
+        legacy_response="",
+        tool_call_tokens=1,
+        operation_status=operation_status,
+        result=StoredToolResult(
+            id=f"{response.id}:{step_index}:result:{call.id}",
+            content=content,
+            tool_call_id=call.id,
+            tool_name=call.name,
+            details=details,
+        ),
+    )
+    chat.db.add(tool_call)
+    response.tool_calls = [*(response.tool_calls or []), tool_call]
+    return tool_call
+
+
+def _saved_call_result(response: ChatMessage) -> StoredToolResult:
+    """The saved result of the first tool call of a source response."""
+    tool_calls = response.tool_calls or []
+    result = tool_calls[0].result
+    assert result is not None
+    return result
+
+
+def _copy_of(chat: _Chat, branch: ChatSession, source_message: ChatMessage) -> Any:
+    """The branch's copy of a message of the source, with the relationships
+    that the runtime's reader uses filled in from the stored rows."""
+    # The tests' chats are linear, so the copies are in the source's order.
+    copy = chat.messages(branch)[chat.messages(chat.source).index(source_message)]
+    copy.response_items = [
+        row
+        for row in chat.db.rows
+        if isinstance(row, ChatResponseItem) and row.chat_message_id == copy.id
+    ]
+    copy.tool_calls = [
+        row
+        for row in chat.db.rows
+        if isinstance(row, ToolCall) and row.parent_chat_message_id == copy.id
+    ]
+    return copy
+
+
+def test_runtime_message_ids_are_remapped_by_their_message_id() -> None:
+    ids = {7: 70, 8: 80}
+    assert _fork_runtime_message_id("chat:7", ids) == "chat:70"
+    assert _fork_runtime_message_id("chat:7:context", ids) == "chat:70:context"
+    assert _fork_runtime_message_id("8:2", ids) == "80:2"
+    assert _fork_runtime_message_id("8:2:result:call_1", ids) == "80:2:result:call_1"
+    assert _fork_runtime_message_id("run:8:input:0", ids) == "run:80:input:0"
+    assert _fork_runtime_message_id("chat:8:step:1", ids) == "chat:80:step:1"
+    # A file id inside the id follows the file copy.
+    assert (
+        _fork_runtime_message_id("chat:7:file:old", ids, {"old": "new"})
+        == "chat:70:file:new"
+    )
+    # An id that names no copied message has no counterpart in the branch.
+    assert _fork_runtime_message_id("chat:9", ids) is None
+    assert _fork_runtime_message_id("77:0", ids) is None
+    assert _fork_runtime_message_id("not-an-id", ids) is None
+    assert _fork_runtime_message_id(None, ids) is None
+
+
+def test_branch_carries_the_saved_response_so_it_replays_and_continues() -> None:
+    chat = _Chat()
+    chat.user("Who leads the team?")
+    answer = chat.assistant("Ada leads it.")
+    answer.response_status = RunStatus.COMPLETE
+    call = ModelToolCall(id="call_1", name="lookup", arguments={"q": "team lead"})
+    _saved_step(chat, answer, 0, calls=[call])
+    _saved_step(chat, answer, 1, text="Ada leads it.", is_answer=True)
+    _saved_call(chat, answer, call, _TEXT_TOOL, content='{"lead": "Ada"}')
+
+    branch = chat.fork(answer).chat_session
+
+    copy = _copy_of(chat, branch, answer)
+    assert copy.id != answer.id
+    assert copy.response_status == RunStatus.COMPLETE
+    assert copy.response_failure is None
+
+    # Item ids are primary keys and embed the message id, so each copy has
+    # its own, and the saved generation carries the same id.
+    items = sorted(copy.response_items, key=lambda item: item.step_index)
+    assert [item.id for item in items] == [f"{copy.id}:0", f"{copy.id}:1"]
+    assert [item.message.id for item in items] == [item.id for item in items]
+    assert [item.is_answer for item in items] == [False, True]
+    assert items[0].rendering == {"mode": "answer", "document_ids": ["doc-1"]}
+
+    (tool_call,) = copy.tool_calls
+    assert tool_call.chat_session_id == branch.id
+    assert tool_call.operation_status == ExecutionStatus.COMPLETE
+    assert tool_call.result is not None
+    assert tool_call.result.id == f"{copy.id}:0:result:call_1"
+    assert tool_call.result.text == '{"lead": "Ada"}'
+    assert (tool_call.result.tool_call_id, tool_call.result.tool_name) == (
+        "call_1",
+        "lookup",
+    )
+    assert tool_call.tool_call_response == '{"lead": "Ada"}'
+
+    # Upstream's own reader, which replay and the next prompt both use,
+    # accepts the copied rows and returns the tool result with its call.
+    steps = read_response_steps(copy)
+    assert [step.message.text for step in steps] == ["", "Ada leads it."]
+    assert steps[0].tools["call_1"].result is not None
+    assert steps[0].tools["call_1"].result.text == '{"lead": "Ada"}'
+
+    # The source is not changed.
+    assert [item.id for item in answer.response_items] == [
+        f"{answer.id}:0",
+        f"{answer.id}:1",
+    ]
+    source_result = _saved_call_result(answer)
+    assert source_result.id == f"{answer.id}:0:result:call_1"
+
+
+def test_typed_results_of_the_runtime_point_at_the_copied_files() -> None:
+    chat = _Chat()
+    image_id = chat.file(stamp=chat.source)
+    csv_id = chat.file(stamp=chat.source, content=b"a,b")
+    chat.user("Draw a cat, then chart it")
+    answer = chat.assistant(f"![cat]({build_frontend_file_url(image_id)})")
+    answer.response_status = RunStatus.COMPLETE
+    draw = ModelToolCall(id="call_draw", name="generate_image", arguments={})
+    edit = ModelToolCall(
+        id="call_edit",
+        name="generate_image",
+        arguments={"reference_image_file_ids": [image_id]},
+    )
+    chart = ModelToolCall(id="call_chart", name="python", arguments={"code": "x"})
+    _saved_step(chat, answer, 0, calls=[draw, edit, chart])
+    _saved_step(
+        chat,
+        answer,
+        1,
+        text=f"![cat]({build_frontend_file_url(image_id)})",
+        is_answer=True,
+    )
+    # No `generated_images` column and no file id in the legacy response: the
+    # files of a runtime tool call are named by its saved result only.
+    _saved_call(
+        chat,
+        answer,
+        draw,
+        _IMAGE_TOOL,
+        content=json.dumps([{"file_id": image_id, "revised_prompt": "a cat"}]),
+        details=FinalImageGenerationResponse(
+            generated_images=[GeneratedImage(**_image(image_id))]
+        ),
+    )
+    _saved_call(chat, answer, edit, _IMAGE_TOOL, content="[]")
+    _saved_call(
+        chat,
+        answer,
+        chart,
+        _PYTHON_TOOL,
+        content="ran",
+        details=LlmPythonExecutionResult(
+            stdout="",
+            stderr="",
+            exit_code=0,
+            timed_out=False,
+            generated_files=[
+                PythonExecutionFile(
+                    filename="out.csv",
+                    file_link=build_full_frontend_file_url(csv_id),
+                )
+            ],
+        ),
+    )
+
+    branch = chat.fork(answer).chat_session
+
+    new_ids = chat.files_of(branch)
+    assert len(new_ids) == 2 and not new_ids & {image_id, csv_id}
+    new_image_id = next(i for i in new_ids if chat.store.blobs[i] == b"png")
+    (new_csv_id,) = new_ids - {new_image_id}
+
+    copy = _copy_of(chat, branch, answer)
+    by_call = {tc.tool_call_id: tc for tc in copy.tool_calls}
+    drawn = by_call["call_draw"].result
+    assert isinstance(drawn.details, FinalImageGenerationResponse)
+    assert drawn.details.generated_images == [GeneratedImage(**_image(new_image_id))]
+    assert json.loads(drawn.text) == [
+        {"file_id": new_image_id, "revised_prompt": "a cat"}
+    ]
+    assert by_call["call_edit"].tool_call_arguments == {
+        "reference_image_file_ids": [new_image_id]
+    }
+    charted = by_call["call_chart"].result
+    assert isinstance(charted.details, LlmPythonExecutionResult)
+    assert charted.details.generated_files[0].file_link == (
+        build_full_frontend_file_url(new_csv_id)
+    )
+
+    # The saved generations too: the model is shown them again on the next
+    # message, and the UI replays the answer text from them.
+    first, last = sorted(copy.response_items, key=lambda item: item.step_index)
+    edit_call = next(
+        call for call in first.message.tool_calls if call.id == "call_edit"
+    )
+    assert edit_call.arguments == {"reference_image_file_ids": [new_image_id]}
+    assert last.message.text == f"![cat]({build_frontend_file_url(new_image_id)})"
+
+    # The source still points at its own files.
+    source_details = _saved_call_result(answer).details
+    assert isinstance(source_details, FinalImageGenerationResponse)
+    assert source_details.generated_images == [GeneratedImage(**_image(image_id))]
+
+
+def test_file_reader_result_of_the_runtime_points_at_the_copy() -> None:
+    chat = _Chat()
+    old_id = str(uuid4())
+    chat.store.save_file(
+        content=BytesIO(b"notes"),
+        display_name="notes.txt",
+        file_origin=FileOrigin.CHAT_UPLOAD,
+        file_type="text/plain",
+        file_id=old_id,
+    )
+    attached: FileDescriptor = {
+        "id": old_id,
+        "type": ChatFileType.PLAIN_TEXT,
+        "name": "notes.txt",
+    }
+    chat._add_message("Read my notes", MessageType.USER, files=[attached])
+    answer = chat.assistant("They say hello.")
+    answer.response_status = RunStatus.COMPLETE
+    read = ModelToolCall(
+        id="call_read", name="read_file", arguments={"file_id": old_id}
+    )
+    _saved_step(chat, answer, 0, calls=[read])
+    _saved_step(chat, answer, 1, text="They say hello.", is_answer=True)
+    _saved_call(
+        chat,
+        answer,
+        read,
+        _FILE_READER_TOOL,
+        content="File: notes.txt\n\nhello",
+        details=FileReadResult(
+            file_name="notes.txt",
+            file_id=old_id,
+            start_char=0,
+            end_char=5,
+            total_chars=5,
+        ),
+    )
+
+    branch = chat.fork(answer).chat_session
+
+    user_copy, _ = chat.messages(branch)
+    (new_file,) = user_copy.files or []
+    new_id = new_file["id"]
+    assert new_id != old_id
+    copy = _copy_of(chat, branch, answer)
+    (tool_call,) = copy.tool_calls
+    assert tool_call.tool_call_arguments == {"file_id": new_id}
+    assert tool_call.result.details.file_id == new_id
+    assert tool_call.result.text == "File: notes.txt\n\nhello"
+    first = min(copy.response_items, key=lambda item: item.step_index)
+    assert first.message.tool_calls[0].arguments == {"file_id": new_id}
+
+
+@pytest.mark.parametrize("status", [RunStatus.RUNNING, RunStatus.SUSPENDED])
+def test_unfinished_response_is_a_failed_response_in_the_branch(
+    status: RunStatus,
+) -> None:
+    chat = _Chat()
+    chat.user("Long question")
+    answer = chat.assistant("Response was terminated prior to completion.")
+    answer.response_status = status
+    call = ModelToolCall(id="call_1", name="lookup", arguments={})
+    _saved_step(
+        chat, answer, 0, calls=[call], generation_status=ExecutionStatus.RUNNING
+    )
+    pending = _saved_call(
+        chat,
+        answer,
+        call,
+        _TEXT_TOOL,
+        content="",
+        operation_status=ExecutionStatus.RUNNING,
+    )
+    pending.result = None
+    # The paused execution state of the source response.
+    chat.db.rows.append(
+        ChatResponseCheckpoint(
+            chat_message_id=answer.id, ownership_version=3, state={"version": 1}
+        )
+    )
+
+    branch = chat.fork(answer).chat_session
+
+    copy = _copy_of(chat, branch, answer)
+    assert copy.response_status == RunStatus.ERROR
+    assert copy.response_failure is not None
+    assert copy.response_failure.kind == RunFailureKind.EXECUTION
+    assert "branched" in copy.response_failure.message
+    (item,) = copy.response_items
+    assert item.generation_status == ExecutionStatus.ERROR
+    (tool_call,) = copy.tool_calls
+    assert tool_call.operation_status == ExecutionStatus.ERROR
+    assert tool_call.result is None
+    # A checkpoint is bound to the response it paused; the branch gets none.
+    checkpoints = [r for r in chat.db.rows if isinstance(r, ChatResponseCheckpoint)]
+    assert [checkpoint.chat_message_id for checkpoint in checkpoints] == [answer.id]
+    # The source keeps its own state.
+    assert answer.response_status == status
+
+
+def test_response_saved_before_the_runtime_stays_a_legacy_response() -> None:
+    chat = _Chat()
+    chat.user("Old question")
+    answer = chat.assistant(
+        "Old answer", tool_calls=[chat.tool_call(_TEXT_TOOL, response="old output")]
+    )
+
+    branch = chat.fork(answer).chat_session
+
+    copy = _copy_of(chat, branch, answer)
+    assert copy.response_status is None
+    assert copy.response_items == []
+    (tool_call,) = copy.tool_calls
+    assert tool_call.result is None
+    assert tool_call.operation_status is None
+    assert tool_call.tool_call_response == "old output"
+
+
+def test_summary_cutoff_inside_a_response_follows_the_copy() -> None:
+    chat = _Chat()
+    question = chat.user("First question")
+    answer = chat.assistant("First answer")
+    answer.response_status = RunStatus.COMPLETE
+    call = ModelToolCall(id="call_1", name="lookup", arguments={})
+    _saved_step(chat, answer, 0, calls=[call])
+    _saved_step(chat, answer, 1, text="First answer", is_answer=True)
+    _saved_call(chat, answer, call, _TEXT_TOOL, content="found")
+    chat.user("Second question")
+    last = chat.assistant("Second answer")
+    # The runtime cut the context after the tool result of the first answer.
+    summary = ChatMessage(
+        chat_session_id=chat.source.id,
+        parent_message_id=last.id,
+        message="Summary so far",
+        token_count=3,
+        message_type=MessageType.SUMMARY,
+        last_summarized_message_id=f"{answer.id}:0:result:call_1",
+    )
+    chat.db.add(summary)
+
+    branch = chat.fork(last, summary=summary).chat_session
+
+    copies = {m.message: m for m in chat.messages(branch)}
+    copied_summary = copies["Summary so far"]
+    assert copied_summary.message_type == MessageType.SUMMARY
+    assert copied_summary.parent_message_id == copies["Second answer"].id
+    assert copied_summary.last_summarized_message_id == (
+        f"{copies['First answer'].id}:0:result:call_1"
+    )
+    assert copies["First question"].id != question.id
+
+
+def test_summary_whose_cutoff_is_not_copied_is_left_out() -> None:
+    chat = _Chat()
+    chat.user("First question")
+    answer = chat.assistant("First answer")
+    # The cutoff names a message that is not on the copied path.
+    summary = ChatMessage(
+        chat_session_id=chat.source.id,
+        parent_message_id=answer.id,
+        message="Summary so far",
+        token_count=3,
+        message_type=MessageType.SUMMARY,
+        last_summarized_message_id="chat:987654",
+    )
+    chat.db.add(summary)
+
+    branch = chat.fork(answer, summary=summary).chat_session
+
+    assert [m.message for m in chat.messages(branch)] == [
+        "First question",
+        "First answer",
+    ]
+
+
+def test_child_agent_runs_are_copied_into_child_sessions_of_the_branch() -> None:
+    chat = _Chat()
+    chat.user("Research the market")
+    first = chat.assistant("Here is the report.")
+    first.response_status = RunStatus.COMPLETE
+    delegate = ModelToolCall(id="call_agent", name="research_agent", arguments={})
+    _saved_step(chat, first, 0, calls=[delegate])
+    _saved_step(chat, first, 1, text="Here is the report.", is_answer=True)
+    invoking = _saved_call(chat, first, delegate, _TEXT_TOOL, content="report")
+
+    # The child agent is a chat session of its own, created by `first`.
+    agent = ChatSession(
+        user_id=chat.owner.id,
+        spawned_by_message_id=first.id,
+        agent_name="researcher",
+        description="Researches a topic",
+    )
+    agent.deleted = False
+    chat.db.add(agent)
+
+    def child_run(
+        instruction: str,
+        output: str,
+        invoked_by: ToolCall,
+        previous: ChatMessage | None,
+    ) -> ChatMessage:
+        question = ChatMessage(
+            chat_session_id=agent.id,
+            parent_message_id=previous.id if previous is not None else None,
+            invoking_tool_call_id=invoked_by.id,
+            message=instruction,
+            token_count=1,
+            message_type=MessageType.USER,
+        )
+        chat.db.add(question)
+        response = ChatMessage(
+            chat_session_id=agent.id,
+            parent_message_id=question.id,
+            message=output,
+            token_count=1,
+            message_type=MessageType.ASSISTANT,
+        )
+        chat.db.add(response)
+        response.response_status = RunStatus.COMPLETE
+        search = ModelToolCall(id="call_search", name="search", arguments={})
+        _saved_step(chat, response, 0, calls=[search])
+        _saved_step(chat, response, 1, text=output, is_answer=True)
+        _saved_call(
+            chat,
+            response,
+            search,
+            _TEXT_TOOL,
+            content="hits",
+            session=agent,
+            parent=invoked_by,
+        )
+        return response
+
+    first_run = child_run("Find sources", "Sources found", invoking, None)
+
+    chat.user("Dig deeper")
+    second = chat.assistant("Deeper report.")
+    second.response_status = RunStatus.COMPLETE
+    again = ModelToolCall(id="call_again", name="research_agent", arguments={})
+    _saved_step(chat, second, 0, calls=[again])
+    _saved_step(chat, second, 1, text="Deeper report.", is_answer=True)
+    invoking_again = _saved_call(chat, second, again, _TEXT_TOOL, content="more")
+    second_run = child_run("Find more", "More found", invoking_again, first_run)
+
+    # A later turn, after the branch point, uses the agent once more.
+    chat.user("And again")
+    third = chat.assistant("Third report.")
+    third.response_status = RunStatus.COMPLETE
+    later = ModelToolCall(id="call_later", name="research_agent", arguments={})
+    _saved_step(chat, third, 0, calls=[later])
+    invoking_later = _saved_call(chat, third, later, _TEXT_TOOL, content="x")
+    child_run("Find even more", "Not on the branch", invoking_later, second_run)
+
+    branch = chat.fork(second).chat_session
+
+    (new_agent,) = [
+        row
+        for row in chat.db.rows
+        if isinstance(row, ChatSession)
+        and row.spawned_by_message_id is not None
+        and row.id != agent.id
+    ]
+    first_copy = _copy_of(chat, branch, first)
+    second_copy = _copy_of(chat, branch, second)
+    assert new_agent.spawned_by_message_id == first_copy.id
+    assert new_agent.user_id == chat.owner.id
+    assert (new_agent.agent_name, new_agent.description) == (
+        "researcher",
+        "Researches a topic",
+    )
+
+    child_rows = [
+        row
+        for row in chat.db.rows
+        if isinstance(row, ChatMessage) and row.chat_session_id == new_agent.id
+    ]
+    # Two runs (instruction + response each); the one after the branch point
+    # is not copied.
+    assert [row.message for row in child_rows] == [
+        "Find sources",
+        "Sources found",
+        "Find more",
+        "More found",
+    ]
+    q1, r1, q2, r2 = child_rows
+    (new_invoking,) = first_copy.tool_calls
+    (new_invoking_again,) = second_copy.tool_calls
+    assert q1.invoking_tool_call_id == new_invoking.id
+    assert q1.parent_message_id is None
+    assert (r1.parent_message_id, q1.latest_child_message_id) == (q1.id, r1.id)
+    # The second run continues the first one, in the branch's own chain.
+    assert q2.parent_message_id == r1.id
+    assert q2.invoking_tool_call_id == new_invoking_again.id
+    assert r1.response_status == RunStatus.COMPLETE
+
+    r1_items = [
+        row
+        for row in chat.db.rows
+        if isinstance(row, ChatResponseItem) and row.chat_message_id == r1.id
+    ]
+    assert sorted(item.id for item in r1_items) == [f"{r1.id}:0", f"{r1.id}:1"]
+    (r1_call,) = [
+        row
+        for row in chat.db.rows
+        if isinstance(row, ToolCall) and row.parent_chat_message_id == r1.id
+    ]
+    # A child's tool call lives in the child session and points at the call
+    # that started the run.
+    assert r1_call.chat_session_id == new_agent.id
+    assert r1_call.parent_tool_call_id == new_invoking.id
+    assert r1_call.result.id == f"{r1.id}:0:result:call_search"
+
+    # The source agent keeps its three runs.
+    assert (
+        len(
+            [
+                row
+                for row in chat.db.rows
+                if isinstance(row, ChatMessage) and row.chat_session_id == agent.id
+            ]
+        )
+        == 6
+    )

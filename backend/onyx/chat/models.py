@@ -590,6 +590,9 @@ class ChatFeatureState(BaseModel):
     base_prompt: str
     custom_prompt: str | None
     reminders_enabled: bool
+    # Fork: the user's IANA timezone (see ChatAgent). Optional so a state
+    # saved without it still loads.
+    timezone: str | None = None
 
     elapsed_seconds: float
     citation_sources: dict[int, SearchDoc]

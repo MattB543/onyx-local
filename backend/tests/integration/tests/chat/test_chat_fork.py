@@ -7,25 +7,32 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import select, update
 
+from onyx.agents.models import ExecutionStatus
 from onyx.cache.factory import get_cache_backend
 from onyx.chat.chat_file_utils import build_chat_upload_metadata
-from onyx.chat.chat_processing_checker import set_processing_status
+from onyx.chat.chat_processing_checker import ChatTurnAdmission
 from onyx.configs.constants import DocumentSource, FileOrigin, MessageType
+from onyx.context.search.models import SearchDocsResponse
 from onyx.db.chat import add_search_docs_to_chat_message, add_search_docs_to_tool_call
 from onyx.db.engine.sql_engine import get_session_with_current_tenant
 from onyx.db.enums import ChatSessionSharedStatus, IncognitoRecordMode
 from onyx.db.models import (
     ChatMessage,
     ChatMessage__SearchDoc,
+    ChatResponseItem,
     ChatSession,
     SearchDoc,
+    StoredToolResult,
     Tool,
     ToolCall,
     ToolCall__SearchDoc,
 )
 from onyx.file_store.file_store import get_default_file_store
 from onyx.file_store.models import ChatFileType, FileDescriptor
+from onyx.llm.models import AssistantMessage
+from onyx.llm.models import ToolCall as ModelToolCall
 from onyx.tools.constants import SEARCH_TOOL_ID
+from onyx.tools.tool_implementations.search.search_tool import SearchTool
 from shared_configs.configs import POSTGRES_DEFAULT_SCHEMA_STANDARD_VALUE
 from tests.integration.common_utils.constants import API_SERVER_URL
 from tests.integration.common_utils.http_client import client
@@ -197,9 +204,14 @@ def test_fork_at_first_user_message(
 def _seed_search_tool_call(
     session_id: UUID, assistant_message_id: int, document_id: str
 ) -> None:
-    """Attach a SearchTool call with one doc to an assistant message, linking
-    the doc to both the tool call and the message like save_chat does. Replay
-    builds search packets from the arguments and the linked docs."""
+    """Give an answered message a SearchTool step with one doc, in the shape
+    the shared chat runtime saves: a model generation that makes the call
+    (`chat_response_item`), the call with its result (`tool_call.result`), and
+    the doc linked to both the tool call and the message. Replay and the next
+    prompt are built from these rows.
+
+    The mock LLM answers in one generation, saved as step 0. It becomes step
+    1, after the seeded search step. Item ids embed the message id and step."""
     with get_session_with_current_tenant() as db_session:
         tool_id = db_session.scalars(
             select(Tool.id).where(Tool.in_code_tool_id == SEARCH_TOOL_ID)
@@ -220,25 +232,107 @@ def _seed_search_tool_call(
         )
         db_session.add(doc)
         db_session.flush()
+
+        message = db_session.get(ChatMessage, assistant_message_id)
+        assert message is not None
+        assert message.response_status is not None, "not saved by the runtime"
+        (answer_item,) = message.response_items
+        answer_message = answer_item.message.model_copy(
+            update={"id": f"{assistant_message_id}:1"}
+        )
+        answer_rendering = answer_item.rendering
+        db_session.delete(answer_item)
+        db_session.flush()
+
+        call = ModelToolCall(
+            id="call_1", name=SearchTool.NAME, arguments={"queries": ["first question"]}
+        )
+        db_session.add(
+            ChatResponseItem(
+                id=f"{assistant_message_id}:0",
+                chat_message_id=assistant_message_id,
+                step_index=0,
+                message=AssistantMessage(
+                    id=f"{assistant_message_id}:0", content=[call]
+                ),
+                generation_status=ExecutionStatus.COMPLETE,
+                is_answer=False,
+            )
+        )
+        db_session.add(
+            ChatResponseItem(
+                id=f"{assistant_message_id}:1",
+                chat_message_id=assistant_message_id,
+                step_index=1,
+                message=answer_message,
+                generation_status=ExecutionStatus.COMPLETE,
+                is_answer=True,
+                rendering=answer_rendering,
+            )
+        )
         tool_call = ToolCall(
             chat_session_id=session_id,
             parent_chat_message_id=assistant_message_id,
             turn_number=0,
             tab_index=0,
             tool_id=tool_id,
-            tool_call_id="call_1",
-            tool_call_arguments={"queries": ["first question"]},
-            tool_call_response="Doc: blurb",
+            tool_call_id=call.id,
+            tool_call_arguments=call.arguments,
+            legacy_response="",
             tool_call_tokens=3,
+            operation_status=ExecutionStatus.COMPLETE,
+            result=StoredToolResult(
+                id=f"{assistant_message_id}:0:result:{call.id}",
+                content="Doc: blurb",
+                tool_call_id=call.id,
+                tool_name=call.name,
+                # Saved without the docs: they are the linked rows below.
+                details=SearchDocsResponse(
+                    queries=["first question"],
+                    search_docs=[],
+                    citation_mapping={1: document_id},
+                ),
+            ),
         )
         db_session.add(tool_call)
         db_session.flush()
         add_search_docs_to_tool_call(tool_call.id, [doc.id], db_session)
         add_search_docs_to_chat_message(assistant_message_id, [doc.id], db_session)
-        message = db_session.get(ChatMessage, assistant_message_id)
-        assert message is not None
         message.citations = {1: doc.id}
         db_session.commit()
+
+
+def _runtime_rows(session_id: UUID) -> list[dict[str, Any]]:
+    """What the shared runtime saved for each response of a session: its
+    outcome, the ids of its model generations and the ids of its tool
+    results. The ids embed the response's message id."""
+    with get_session_with_current_tenant() as db_session:
+        responses = db_session.scalars(
+            select(ChatMessage)
+            .where(
+                ChatMessage.chat_session_id == session_id,
+                ChatMessage.message_type == MessageType.ASSISTANT,
+            )
+            .order_by(ChatMessage.id)
+        ).all()
+        return [
+            {
+                "message_id": response.id,
+                "status": response.response_status,
+                "item_ids": [item.id for item in response.response_items],
+                "answer_steps": [
+                    item.step_index
+                    for item in response.response_items
+                    if item.is_answer
+                ],
+                "result_ids": sorted(
+                    tool_call.result.id or ""
+                    for tool_call in response.tool_calls or []
+                    if tool_call.result is not None
+                ),
+            }
+            for response in responses
+        ]
 
 
 def _tool_calls_for_session(session_id: UUID) -> list[dict[str, Any]]:
@@ -328,6 +422,25 @@ def test_rich_replay_survives_fork_and_source_delete(
             <= branch_tool_calls[0]["message_doc_ids"]
         )
 
+        # The rows that the runtime replays and continues from are copied,
+        # under the branch's own message ids.
+        branch_rows = _runtime_rows(branch.id)
+        assert [row["status"] for row in branch_rows] == [
+            row["status"] for row in source_rows
+        ]
+        assert all(row["status"] is not None for row in branch_rows)
+        for branch_row, source_row in zip(branch_rows, source_rows, strict=True):
+            new_id = branch_row["message_id"]
+            assert new_id != source_row["message_id"]
+            assert branch_row["item_ids"] == [
+                f"{new_id}:{step}" for step in range(len(source_row["item_ids"]))
+            ]
+            assert branch_row["answer_steps"] == source_row["answer_steps"]
+        assert branch_rows[0]["result_ids"] == [
+            f"{branch_rows[0]['message_id']}:0:result:call_1"
+        ]
+
+    source_rows = _runtime_rows(source.id)
     check_branch()
     assert ChatSessionManager.delete(
         chat_session=source, user_performing_action=basic_user
@@ -498,8 +611,21 @@ def test_active_run_refuses_owner_and_hides_from_others(
     a1_id = source_messages[1]["message_id"]
     cache = get_cache_backend(tenant_id=POSTGRES_DEFAULT_SCHEMA_STANDARD_VALUE)
 
-    set_processing_status(source.id, cache, True, stream_id=a1_id)
+    # A turn owns its session from before the user message is written until
+    # the response is saved. The branch waits for all of it, including the
+    # preparation phase, when no stream id is published yet.
+    admission = ChatTurnAdmission(cache)
+    admission.claim(source.id)
     try:
+        assert (
+            ChatSessionManager.fork_expect_error(
+                chat_session_id=source.id,
+                message_id=a1_id,
+                user_performing_action=basic_user,
+            )
+            == 409
+        )
+        admission.publish(a1_id)
         # Ownership is checked before the run state, so a non-owner cannot
         # tell an active private session from a missing one.
         assert (
@@ -519,7 +645,7 @@ def test_active_run_refuses_owner_and_hides_from_others(
             == 409
         )
     finally:
-        set_processing_status(source.id, cache, False)
+        admission.release()
 
     branch, _ = ChatSessionManager.fork(
         chat_session=source, message_id=a1_id, user_performing_action=basic_user

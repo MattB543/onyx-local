@@ -674,4 +674,5 @@ def create_chat_agent(
             include_citations=setup.new_msg_req.include_citations,
             all_injected_file_metadata=setup.all_injected_file_metadata,
             inject_memories_in_prompt=user.use_memories,
+            timezone=setup.new_msg_req.timezone,
         )

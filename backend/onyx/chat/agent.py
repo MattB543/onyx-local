@@ -85,8 +85,12 @@ class ChatAgent(Agent, RestorableFeature):
         checkpoint: CompactionCheckpoint | None = None,
         previous_run_id: str | None = None,
         agent_id: str | None = None,
+        # Fork: the user's IANA timezone, for the system prompt's date line
+        # and the calendar-tool instruction.
+        timezone: str | None = None,
     ) -> None:
         self.max_steps = MAX_LLM_CYCLES
+        self.timezone = timezone
         self.custom_agent_prompt = custom_agent_prompt
         self.context_files = context_files
         self.token_counter = token_counter
@@ -158,6 +162,7 @@ class ChatAgent(Agent, RestorableFeature):
             base_prompt=self.base_system_prompt,
             custom_prompt=self.custom_agent_prompt,
             reminders_enabled=self.reminders_enabled,
+            timezone=self.timezone,
             elapsed_seconds=max(0.0, time.monotonic() - self.started),
             citation_sources=self.citation_processor.citation_to_doc,
             citation_mapping=self.citation_mapping,
@@ -182,6 +187,7 @@ class ChatAgent(Agent, RestorableFeature):
             or saved.base_prompt != self.base_system_prompt
             or saved.custom_prompt != self.custom_agent_prompt
             or saved.reminders_enabled != self.reminders_enabled
+            or saved.timezone != self.timezone
         ):
             raise ValueError("Chat restoration configuration does not match")
         self.search_context = saved.search_context
@@ -279,6 +285,7 @@ class ChatAgent(Agent, RestorableFeature):
             previous_results=previous.tool_results if previous else [],
             is_last_step=state.step.is_last,
             ran_image_gen=self.ran_image_gen,
+            timezone=self.timezone,
         )
         available_tool_names = {tool.name for tool in tools}
         return PreparedStep(

@@ -414,7 +414,17 @@ def litellm_exception_to_error_msg(  # noqa: C901 - Provider errors have distinc
         )
         error_code = "BUDGET_EXCEEDED"
         is_retryable = False
-    elif isinstance(core_exception, (Timeout, LLMTimeoutError)):
+    elif isinstance(core_exception, LLMTimeoutError):
+        # Raised by Onyx itself (total deadline, stalled stream). Its text is
+        # not a provider message, so it is not echoed: the message is saved
+        # with the response and shown to the user.
+        error_msg = (
+            "Request timed out: the model did not finish within the configured "
+            "timeout. Please try again."
+        )
+        error_code = "CONNECTION_ERROR"
+        is_retryable = True
+    elif isinstance(core_exception, Timeout):
         error_msg = (
             "Request timed out: the provider did not respond (or stopped sending "
             "data) within the configured timeout. Please try again. "

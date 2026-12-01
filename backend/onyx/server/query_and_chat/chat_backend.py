@@ -511,8 +511,12 @@ def fork_chat_session_endpoint(
     source = get_owned_chat_session_for_fork(
         db_session=db_session, user=user, chat_session_id=req.chat_session_id
     )
-    # Reserved assistant rows hold placeholder text while a run streams.
-    if get_processing_stream_id(source.id, get_cache_backend()) is not None:
+    # A turn owns its session from before the user message is written until
+    # the response is saved (upstream's session admission). Until then the
+    # reserved assistant rows hold placeholder text and no saved record, so a
+    # branch must wait. The stream id alone is not enough: it is unset while
+    # the turn is being prepared.
+    if is_chat_session_processing(source.id, get_cache_backend()):
         raise OnyxError(
             OnyxErrorCode.CONFLICT, "Wait for the current response to finish"
         )

@@ -200,25 +200,25 @@ class TestAdoptBranchOfMessage:
 
 
 # ---------------------------------------------------------------------------
-# _resolve_parent_message
+# load_message_branch (the parent and its history) + the regenerate flag
 # ---------------------------------------------------------------------------
 
 
 @contextmanager
 def _resolving(tree: _Tree) -> Iterator[MagicMock]:
-    """Patch the DB helpers _resolve_parent_message calls. Adoption runs the
+    """Patch the DB helpers load_message_branch calls. Adoption runs the
     real helper against the tree; the rebuilt chain is the tree's mainline."""
     with (
         patch(
-            "onyx.chat.process_message.get_or_create_root_message",
+            "onyx.db.chat.get_or_create_root_message",
             return_value=tree.root(),
         ),
         patch(
-            "onyx.chat.process_message.create_chat_history_chain",
-            side_effect=lambda **_: tree.mainline(),
+            "onyx.db.chat.create_chat_history_chain",
+            side_effect=lambda *_args, **_kwargs: tree.mainline(),
         ),
         patch(
-            "onyx.chat.process_message.adopt_branch_of_message",
+            "onyx.db.chat.adopt_branch_of_message",
             side_effect=adopt_branch_of_message,
         ) as adopt,
     ):
@@ -226,16 +226,20 @@ def _resolving(tree: _Tree) -> Iterator[MagicMock]:
 
 
 def _resolve(tree: _Tree, **request: Any) -> tuple[ChatMessage, list[ChatMessage]]:
-    from onyx.chat.process_message import _resolve_parent_message
+    """The parent and the history of a send, as prepare_chat_turn resolves
+    them: upstream's load_message_branch (which adopts an off-mainline parent
+    for the fork), then the fork's regenerate-flag check."""
+    from onyx.chat.process_message import _check_regenerate_flag
+    from onyx.db.chat import load_message_branch
 
-    return _resolve_parent_message(
-        new_msg_req=SendMessageRequest(
-            message="Name another color.", chat_session_id=SESSION_ID, **request
-        ),
-        chat_session_id=SESSION_ID,
-        chat_history=tree.mainline(),
-        db_session=tree.db_session,
+    new_msg_req = SendMessageRequest(
+        message="Name another color.", chat_session_id=SESSION_ID, **request
     )
+    history, parent = load_message_branch(
+        SESSION_ID, new_msg_req.parent_message_id, tree.db_session
+    )
+    _check_regenerate_flag(new_msg_req, parent)
+    return parent, history
 
 
 class TestResolveParentMessage:
