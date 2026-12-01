@@ -1852,3 +1852,102 @@ conflict density is low (144 conflicted files over the whole range).
   both; settings fallbacks complete, CRM preferences use `parseMultiLineValues`; 54
   fork-only modules import, 415 direct calls match signatures, 684 MIT-mode routes, 571
   revisions under the single head, 9 catalogs × 7,602 keys with the 14 fork keys.
+
+## Batch 9 — 4a859beba7 (2026-12-01, 2 commits, 506→504 behind; ~32 min merge)
+
+- Merge commit 365294963d; follow-ups b6a4f290bb, 232aa46c48. Isolated batch for
+  upstream's encryption rework (#17992 versioned AES-GCM envelope + keyring, #17993
+  re-encryption job) on top of the fork's KMS encryption.
+- **Which module encrypts in production: the MIT one,
+  `backend/onyx/utils/encryption.py`.** `LICENSE_ENFORCEMENT_ENABLED=false` makes
+  `is_ee_available()` False, so `fetch_versioned_implementation` never resolves `ee.*`.
+  Without the opt-out the EE module is resolved and hands off to the MIT KMS code whenever
+  `SECRET_ENCRYPTION_MODE != disabled`.
+- Conflicts: 4 (as probed).
+  - `onyx/utils/encryption.py` — BLEND: fork KMS implementation kept whole; upstream's
+    plaintext MIT stubs dropped; upstream's `key=`-less wrappers and
+    `validate_encryption_configuration` taken; new fork
+    `_validate_encryption_configuration` (offline, no AWS call).
+  - `ee/onyx/utils/encryption.py` — TAKE THEIRS + port: upstream module verbatim plus the
+    fork delta — KMS-mode hand-off in `_encrypt_string` / `_decrypt_bytes` /
+    `_validate_encryption_configuration`, `_ensure_secret_encryption_ready` re-added,
+    `decrypt_with_keyring` refuses an `ONYXENC2` payload. Fork's old AES-CBC helpers and
+    `test_encryption()` there RETIRED (upstream's keyring covers them).
+  - `main.py` — BLEND: upstream check in `get_application`, fork KMS round trip in
+    lifespan. `app_base.py` — BLEND: upstream
+    `validate_encryption_configuration_or_exit()` then fork
+    `ensure_secret_encryption_ready()`.
+- Out-of-marker fixes (in the merge commit on purpose, so no commit exists where
+  upstream's job can run against KMS data): `ee/onyx/db/rotate_encryption_key.py` —
+  `rotate_encryption_key` raises in KMS mode before reading anything;
+  `scripts/decrypt.py` — without `--key` it calls the process reader, so KMS mode still
+  decrypts `ONYXENC2`. b6a4f290bb — new `test_encryption_pre_sync_compat.py` +
+  `encryption_fixtures_f5f63060c5.json` (15 `ONYXENC2` fixtures for key versions 1, 2, 7
+  and 25 AES-CBC fixtures for five key lengths, WRITTEN by the pre-batch code, read under
+  MIT and EE resolution; added to `scripts/sync-verify.sh`); two fork fixtures cleared the
+  removed `_get_trimmed_key` cache behind a swallowed `AttributeError`, now clear
+  `get_keyring`. 232aa46c48 — test for `reencrypt_secret_values.py`.
+- The ten items: existing ciphertext reads KEPT (proven by the fixtures; mutation check —
+  upstream's unmodified EE module gives 16 failed + 145 errors); written format KEPT
+  (`ONYXENC2`; upstream's `\xffONYX` envelope becomes the writer only with EE code AND
+  mode `disabled` AND `ENCRYPTION_WRITE_KEY_ID` set); **no automatic re-encryption
+  trigger** — `rotate_encryption_key` is called only from `scripts/reencrypt_secrets.py`,
+  and it refuses in KMS mode; startup validation PORTED at all nine entry points (offline;
+  the KMS round trip stays in the API lifespan and the Celery app); no fork caller passed
+  `key=`; `reencrypt_secret_values.py`, KV store, `unstructured.py`, masking helpers,
+  `app_configs.py` KEPT; upstream's `test_encryption.py` identical to upstream and green.
+- Least sure: with EE code + disabled mode a plaintext value that literally begins
+  `ONYXENC2` now raises; Celery exits only on the offline check — a failed KMS round trip
+  still just logs (unchanged); `SECRET_ENCRYPTION_REQUIRED=true` with `disabled` now also
+  stops alembic, beat, bots, MCP, webhook server, sandbox proxy; with EE code + KMS the
+  round trip runs in lifespan only (upstream removed `test_encryption()` from
+  `ee/onyx/main.py`); `scripts/decrypt.py` imports the private `_decrypt_bytes`.
+- New upstream patterns:
+  - **"KMS encryption: keep ours entirely" no longer holds** — both encryption modules,
+    `main.py` and `app_base.py` conflict now; the EE module is upstream's with a fork
+    hand-off, the MIT module is the fork's with upstream's public API.
+  - Upstream scripts import `ee.onyx.utils.encryption` directly and call
+    `global_version.set_ee()`, bypassing versioned dispatch — fork awareness has to live
+    INSIDE the EE module and the job, not only in the MIT module.
+  - Upstream's legacy reader returns any UTF-8-valid bytes as plaintext (shown on a
+    synthetic `ONYXENC2` blob) — hence the refusal in `decrypt_with_keyring`.
+  - Fork test fixtures that swallow `AttributeError` hide upstream removals.
+  - Pre-existing, found here: `tests/unit/onyx/server/test_route_contract.py` (upstream
+    #15991) fails in the fork — CRM / Calendar / fork-chat routes are not in upstream's
+    committed route manifest. Handled in post-sync verification.
+- Verification (agent): ruff clean; ty gate PASS (69/112, none new); pytest fork KMS +
+  config + KV + unstructured 37 passed, upstream `test_encryption.py` 55 passed, compat
+  file 195 passed, adjacent files 1293 passed; upstream's seven backend lint checks pass
+  (three need `PYTHONUTF8=1` on Windows); `get_application()` + `check_router_auth` 674
+  routes (684 with the license opt-out + custom jobs); with the tunnel env (KMS, required,
+  opt-out) zero AWS client requests through validation and app construction —
+  `ensure_secret_encryption_ready` is the first to ask SSM; alembic single head
+  `9fcb7dc4f567`. NOT RUN: external_dependency_unit (Postgres at `b3e1f7a2c9d4`, not
+  head; no Redis), tsc / jest (no web file changed), integration, anything against real
+  AWS.
+- DEPLOY FLAGS: no migrations, dependencies or compose image changes. Env: new optional
+  `ENCRYPTION_KEYS`, `ENCRYPTION_WRITE_KEY_ID` — ignored in KMS mode with a startup
+  warning; the tunnel env needs nothing new. Every process validates encryption settings
+  at startup. `python -m scripts.reencrypt_secrets` has a new CLI (no old-key argument,
+  default is execute) and REFUSES in KMS mode; the fork tool stays
+  `python -m onyx.db.reencrypt_secret_values`.
+- Codex review (astra high, strict brief): **PASS**, one SHOULD-FIX, SKIPPED as an
+  operator-only edge: `python -m scripts.decrypt <hex> --key <nonempty>` on an `ONYXENC2`
+  value used to ignore the key and decrypt through KMS; it now goes to the EE keyring and
+  exits 1. Omitting `--key` works at both revisions (and is the documented KMS usage).
+  Verified by Codex: the pre-batch writers reproduce all 40 fixture ciphertexts byte for
+  byte from their recorded nonces / IVs, so the fixtures are genuine; HEAD reads all 15
+  KMS and 25 CBC fixtures plus plaintext through the public wrappers, `EncryptedString`
+  (40) and `EncryptedJson` (8); prefix detection, schema AAD, version parsing, nonce / tag
+  handling, CBC key trimming, fallback order, errors and caching unchanged; identical
+  `ONYXENC2` bytes from both revisions for all 256 version-byte values; MIT local-dev
+  writes stay UTF-8 plaintext; no automatic rotation or repair trigger; all three CLI
+  modes refuse KMS mode before keyring or database access; in disabled mode a mocked
+  mixed batch SKIPS all 15 `ONYXENC2` rows as unreadable and converts only the plaintext
+  row; validation passes offline at every entry point (KMS with absent, short and full
+  legacy key; local dev with nothing set), invalid KMS settings still fail, API and
+  workers keep their readiness round trip (live startup and AWS NOT verified); no
+  application path reads or writes secrets directly with the EE keyring; re-encryption
+  helper, KV cache, Unstructured key handling and masking unchanged (287 + 48 tests);
+  single head `9fcb7dc4f567`; 684 MIT-mode routes; fixtures are synthetic, no real AWS
+  identifiers.
