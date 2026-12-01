@@ -4,10 +4,7 @@ from datetime import datetime, timezone
 
 from onyx.configs.constants import DocumentSource
 from onyx.connectors.google_utils.google_auth import get_google_creds
-from onyx.connectors.google_utils.resources import (
-    get_drive_service,
-    get_google_docs_service,
-)
+from onyx.connectors.google_utils.resources import GoogleService, get_google_service
 from onyx.connectors.google_utils.shared_constants import (
     DB_CREDENTIALS_PRIMARY_ADMIN_KEY,
 )
@@ -52,8 +49,8 @@ class GoogleDocOutputStep(BaseStep):
             source=DocumentSource.GOOGLE_DRIVE,
         )
 
-        docs_service = get_google_docs_service(creds=creds, user_email=user_email)
-        drive_service = get_drive_service(creds=creds, user_email=user_email)
+        docs_service = get_google_service(GoogleService.DOCS, creds, user_email)
+        drive_service = get_google_service(GoogleService.DRIVE, creds, user_email)
 
         title = context.step_config.get("title") or (
             "Onyx Job Output " + datetime.now(timezone.utc).strftime("%Y-%m-%d")

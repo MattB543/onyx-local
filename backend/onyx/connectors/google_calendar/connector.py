@@ -27,7 +27,8 @@ from onyx.connectors.google_utils.google_utils import (
 )
 from onyx.connectors.google_utils.resources import (
     GoogleCalendarService,
-    get_calendar_service,
+    GoogleService,
+    get_google_service,
 )
 from onyx.connectors.google_utils.shared_constants import (
     DB_CREDENTIALS_PRIMARY_ADMIN_KEY,
@@ -238,8 +239,10 @@ class GoogleCalendarConnector(
 
     def _build_calendar_service(self) -> GoogleCalendarService:
         if isinstance(self.creds, ServiceAccountCredentials):
-            return get_calendar_service(self.creds, self.primary_admin_email)
-        return get_calendar_service(self.creds)
+            return get_google_service(
+                GoogleService.CALENDAR, self.creds, self.primary_admin_email
+            )
+        return get_google_service(GoogleService.CALENDAR, self.creds)
 
     @override
     def load_credentials(self, credentials: dict[str, Any]) -> dict[str, Any] | None:

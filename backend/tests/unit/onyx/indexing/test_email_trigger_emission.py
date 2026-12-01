@@ -167,6 +167,7 @@ def test_post_index_emits_email_trigger_events_without_committing() -> None:
             enrichment=_make_result(),
             db_session=db_session,
             index_to_secondary=False,
+            failed_document_ids=set(),
         )
 
     assert call_order == ["create_trigger_event"]
@@ -238,6 +239,7 @@ def test_post_index_skips_trigger_emission_when_job_id_not_configured() -> None:
             enrichment=_make_result(),
             db_session=db_session,
             index_to_secondary=False,
+            failed_document_ids=set(),
         )
 
     mock_create_trigger_event.assert_not_called()
@@ -314,6 +316,7 @@ def test_post_index_passes_its_db_session_to_trigger_creation() -> None:
             enrichment=_make_result(),
             db_session=sentinel_session,
             index_to_secondary=False,
+            failed_document_ids=set(),
         )
 
     # The trigger-event persistence used the session passed into post_index,
