@@ -83,19 +83,25 @@ def upload_chat_files(
         )
 
         uploaded_files: list[ChatUploadFileSnapshot] = []
-        for file_id, file in zip(
-            upload_response.file_paths, categorized_files.acceptable, strict=False
+        # Upstream #18274: the token counts are a list in the order of
+        # `acceptable` (files of one name keep their own), no longer a map by
+        # file name. `acceptable_skip_indexing` (upstream #18219) marks a file
+        # that is kept but never indexed, such as source code.
+        for file_id, file, token_count, skip_indexing in zip(
+            upload_response.file_paths,
+            categorized_files.acceptable,
+            categorized_files.acceptable_token_counts,
+            categorized_files.acceptable_skip_indexing,
+            strict=False,
         ):
             content_type = file.content_type
-            token_count = categorized_files.acceptable_file_to_token_count.get(
-                file.filename or "",
-            )
             file_record = update_chat_upload_file_metadata(
                 file_id=file_id,
                 metadata=build_chat_upload_metadata(
                     uploaded_by_user_id=user.id,
                     original_content_type=content_type,
                     token_count=token_count,
+                    skip_indexing=skip_indexing,
                 ),
                 db_session=db_session,
             )

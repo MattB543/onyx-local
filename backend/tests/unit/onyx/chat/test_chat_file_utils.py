@@ -9,6 +9,7 @@ from onyx.chat.chat_file_utils import (
     promote_chat_uploads_to_user_files,
 )
 from onyx.configs.constants import FileOrigin
+from onyx.db.enums import UserFileStatus
 from onyx.db.models import FileRecord, UserFile
 from onyx.file_store.models import ChatFileType
 from onyx.file_store.utils import verify_user_files
@@ -89,10 +90,58 @@ def test_promote_chat_uploads_to_user_files_creates_new_user_file() -> None:
     assert added_user_file.token_count == 123
     assert added_user_file.content_type == "application/pdf"
     assert added_user_file.file_type == "application/pdf"
-    assert result.raw_file_id_to_user_file_id == {
-        "raw-file-1": str(added_user_file.id)
-    }
+    assert result.raw_file_id_to_user_file_id == {"raw-file-1": str(added_user_file.id)}
     assert result.new_user_file_ids == [added_user_file.id]
+    assert added_user_file.status == UserFileStatus.PROCESSING
+
+
+def test_promote_keeps_a_skip_indexing_upload_without_indexing_it() -> None:
+    """Upstream #18219: source code is kept for the Python tool and never
+    indexed. "Index for later" follows: the user file is `SKIPPED` and is not
+    handed to the indexing queue."""
+    user_id = uuid4()
+    db_session = MagicMock(spec=Session)
+    db_session.query.return_value.filter.return_value.first.return_value = None
+    file_record = FileRecord(
+        file_id="raw-file-1",
+        display_name="main.py",
+        file_origin=FileOrigin.CHAT_UPLOAD,
+        file_type="text/x-python",
+        bucket_name="bucket",
+        object_key="object",
+        file_metadata=build_chat_upload_metadata(
+            uploaded_by_user_id=user_id,
+            original_content_type="text/x-python",
+            token_count=12,
+            skip_indexing=True,
+        ),
+    )
+
+    with patch(
+        "onyx.chat.chat_file_utils.get_chat_upload_file_record",
+        return_value=file_record,
+    ):
+        result = promote_chat_uploads_to_user_files(
+            file_ids=["raw-file-1"],
+            user=MagicMock(id=user_id),
+            db_session=db_session,
+        )
+
+    added_user_file = db_session.add.call_args.args[0]
+    assert isinstance(added_user_file, UserFile)
+    assert added_user_file.status == UserFileStatus.SKIPPED
+    # The message still gets the user file; nothing is queued for indexing.
+    assert result.raw_file_id_to_user_file_id == {"raw-file-1": str(added_user_file.id)}
+    assert result.new_user_file_ids == []
+
+
+def test_an_ordinary_upload_has_no_skip_indexing_mark() -> None:
+    metadata = build_chat_upload_metadata(
+        uploaded_by_user_id=uuid4(),
+        original_content_type="application/pdf",
+        token_count=1,
+    )
+    assert "skip_indexing" not in metadata
 
 
 def test_promote_chat_uploads_to_user_files_rejects_wrong_owner() -> None:

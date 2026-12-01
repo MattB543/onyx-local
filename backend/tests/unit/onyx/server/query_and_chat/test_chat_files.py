@@ -11,6 +11,7 @@ from starlette.datastructures import Headers
 from onyx.configs.constants import FileOrigin
 from onyx.db.enums import UserFileStatus
 from onyx.file_store.models import ChatFileType
+from onyx.server.features.projects.projects_file_utils import CategorizedFiles
 from onyx.server.query_and_chat.chat_files import upload_chat_files
 
 
@@ -21,11 +22,10 @@ def test_upload_chat_files_disables_zip_expansion_and_preserves_temp_id() -> Non
         size=None,
         headers=Headers({"content-type": "text/plain"}),
     )
-    categorized_files = SimpleNamespace(
-        acceptable=[upload],
-        rejected=[],
-        acceptable_file_to_token_count={"note.txt": 5},
-    )
+    # The real model, so a renamed field fails here (upstream #18274 replaced
+    # the name -> token count map with a list in file order).
+    categorized_files = CategorizedFiles()
+    categorized_files.accept(upload, 5)
     upload_response = SimpleNamespace(file_paths=["stored-file-1"])
     file_record = SimpleNamespace(
         created_at=datetime(2026, 3, 25, tzinfo=timezone.utc),

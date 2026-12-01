@@ -14,7 +14,7 @@ from onyx.configs.constants import (
     OnyxCeleryQueues,
     OnyxCeleryTask,
 )
-from onyx.db.enums import LLMModelFlowType
+from onyx.db.enums import LLMModelFlowType, UserFileStatus
 from onyx.db.llm import fetch_default_model
 from onyx.db.models import FileRecord, User, UserFile
 from onyx.natural_language_processing.utils import get_tokenizer
@@ -28,6 +28,11 @@ CHAT_UPLOAD_KIND_METADATA_KEY = "chat_upload_kind"
 CHAT_UPLOAD_OWNER_ID_METADATA_KEY = "uploaded_by_user_id"
 CHAT_UPLOAD_ORIGINAL_CONTENT_TYPE_METADATA_KEY = "original_content_type"
 CHAT_UPLOAD_TOKEN_COUNT_METADATA_KEY = "token_count"
+# Set on an upload that upstream keeps without indexing (#18219: code, script
+# and config files for the Python tool, and oversized spreadsheets). "Index
+# for later" then makes it a user file that is kept and not indexed, as an
+# upload through the projects route is.
+CHAT_UPLOAD_SKIP_INDEXING_METADATA_KEY = "skip_indexing"
 
 
 @dataclass
@@ -58,8 +63,9 @@ def build_chat_upload_metadata(
     uploaded_by_user_id: UUID | None,
     original_content_type: str | None,
     token_count: int | None,
+    skip_indexing: bool = False,
 ) -> dict[str, Any]:
-    return {
+    metadata: dict[str, Any] = {
         CHAT_UPLOAD_KIND_METADATA_KEY: CHAT_UPLOAD_KIND,
         CHAT_UPLOAD_OWNER_ID_METADATA_KEY: (
             str(uploaded_by_user_id) if uploaded_by_user_id is not None else None
@@ -67,6 +73,9 @@ def build_chat_upload_metadata(
         CHAT_UPLOAD_ORIGINAL_CONTENT_TYPE_METADATA_KEY: original_content_type,
         CHAT_UPLOAD_TOKEN_COUNT_METADATA_KEY: token_count,
     }
+    if skip_indexing:
+        metadata[CHAT_UPLOAD_SKIP_INDEXING_METADATA_KEY] = True
+    return metadata
 
 
 def update_chat_upload_file_metadata(
@@ -203,6 +212,10 @@ def promote_chat_uploads_to_user_files(
         if not isinstance(content_type, str) or not content_type:
             content_type = file_record.file_type
 
+        # Upstream #18219: a file that the upload kept without indexing is a
+        # `SKIPPED` user file, which the user-file worker never chunks, embeds
+        # or indexes. It is not returned for indexing either.
+        skip_indexing = metadata.get(CHAT_UPLOAD_SKIP_INDEXING_METADATA_KEY) is True
         user_file = UserFile(
             id=uuid4(),
             user_id=user.id,
@@ -211,13 +224,17 @@ def promote_chat_uploads_to_user_files(
             token_count=get_chat_upload_token_count_from_record(file_record),
             content_type=content_type,
             file_type=content_type,
+            status=(
+                UserFileStatus.SKIPPED if skip_indexing else UserFileStatus.PROCESSING
+            ),
             last_accessed_at=datetime.datetime.now(datetime.timezone.utc),
         )
         db_session.add(user_file)
         db_session.flush()
 
         raw_file_id_to_user_file_id[file_id] = str(user_file.id)
-        new_user_file_ids.append(user_file.id)
+        if not skip_indexing:
+            new_user_file_ids.append(user_file.id)
 
     return PromotionResult(
         raw_file_id_to_user_file_id=raw_file_id_to_user_file_id,
