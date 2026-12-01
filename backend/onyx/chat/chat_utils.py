@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from onyx.chat.chat_file_utils import (
-    estimate_token_count_for_text,
+    build_text_token_estimator,
     get_chat_upload_token_count,
 )
 from onyx.chat.incognito import (
@@ -315,6 +315,15 @@ def _get_chat_file_processing_info(
                 "Failed to look up user file for %s: %s", file_descriptor["id"], e
             )
     token_count = user_file.token_count if user_file and user_file.token_count else 0
+    # Fork: a raw chat upload has no UserFile row; its token count is stored on
+    # the file record. Read here because workers get no Session.
+    if not user_file_id_str:
+        raw_file_token_count = get_chat_upload_token_count(
+            file_id=file_descriptor["id"],
+            db_session=db_session,
+        )
+        if raw_file_token_count is not None:
+            token_count = raw_file_token_count
     content_pending = user_file is not None and user_file.status in (
         UserFileStatus.PROCESSING,
         UserFileStatus.INDEXING,
@@ -325,7 +334,10 @@ def _get_chat_file_processing_info(
 
 @log_function_time()
 def load_chat_file(
-    file_descriptor: FileDescriptor, token_count: int, content_pending: bool
+    file_descriptor: FileDescriptor,
+    token_count: int,
+    content_pending: bool,
+    estimate_tokens: Callable[[str], int] | None = None,
 ) -> ChatLoadedFile:
     """Build a ChatLoadedFile whose raw ``content`` bytes are loaded lazily.
 
@@ -382,28 +394,23 @@ def load_chat_file(
                 str(e),
             )
 
-    # Fork: raw chat uploads have no backing UserFile row, so upstream's
-    # early user_file lookup leaves token_count at 0. Fall back to the
-    # chat-upload token store, then to an estimate from the extracted text.
-    if not user_file_id_str:
-        raw_file_token_count = get_chat_upload_token_count(
-            file_id=file_id,
-            db_session=db_session,
-        )
-        if raw_file_token_count is not None:
-            token_count = raw_file_token_count
-        elif content_text:
-            try:
-                token_count = estimate_token_count_for_text(
-                    text=content_text,
-                    db_session=db_session,
-                )
-            except Exception as e:
-                logger.warning(
-                    "Failed to estimate token count for raw file %s: %s",
-                    file_id,
-                    e,
-                )
+    # Fork: a raw chat upload has no backing UserFile row. Its stored count
+    # arrives in `token_count` (see _get_chat_file_processing_info); without
+    # one, estimate from the extracted text.
+    if (
+        not user_file_id_str
+        and not token_count
+        and content_text
+        and estimate_tokens is not None
+    ):
+        try:
+            token_count = estimate_tokens(content_text)
+        except Exception as e:
+            logger.warning(
+                "Failed to estimate token count for raw file %s: %s",
+                file_id,
+                e,
+            )
 
     def _load_content() -> bytes:
         # Chat messages keep file references in their JSONB `files` column, but
@@ -461,15 +468,34 @@ def load_all_chat_files(
 
     # Build all arguments before starting workers. A Session cannot be shared
     # across threads, so workers receive only the descriptor and scalar metadata.
+    processing_info = [
+        _get_chat_file_processing_info(file, db_session)
+        for file in file_descriptors_for_history
+    ]
+    # Fork: a raw text upload without a stored token count is estimated from
+    # its text in the worker. The tokenizer is resolved here, once, and only
+    # when such a file is in the history.
+    estimate_tokens: Callable[[str], int] | None = None
+    if any(
+        not file.get("user_file_id")
+        and not token_count
+        and ChatFileType(file["type"]).is_text_file()
+        for file, (token_count, _) in zip(
+            file_descriptors_for_history, processing_info, strict=True
+        )
+    ):
+        try:
+            estimate_tokens = build_text_token_estimator(db_session)
+        except Exception as e:
+            logger.warning("Failed to build the raw-file token estimator: %s", e)
     files = cast(
         list[ChatLoadedFile],
         run_functions_tuples_in_parallel(
             [
-                (
-                    load_chat_file,
-                    (file, *_get_chat_file_processing_info(file, db_session)),
+                (load_chat_file, (file, *info, estimate_tokens))
+                for file, info in zip(
+                    file_descriptors_for_history, processing_info, strict=True
                 )
-                for file in file_descriptors_for_history
             ],
             max_workers=_MAX_PARALLEL_CHAT_FILE_LOADS,
         ),

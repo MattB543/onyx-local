@@ -1,4 +1,5 @@
 import datetime
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID, uuid4
@@ -13,7 +14,8 @@ from onyx.configs.constants import (
     OnyxCeleryQueues,
     OnyxCeleryTask,
 )
-from onyx.db.llm import fetch_default_llm_model
+from onyx.db.enums import LLMModelFlowType
+from onyx.db.llm import fetch_default_model
 from onyx.db.models import FileRecord, User, UserFile
 from onyx.natural_language_processing.utils import get_tokenizer
 from onyx.utils.logger import setup_logger
@@ -141,16 +143,30 @@ def get_chat_upload_token_count(
     return get_chat_upload_token_count_from_record(file_record)
 
 
+def build_text_token_estimator(db_session: Session) -> Callable[[str], int]:
+    """A token counter for the default model.
+
+    The model is read here, on the caller's thread; the returned counter holds
+    no Session, so chat-file workers can use it (a Session cannot be shared
+    across threads).
+    """
+    default_model = fetch_default_model(db_session, LLMModelFlowType.CHAT)
+    model_name = default_model.name if default_model else None
+    provider_type = default_model.llm_provider.provider if default_model else None
+    tokenizer = get_tokenizer(model_name=model_name, provider_type=provider_type)
+
+    def estimate(text: str) -> int:
+        return len(tokenizer.encode(text))
+
+    return estimate
+
+
 def estimate_token_count_for_text(
     *,
     text: str,
     db_session: Session,
 ) -> int:
-    default_model = fetch_default_llm_model(db_session)
-    model_name = default_model.name if default_model else None
-    provider_type = default_model.llm_provider.provider if default_model else None
-    tokenizer = get_tokenizer(model_name=model_name, provider_type=provider_type)
-    return len(tokenizer.encode(text))
+    return build_text_token_estimator(db_session)(text)
 
 
 def promote_chat_uploads_to_user_files(

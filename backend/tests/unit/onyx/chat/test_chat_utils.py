@@ -1,6 +1,8 @@
 """Tests for chat_utils.py, specifically get_custom_agent_prompt."""
 
+from collections.abc import Callable
 from io import BytesIO
+from threading import get_ident
 from typing import cast
 from unittest.mock import MagicMock, patch
 
@@ -9,6 +11,7 @@ from onyx.chat.chat_utils import (
     _get_or_extract_plaintext,
     convert_chat_history,
     get_custom_agent_prompt,
+    load_all_chat_files,
     load_chat_file,
 )
 from onyx.chat.models import ChatLoadedFile
@@ -192,7 +195,9 @@ class TestBuildToolCallResponseHistoryMessage:
         assert message == TOOL_CALL_RESPONSE_CROSS_MESSAGE
 
 
-def test_load_chat_file_uses_raw_chat_upload_token_count() -> None:
+def test_load_all_chat_files_uses_raw_chat_upload_token_count() -> None:
+    """A raw chat upload (no UserFile row) takes its token count from the file
+    record, read on the caller's thread before the workers start."""
     db_session = MagicMock()
     file_store = MagicMock()
     file_store.read_file.return_value = BytesIO(b"image-bytes")
@@ -202,15 +207,24 @@ def test_load_chat_file_uses_raw_chat_upload_token_count() -> None:
         patch(
             "onyx.chat.chat_utils.get_chat_upload_token_count", return_value=17
         ) as mock_get_chat_upload_token_count,
+        patch(
+            "onyx.chat.chat_utils.build_text_token_estimator"
+        ) as mock_build_estimator,
     ):
-        loaded_file = load_chat_file(
-            {
-                "id": "raw-file-1",
-                "type": ChatFileType.IMAGE,
-                "name": "image.png",
-            },
+        loaded_file = load_all_chat_files(
+            [
+                ChatMessage(
+                    files=[
+                        {
+                            "id": "raw-file-1",
+                            "type": ChatFileType.IMAGE,
+                            "name": "image.png",
+                        }
+                    ]
+                )
+            ],
             db_session,
-        )
+        )[0]
 
         assert loaded_file.file_id == "raw-file-1"
         # `.content` is lazily materialized (upstream lazy-bytes refactor): it
@@ -223,9 +237,15 @@ def test_load_chat_file_uses_raw_chat_upload_token_count() -> None:
         file_id="raw-file-1",
         db_session=db_session,
     )
+    # A stored count needs no estimate, so the default model is never read.
+    mock_build_estimator.assert_not_called()
 
 
-def test_load_chat_file_rewinds_stream_before_extracting_text() -> None:
+def test_load_all_chat_files_estimates_raw_text_upload_without_stored_count() -> None:
+    """Without a stored count, a raw text upload is estimated from its text.
+    The estimator is built from the Session on the caller's thread; the worker
+    only calls it."""
+    caller_thread = get_ident()
     db_session = MagicMock()
     file_store = MagicMock()
 
@@ -244,6 +264,11 @@ def test_load_chat_file_rewinds_stream_before_extracting_text() -> None:
         del file_name, break_on_unprocessable  # accepted to match signature
         return file.read().decode("utf-8")
 
+    def _build_estimator(session: MagicMock) -> Callable[[str], int]:
+        assert get_ident() == caller_thread
+        assert session is db_session
+        return lambda text: len(text.split()) + 1
+
     with (
         patch("onyx.chat.chat_utils.get_default_file_store", return_value=file_store),
         patch("onyx.chat.chat_utils.get_chat_upload_token_count", return_value=None),
@@ -252,16 +277,25 @@ def test_load_chat_file_rewinds_stream_before_extracting_text() -> None:
             side_effect=_extract_file_text_side_effect,
         ),
         patch("onyx.chat.chat_utils.store_plaintext"),
-        patch("onyx.chat.chat_utils.estimate_token_count_for_text", return_value=3),
+        patch(
+            "onyx.chat.chat_utils.build_text_token_estimator",
+            side_effect=_build_estimator,
+        ) as mock_build_estimator,
     ):
-        loaded_file = load_chat_file(
-            {
-                "id": "raw-file-1",
-                "type": ChatFileType.PLAIN_TEXT,
-                "name": "note.txt",
-            },
+        loaded_file = load_all_chat_files(
+            [
+                ChatMessage(
+                    files=[
+                        {
+                            "id": "raw-file-1",
+                            "type": ChatFileType.PLAIN_TEXT,
+                            "name": "note.txt",
+                        }
+                    ]
+                )
+            ],
             db_session,
-        )
+        )[0]
 
         # `.content` is lazily materialized (upstream lazy-bytes refactor) and
         # reads from the (patched) file store on first access, so assert it
@@ -270,6 +304,25 @@ def test_load_chat_file_rewinds_stream_before_extracting_text() -> None:
 
     assert loaded_file.content_text == "hello world"
     assert loaded_file.token_count == 3
+    mock_build_estimator.assert_called_once()
+
+
+def test_load_chat_file_keeps_count_when_estimator_fails() -> None:
+    def _broken_estimator(_text: str) -> int:
+        raise RuntimeError("tokenizer unavailable")
+
+    with patch(
+        "onyx.chat.chat_utils._get_or_extract_plaintext", return_value="hello world"
+    ):
+        loaded_file = load_chat_file(
+            {"id": "raw-file-1", "type": ChatFileType.PLAIN_TEXT, "name": "note.txt"},
+            0,
+            False,
+            _broken_estimator,
+        )
+
+    assert loaded_file.content_text == "hello world"
+    assert loaded_file.token_count == 0
 
 
 class TestGetOrExtractPlaintext:
