@@ -4067,6 +4067,9 @@
         "gmail": {
           "description": "Configurer le connecteur Gmail"
         },
+        "google_calendar": {
+          "description": "Configurer le connecteur Google Agenda"
+        },
         "bookstack": {
           "description": "Configurer le connecteur Bookstack",
           "fields": {
@@ -4844,6 +4847,10 @@
             "mailboxes": {
               "label": "Boîtes aux lettres",
               "description": "Indiquez les boîtes aux lettres à indexer (par ex. INBOX, Sent, Drafts). Laissez vide pour indexer toutes les boîtes aux lettres."
+            },
+            "lookback_days": {
+              "label": "Période de conservation (jours)",
+              "description": "Si défini, seuls les e-mails reçus au cours des N derniers jours sont conservés dans l'index. Les e-mails plus anciens sont supprimés définitivement de l'index et de Postgres lors du prochain nettoyage. Laissez vide pour désactiver (conserver indéfiniment tous les e-mails indexés). Pour le cas de conformité e-mail vers CRM, indiquez 7."
             }
           }
         }

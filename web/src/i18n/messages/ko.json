@@ -4067,6 +4067,9 @@
         "gmail": {
           "description": "Gmail 커넥터 구성"
         },
+        "google_calendar": {
+          "description": "Google 캘린더 커넥터 구성"
+        },
         "bookstack": {
           "description": "Bookstack 커넥터 구성",
           "fields": {
@@ -4844,6 +4847,10 @@
             "mailboxes": {
               "label": "사서함",
               "description": "인덱싱할 사서함을 지정하세요 (예: INBOX, Sent, Drafts). 비워 두면 모든 사서함을 인덱싱합니다."
+            },
+            "lookback_days": {
+              "label": "보존 기간(일)",
+              "description": "설정하면 최근 N일 이내에 받은 이메일만 인덱스에 유지됩니다. N일보다 오래된 이메일은 다음 정리 실행 시 인덱스와 Postgres에서 완전히 삭제됩니다. 비워 두면 사용하지 않습니다(인덱싱된 모든 이메일을 무기한 보존). 이메일-CRM 규정 준수 용도에는 7로 설정하세요."
             }
           }
         }

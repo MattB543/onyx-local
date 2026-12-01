@@ -4067,6 +4067,9 @@
         "gmail": {
           "description": "Gmail コネクターを設定"
         },
+        "google_calendar": {
+          "description": "Google カレンダーコネクタを設定"
+        },
         "bookstack": {
           "description": "Bookstack コネクターを設定",
           "fields": {
@@ -4844,6 +4847,10 @@
             "mailboxes": {
               "label": "メールボックス",
               "description": "インデックスするメールボックスを指定します(例: INBOX、Sent、Drafts)。空欄の場合は、すべてのメールボックスをインデックスします。"
+            },
+            "lookback_days": {
+              "label": "保持期間（日数）",
+              "description": "設定すると、直近 N 日以内に受信したメールのみがインデックスに保持されます。N 日より古いメールは、次回のプルーニング実行時にインデックスと Postgres から完全に削除されます。空欄にすると無効になります（インデックス済みのメールを無期限に保持）。メールから CRM へのコンプライアンス用途では 7 を設定してください。"
             }
           }
         }

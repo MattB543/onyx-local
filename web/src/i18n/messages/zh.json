@@ -4067,6 +4067,9 @@
         "gmail": {
           "description": "配置 Gmail 连接器"
         },
+        "google_calendar": {
+          "description": "配置 Google 日历连接器"
+        },
         "bookstack": {
           "description": "配置 Bookstack 连接器",
           "fields": {
@@ -4844,6 +4847,10 @@
             "mailboxes": {
               "label": "邮箱",
               "description": "指定要索引的邮箱（例如 INBOX、Sent、Drafts）。留空则索引所有邮箱。"
+            },
+            "lookback_days": {
+              "label": "保留期限（天）",
+              "description": "设置后，索引中仅保留最近 N 天内收到的邮件。超过 N 天的邮件会在下一次清理运行时从索引和 Postgres 中彻底删除。留空则禁用（无限期保留所有已索引的邮件）。对于邮件转 CRM 的合规场景，请设置为 7。"
             }
           }
         }

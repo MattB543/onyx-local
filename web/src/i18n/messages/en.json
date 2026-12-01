@@ -4067,6 +4067,9 @@
         "gmail": {
           "description": "Configure Gmail connector"
         },
+        "google_calendar": {
+          "description": "Configure Google Calendar connector"
+        },
         "bookstack": {
           "description": "Configure Bookstack connector",
           "fields": {
@@ -4844,6 +4847,10 @@
             "mailboxes": {
               "label": "Mailboxes",
               "description": "Specify mailboxes to index (e.g., INBOX, Sent, Drafts). Leave empty to index all mailboxes."
+            },
+            "lookback_days": {
+              "label": "Retention Lookback (Days)",
+              "description": "If set, only emails received within the last N days are kept in the index. Emails older than N days are hard-deleted from the index and Postgres on the next pruning run. Leave empty to disable (retain all indexed emails indefinitely). For the Email-to-CRM compliance use case, set to 7."
             }
           }
         }

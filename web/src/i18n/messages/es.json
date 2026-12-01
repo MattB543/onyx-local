@@ -4067,6 +4067,9 @@
         "gmail": {
           "description": "Configurar conector de Gmail"
         },
+        "google_calendar": {
+          "description": "Configurar el conector de Google Calendar"
+        },
         "bookstack": {
           "description": "Configurar conector de BookStack",
           "fields": {
@@ -4844,6 +4847,10 @@
             "mailboxes": {
               "label": "Buzones",
               "description": "Especifica los buzones a indexar (p. ej., INBOX, Sent, Drafts). Déjalo vacío para indexar todos los buzones."
+            },
+            "lookback_days": {
+              "label": "Período de retención (días)",
+              "description": "Si se establece, solo se conservan en el índice los correos recibidos en los últimos N días. Los correos con más de N días se eliminan definitivamente del índice y de Postgres en la siguiente ejecución de limpieza. Déjelo vacío para desactivarlo (conservar indefinidamente todos los correos indexados). Para el caso de cumplimiento de correo a CRM, use 7."
             }
           }
         }

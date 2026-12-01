@@ -4067,6 +4067,9 @@
         "gmail": {
           "description": "Gmail-Connector konfigurieren"
         },
+        "google_calendar": {
+          "description": "Google Kalender-Connector konfigurieren"
+        },
         "bookstack": {
           "description": "BookStack-Connector konfigurieren",
           "fields": {
@@ -4844,6 +4847,10 @@
             "mailboxes": {
               "label": "Postfächer",
               "description": "Geben Sie die zu indexierenden Postfächer an (z. B. INBOX, Sent, Drafts). Leer lassen, um alle Postfächer zu indexieren."
+            },
+            "lookback_days": {
+              "label": "Aufbewahrungszeitraum (Tage)",
+              "description": "Wenn gesetzt, bleiben nur E-Mails der letzten N Tage im Index. Ältere E-Mails werden beim nächsten Bereinigungslauf endgültig aus dem Index und aus Postgres gelöscht. Leer lassen, um die Funktion zu deaktivieren (alle indexierten E-Mails unbegrenzt aufbewahren). Für den Compliance-Anwendungsfall E-Mail-zu-CRM auf 7 setzen."
             }
           }
         }

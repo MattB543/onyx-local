@@ -809,7 +809,7 @@ export const connectorConfigs: Record<
     advanced_values: [],
   },
   google_calendar: {
-    description: "Configure Google Calendar connector",
+    description: "connectors.google_calendar.description",
     values: [],
     advanced_values: [],
     overrideDefaultFreq: 60,
@@ -2300,14 +2300,14 @@ export const connectorConfigs: Record<
         description: "connectors.imap.fields.mailboxes.description",
       },
       {
+        // Fork: email retention window. Copy lives in the catalogs like the
+        // rest of the form (translateConfiguration reads every label as a key).
         type: "number",
-        query: "Email retention window (days):",
-        label: "Retention Lookback (Days)",
+        label: "connectors.imap.fields.lookback_days.label",
         name: "lookback_days",
         min: 0,
         optional: true,
-        description:
-          "If set, only emails received within the last N days are kept in the index. Emails older than N days are hard-deleted from Vespa and Postgres on the next pruning run. Leave empty to disable (retain all indexed emails indefinitely). For the Email-to-CRM compliance use case, set to 7.",
+        description: "connectors.imap.fields.lookback_days.description",
       },
     ],
     advanced_values: [],
