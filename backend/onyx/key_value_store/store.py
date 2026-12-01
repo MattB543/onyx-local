@@ -1,6 +1,7 @@
 import json
 from typing import cast
 
+# no-direct-redis: allow the one-time cleanup below scans Redis keys
 from redis.client import Redis
 
 from onyx.cache.interface import CacheBackend
@@ -33,8 +34,10 @@ def cleanup_legacy_kv_store_redis_cache(redis_client: Redis | None = None) -> No
     the ``CacheBackend`` abstraction.
     """
     if redis_client is None:
+        # no-direct-redis: allow the scan below is Redis-specific
         from onyx.redis.redis_pool import get_redis_client
 
+        # no-direct-redis: allow the scan below is Redis-specific
         redis_client = get_redis_client()
 
     try:

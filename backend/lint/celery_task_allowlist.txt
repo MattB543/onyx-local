@@ -161,3 +161,14 @@ beat {ONYX_CLOUD_CELERY_TASK_PREFIX}_monitor-alembic: Checks tenant Alembic revi
 beat {ONYX_CLOUD_CELERY_TASK_PREFIX}_monitor-celery-queues: Records cloud queue lengths every 30 seconds.
 beat {ONYX_CLOUD_CELERY_TASK_PREFIX}_monitor-celery-pidbox: Cleans old pidboxes every 4 hours.
 beat {ONYX_CLOUD_CELERY_TASK_PREFIX}_check-available-tenants: Keeps provisioned tenants available every 2 minutes.
+
+# Fork: custom jobs (backend/onyx/custom_jobs)
+task CHECK_FOR_CUSTOM_JOBS: Beat check that finds custom jobs whose schedule is due and sends their runs.
+task CHECK_FOR_CUSTOM_JOB_TRIGGER_EVENTS: Beat check that turns saved trigger events, such as an indexed email, into runs.
+task POLL_CUSTOM_JOB_TRIGGERS: Beat check that polls each trigger source for new events.
+task CLEANUP_CUSTOM_JOB_HISTORY: Beat cleanup of old custom job runs and trigger events.
+task RUN_CUSTOM_JOB: Runs one custom job, which can call the model for minutes and must survive an API restart.
+beat check-for-custom-jobs: Finds scheduled custom jobs that are due.
+beat check-for-custom-job-trigger-events: Starts runs for new trigger events.
+beat poll-custom-job-triggers: Polls trigger sources for new events.
+beat cleanup-custom-job-history: Removes old custom job runs and trigger events.

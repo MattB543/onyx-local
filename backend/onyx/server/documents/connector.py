@@ -2338,8 +2338,8 @@ def google_calendar_callback(
         _GOOGLE_CALENDAR_CREDENTIAL_ID_COOKIE_NAME
     )
     if credential_id_cookie is None or not credential_id_cookie.isdigit():
-        raise HTTPException(
-            status_code=401, detail="Request did not pass CSRF verification."
+        raise OnyxError(
+            OnyxErrorCode.UNAUTHENTICATED, "Request did not pass CSRF verification."
         )
     credential_id = int(credential_id_cookie)
     verify_csrf(credential_id, callback.state)
@@ -2353,8 +2353,9 @@ def google_calendar_callback(
         GoogleOAuthAuthenticationMethod.UPLOADED,
     )
     if credentials is None:
-        raise HTTPException(
-            status_code=500, detail="Unable to fetch Google Calendar access tokens"
+        raise OnyxError(
+            OnyxErrorCode.INTERNAL_ERROR,
+            "Unable to fetch Google Calendar access tokens",
         )
 
     return StatusResponse(success=True, message="Updated Google Calendar access tokens")

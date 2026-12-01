@@ -79,6 +79,37 @@ def test_every_fork_tool_is_built_and_is_direct(db_session: Session) -> None:
     assert {tool.code_mode_exposure for tool in tools} == {CodeModeExposure.DIRECT}
 
 
+def test_no_fork_tool_asks_for_approval_and_names_are_unchanged(
+    db_session: Session,
+) -> None:
+    """Upstream gates a tool call on the user's approval when the tool has an
+    approval scope (#17809; MCP tools get one). A fork tool has none, so its
+    calls never pause a turn: not in a browser chat, and not in the headless
+    email-to-CRM turn, where nobody could answer.
+
+    The names are what the citations, the result packets, the prompt guidance,
+    the web renderers and saved chats key on; upstream now qualifies the names
+    of external tools only (#17663)."""
+    tools = _fork_tools(db_session)
+
+    assert [tool.name for tool in tools] == [
+        "crm_search",
+        "crm_create",
+        "crm_update",
+        "crm_log_interaction",
+        "crm_list",
+        "crm_get",
+        "search_calendar",
+    ]
+    for tool in tools:
+        assert tool.approval is None
+        agent_tool = tool.bind(MagicMock())
+        assert not agent_tool.approval_required
+        # The model sees the tool under its own name, with its own schema.
+        assert agent_tool.definition.name == tool.name
+        assert agent_tool.definition == tool.tool_definition()
+
+
 def test_code_mode_alone_changes_nothing_for_fork_tools(db_session: Session) -> None:
     tools = _fork_tools(db_session)
 

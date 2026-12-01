@@ -400,6 +400,7 @@ known-first-party = ["onyx", "ee", "tests", "shared_configs", "model_server"]
 # Fork: the repo-root `scripts/` directory (fork dev scripts) makes ruff sort a
 # bare `from scripts import x` as first-party; upstream has no such directory
 # and sorts it as third-party. Keep upstream's order in upstream's files.
+"backend/tests/external_dependency_unit/microvm/test_craft_fc_smoke_script.py" = ["I001"]
 "backend/tests/external_dependency_unit/scripts/test_orphan_doc_cleanup_script.py" = ["I001"]
 "backend/tests/unit/scripts/test_check_migration_determinism.py" = ["I001"]
 "backend/tests/unit/scripts/test_seed_dev_license_cache.py" = ["I001"]

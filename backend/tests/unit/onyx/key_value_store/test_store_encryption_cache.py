@@ -61,8 +61,9 @@ def patched_store(
         "onyx.key_value_store.store.get_session_with_current_tenant",
         lambda: _yield_session(db_session),
     )
+    # The row operations live in onyx/db/kv_store.py (upstream #17936).
     monkeypatch.setattr(
-        "onyx.key_value_store.store.KVStore",
+        "onyx.db.kv_store.KVStore",
         _FakeKVStore,
     )
 

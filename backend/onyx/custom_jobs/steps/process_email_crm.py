@@ -292,9 +292,13 @@ class ProcessEmailCrmStep(BaseStep):
             # sees only documents the anonymous user can access.
             # run_chat_turn (upstream #17329) drains the turn's stream and
             # returns the saved response once execution and saving have ended.
+            # Nobody can answer an approval request here (upstream #17809), so
+            # the turn asks for none, as the Slack bot and the evals do: an MCP
+            # tool on the persona runs without one instead of parking the turn.
             response = run_chat_turn(
                 new_msg_req=new_message_request,
                 user=user,
+                ask_for_approval=False,
             )
         except Exception as e:
             logger.exception("ProcessEmailCrmStep: chat pipeline error")

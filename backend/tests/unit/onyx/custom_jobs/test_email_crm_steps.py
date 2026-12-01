@@ -331,6 +331,9 @@ def test_process_email_crm_success_uses_context_db_session_and_legacy_fallbacks(
     assert handle_kwargs["user"] is fake_user
     # Upstream removed the bypass_acl kwarg (#14943); passing it would TypeError.
     assert "bypass_acl" not in handle_kwargs
+    # Nobody can answer an approval request in a worker (upstream #17809), so
+    # the turn must not ask for one and park.
+    assert handle_kwargs["ask_for_approval"] is False
 
     req = handle_kwargs["new_msg_req"]
     assert "From: alice@example.com" in req.message

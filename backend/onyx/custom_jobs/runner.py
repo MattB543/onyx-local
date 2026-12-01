@@ -246,7 +246,8 @@ def execute_custom_job_run(
                 continue
             break
 
-        assert final_result is not None
+        if final_result is None:
+            raise RuntimeError("Custom job step finished without a result")
         step_elapsed_seconds = time.monotonic() - attempt_start_monotonic
 
         upsert_run_step(

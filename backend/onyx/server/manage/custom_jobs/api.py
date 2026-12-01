@@ -296,7 +296,7 @@ def _dry_run_integration_checks(
     return errors
 
 
-@admin_router.get("/step-catalog", response_model=list[CustomJobStepCatalogItem])
+@admin_router.get("/step-catalog")
 def get_custom_job_step_catalog(
     _: User = Depends(current_admin_user),
 ) -> list[CustomJobStepCatalogItem]:
@@ -304,7 +304,7 @@ def get_custom_job_step_catalog(
     return [CustomJobStepCatalogItem(**item) for item in get_step_catalog()]
 
 
-@admin_router.get("/", response_model=list[CustomJobView])
+@admin_router.get("/")
 def list_custom_jobs_endpoint(
     enabled: bool | None = Query(default=None),
     _: User = Depends(current_admin_user),
@@ -315,7 +315,7 @@ def list_custom_jobs_endpoint(
     return [CustomJobView.from_model(job) for job in jobs]
 
 
-@admin_router.post("/", response_model=CustomJobView)
+@admin_router.post("/")
 def create_custom_job_endpoint(
     request: CustomJobCreateRequest,
     user: User = Depends(current_admin_user),
@@ -400,7 +400,7 @@ def create_custom_job_endpoint(
     return CustomJobView.from_model(job)
 
 
-@admin_router.get("/{job_id}", response_model=CustomJobView)
+@admin_router.get("/{job_id}")
 def get_custom_job_endpoint(
     job_id: UUID,
     _: User = Depends(current_admin_user),
@@ -413,7 +413,7 @@ def get_custom_job_endpoint(
     return CustomJobView.from_model(job)
 
 
-@admin_router.patch("/{job_id}", response_model=CustomJobView)
+@admin_router.patch("/{job_id}")
 def update_custom_job_endpoint(
     job_id: UUID,
     request: CustomJobUpdateRequest,
@@ -538,7 +538,7 @@ def delete_custom_job_endpoint(
     return Response(status_code=204)
 
 
-@admin_router.get("/{job_id}/runs", response_model=PaginatedCustomJobRuns)
+@admin_router.get("/{job_id}/runs")
 def list_custom_job_runs_endpoint(
     job_id: UUID,
     page: int = Query(default=0, ge=0),
@@ -577,10 +577,7 @@ def list_custom_job_runs_endpoint(
     )
 
 
-@admin_router.get(
-    "/{job_id}/runs/{run_id}/steps",
-    response_model=PaginatedCustomJobRunSteps,
-)
+@admin_router.get("/{job_id}/runs/{run_id}/steps")
 def list_custom_job_run_steps_endpoint(
     job_id: UUID,
     run_id: UUID,
@@ -610,7 +607,7 @@ def list_custom_job_run_steps_endpoint(
     )
 
 
-@admin_router.post("/{job_id}/trigger", response_model=CustomJobManualTriggerResponse)
+@admin_router.post("/{job_id}/trigger")
 def manual_trigger_custom_job_endpoint(
     job_id: UUID,
     idempotency_key: str | None = Query(default=None, min_length=1, max_length=255),
@@ -707,7 +704,7 @@ def manual_trigger_custom_job_endpoint(
     return CustomJobManualTriggerResponse(run_id=run.id, status="queued")
 
 
-@admin_router.post("/{job_id}/dry-run", response_model=CustomJobDryRunResponse)
+@admin_router.post("/{job_id}/dry-run")
 def dry_run_custom_job_endpoint(
     job_id: UUID,
     user: User = Depends(current_admin_user),

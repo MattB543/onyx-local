@@ -244,6 +244,12 @@ source_exclude = [
 forbidden = ["onyx.background", "ee.onyx.background"]
 allowed = ["onyx.background.celery.versioned_apps.client"]
 
+# Fork: chat uploads promoted to user files ("Index for later").
+[[contract.exception]]
+importer = "onyx/chat/chat_file_utils.py"
+imports = "onyx.background.task_utils.drain_processing_loop"
+reason = "Without a vector database there is no worker, so a promoted upload is processed in the API process, as onyx/server/features/projects/upload.py does. Remove this when the promotion moves under onyx/server."
+
 [[contract]]
 name = "celery-task-packages-are-independent"
 rule = "A Celery task package must not import another task package"

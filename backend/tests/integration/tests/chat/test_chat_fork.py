@@ -625,7 +625,7 @@ def test_active_run_refuses_owner_and_hides_from_others(
             )
             == 409
         )
-        admission.publish(a1_id)
+        admission.publish(a1_id, [a1_id])
         # Ownership is checked before the run state, so a non-owner cannot
         # tell an active private session from a missing one.
         assert (
