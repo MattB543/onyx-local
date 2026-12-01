@@ -1322,3 +1322,91 @@ conflict density is low (144 conflicted files over the whole range).
   envelope round trips; 9 edit-planner cases; all 5 custom-job tasks registered in both
   worker apps; no removed imports/arguments across 48 fork backend files; alembic single
   head, 509 revisions.
+
+## Batch 4 — fac3c16ac5 (2026-11-30, 300 commits, 1545→1245 behind; ~33 min merge)
+
+- Merge commit 52b0472ff3; follow-ups 58c4a058e9, ce1b633461, 8a170e78af, cdfe5e33bd,
+  827e92a418, 3583b1d09f.
+- Conflicts: 31 (as probed).
+  - KEEP OURS on purpose: `.claude/settings.json`, `.codex/hooks.json` (stays deleted) —
+    upstream agent hooks still held back. Upstream added in this range: SessionStart +
+    UserPromptSubmit hook `ensure_latest_main.py`, PostToolUse hook `opal_migrate_on_edit.py`,
+    `statusMessage` fields. Scripts are merged but inactive.
+  - Blends: `google_utils/resources.py` (upstream `get_google_service(GoogleService.X)`; fork
+    adds `GoogleService.CALENDAR` + overload + `GoogleCalendarService`; fork per-service
+    getters RETIRED), `google_kv.py`, `multi_llm.py` (fork `_run_attempts`, auto max_tokens,
+    capacity ladder, `find_access_denial` + upstream `check_cancelled()` everywhere upstream
+    had it; new `_sleep_unless_cancelled` replaces the backoff `time.sleep` so Stop wakes it),
+    `web/.oxlintrc.json` (ours + upstream blocks + a fork baseline downgrading three new
+    design rules to warn for 49 CRM files), `[connector]/auth/callback/route.ts` (upstream
+    route-param routing with `google-calendar` accepted; fork cookie tail retired — closes the
+    batch-1 follow-up about the redirect to non-existent `/user/connectors`),
+    `toolDisplayHelpers.tsx` (`getToolIcon` returns components; CRM → `SvgUser`, Calendar →
+    `SvgCalendar`), `credentials/constants.ts` (`google_calendar: GOOGLE_ACCOUNT_SPEC`),
+    `position/hooks.ts` + `AppSidebar.tsx` (`"crm"` beside upstream's `"plugins"`),
+    `ChatPreferencesPage.tsx`, `AddConnectorWrapper.tsx`.
+  - TAKE THEIRS: `model_capabilities.py` + `test_reasoning_capabilities.py` — upstream #16063
+    carries the Opus 5.5 always-thinking rule itself now (fork delta 260d37ad50 fully
+    RETIRED); `newAccount.ts` (`OWN_ACCOUNT_SETUP` is gone upstream; batch-3 fix superseded);
+    cosmetic: `ImageToolRenderer.tsx`, `InfoBlock.tsx`, `AddOpenAPIActionModal.tsx`,
+    `EditCredential.tsx`, `credentials/svc.ts`, `CreateCredential.tsx`, `icons.tsx`.
+  - Accepted deletes: `MCPApiKeyModal.tsx`, `useContentSize.ts`, `MCPActionCard.tsx`,
+    `ToolItem.tsx`; `lib/sources.ts`, `lib/googleConnector.ts`,
+    `credentials/types/credentialJson.ts` (Calendar parts ported).
+- Out-of-marker fixes (none had a conflict marker):
+  - 58c4a058e9 — Calendar connector + Google Docs custom-job step imported the removed
+    Google getters (import failure; found by grep).
+  - ce1b633461 — upstream #16000 gives chat-file loader workers no Session; the fork
+    raw-upload fallback in `chat_utils.py` still used `db_session` (ruff F821);
+    `chat_file_utils.py` imported `fetch_default_llm_model`, removed by #16155 (API server
+    would not start; ty). Stored count now read on the request thread; estimate uses a
+    tokenizer built once there.
+  - 8a170e78af — Calendar onto upstream's Google account model:
+    `form/gcalendar/GoogleCalendarOAuthSetup.tsx` via `OwnAccountSetup`; old
+    `GoogleCalendarPage`/`Credential` removed; metadata entry in `lib/connectors/constants.ts`;
+    backend key validation names Calendar.
+  - cdfe5e33bd — every connector-form label is a message key now; fork IMAP `lookback_days`
+    and Calendar description added to all 9 catalogs (only signal: `connectorCopy.test.ts`).
+  - 827e92a418 — CRM renderer import rename, `TagManager` popover width, whitelabel
+    `Truncated` → `OverflowText`.
+  - 3583b1d09f — alembic merge `14c3734a3998` (9bef83eb2bfa + e38f8193dd32).
+- New upstream patterns:
+  - Every fork connector-form string must be a catalog key in all 9 locales.
+  - Fork-only UI needs a baseline entry for upstream's new design lint rules.
+  - Chat loader workers get no Session; `load_chat_file` takes scalars only.
+  - LLM calls are cancellable: any fork sleep/retry must check the signal.
+  - #16155 inlined ~45 forwarding helpers; ty and grep were the only signals.
+  - Chat response items, checkpoints and execution metadata tables are schema-only so far.
+    WHEN UPSTREAM STARTS WRITING THEM, THE CHAT FORK MUST COPY THEM.
+- Verification (agent): ruff clean; ty gate PASS (69/121, none new); fork suites 602 passed;
+  blended areas 2329 passed / 1 failed (save_chat csv, Windows); re-run after final edits 825
+  passed / 2 failed (`test_simple_job_terminate.py`, Windows) + 22 new backoff/cancel tests;
+  `get_application()` + `check_router_auth` 637 routes (647 with the license opt-out + custom
+  jobs); alembic single head `14c3734a3998`; tsc 0 (TS 7.1.0-dev.20260916.1); jest 62 suites
+  544/544; oxlint 2 existing fork a11y errors. NOT RUN: external_dependency_unit +
+  integration, next build, oxfmt, full unit suite, browser check of the Calendar form.
+- DEPLOY FLAGS: migrations 131ed5e307a4, 1c7b6cce66ac, 1de9382bb263, 4d8453213439,
+  6b4e821c0a93, 6f888c8ff904, 7a03b6e90c12, 8f4f81f43494, 9d8f310ac672 (new columns + FKs on
+  chat tables; `tool_call.tool_id` nullable), a27d64f7b810, aac91dfef2c7, b034d72b7abe,
+  b71e3a9d2c04, c3d9a1f4b7e2, c7e1a2f4b9d3, c82f4a0e3d15, c92b67e56ec4, d29117d86fdd,
+  e38f8193dd32, e7a3c1f5b2d4, ee7680aff413, merge 14c3734a3998. Python: pillow 13.0.0,
+  certifi 2026.10.19, regex 2025.11.3. Web: pdfjs-dist 6.3.289, react-pdf 11.0.0, storybook
+  10.6.2 ⇒ bun install. Compose: `mcp_server` runs by default (`MCP_SERVER_ENABLED` default
+  true) and nginx depends on it — the tunnel compose is safe (`run-nginx.sh` treats unset as
+  disabled); fresh installs default to SeaweedFS with `MINIO_REPLICAS=0`. Env: new optional
+  `LOCAL_EMBEDDING_MODEL_STARTUP_TIMEOUT` (**API server now waits for a self-hosted embedding
+  model and FAILS STARTUP on timeout**), `SKIP_SPREADSHEET_CONTENT`,
+  `TABULAR_RECHUNK_ENABLED`, `PERMISSION_SYNC_TIMEOUT_SECONDS`. User-visible: Google service
+  accounts are typed into the connector form; password reset signs out other sessions;
+  MCP/OpenAPI are "Plugins" with per-user defaults; connector status pages rebuilt;
+  workspace UI language.
+- Codex review (astra high, strict brief): **PASS**, no findings. 544 targeted tests.
+  Verified: Calendar end to end (both account types from Add Connector, authorize + callback
+  routes, `calendar.readonly` consent, token reload, v3 service construction, listing /
+  editing / deletion, indexing, `search_calendar`; Gmail/Drive consent excludes Calendar);
+  raw uploads (owner/project validation before load, stored count or estimate, missing
+  record → None); Claude max_tokens/degrade/quota/capacity/permission + Stop wakes the
+  backoff; Docs output + weekly-summary steps; chat branch copies satisfy the new nullable
+  FKs; 405 direct Onyx calls across 54 fork-only Python files; 531 revisions, single head;
+  647 MIT-mode routes; 9 catalogs × 7,226 keys. Note (unchanged by this batch, both tips):
+  the email trigger fires for an email whose index write FAILED as well as for successes.
