@@ -200,7 +200,11 @@ export function FileCard({
   const isProcessing = isFilePending(file.status);
 
   const isUploading = String(file.status) === UserFileStatus.UPLOADING;
-  const removable = !isUploading || removableWhileUploading;
+  // Fork: a raw chat upload (`beginChatUpload`) has no cancellable request,
+  // so it stays in place until it is uploaded, as before.
+  const removable =
+    !isUploading ||
+    (removableWhileUploading && file.attachment_source !== "upload");
   const progress = useUploadProgress(file.id);
   const uploadProgress =
     isUploading && progress !== undefined && progress < 1

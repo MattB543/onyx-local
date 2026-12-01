@@ -14,8 +14,8 @@
  * header says that it failed; a running step shows the spinner.
  */
 import { act, render, screen, within } from "@tests/setup/test-utils";
-import AgentMessage from "@/app/app/message/messageComponents/AgentMessage";
-import type { FullChatState } from "@/app/app/message/messageComponents/types";
+import AgentMessage from "@/lib/timeline/chat/message/messageComponents/AgentMessage";
+import type { FullChatState } from "@/lib/timeline/chat/message/messageComponents/types";
 import { upsertMessages } from "@/app/app/services/messageTree";
 import {
   PacketType,

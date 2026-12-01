@@ -26,6 +26,7 @@ import {
 } from "@/app/app/services/messageTree";
 import type { LlmManager } from "@/lib/hooks";
 import type { ProjectFile } from "@/lib/projects/types";
+import { resendFiles } from "@/lib/projects/utils";
 import type { ToolConfigurationHandle } from "@/lib/tools/hooks";
 
 type SendMessageImpl = (
@@ -660,13 +661,16 @@ describe("the regenerate flag", () => {
       });
     });
 
-    // As AppPage's Resubmit sends it.
+    // As AppPage's Resubmit sends it: the sent message's own files, since
+    // a resent message sends the files its caller passes (upstream #18511).
+    const sent = nodeByText("What does this file say?");
+    expect(sent?.files.map((file) => file.id)).toEqual(["file-1"]);
     const captured = nextSend(answering);
     await act(async () => {
       await result.current.onSubmit({
         message: "What does this file say?",
         mentions: [],
-        currentMessageFiles: [],
+        currentMessageFiles: resendFiles(sent ?? {}, []),
         deepResearch: false,
         messageIdToResend: 11,
       });
@@ -675,9 +679,7 @@ describe("the regenerate flag", () => {
     expect(captured.params?.regenerate).toBe(false);
     // The root: the resent message replaces the first one.
     expect(captured.params?.parentMessageId).toBe(10);
-    expect(captured.params?.fileDescriptors?.map((f) => f.id)).toEqual([
-      "file-1",
-    ]);
+    expect(captured.params?.fileDescriptors).toEqual(sent?.files);
   });
 
   it("is left to the backend for a seeded chat's first reply", async () => {

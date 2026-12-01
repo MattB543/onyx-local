@@ -1,5 +1,5 @@
 import { Message } from "@/app/app/types";
-import { getMultiModelChildren } from "@/app/app/message/multiModel";
+import { getMultiModelChildren } from "@/lib/timeline/chat/message/multiModel";
 
 /** Whether a message is an error that no multi-model panel shows. Every
  *  reply carries its model name, so only the turn grouping can tell a

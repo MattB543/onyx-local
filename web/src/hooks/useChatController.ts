@@ -825,12 +825,17 @@ export default function useChatController({
         // Set modelDisplayName/overridden_model immediately so ChatUI detects
         // multi-model from the first render (before any packets arrive).
         if (isMultiModel && selectedModels) {
+          // Fork: one turn's replies share one time. `getModelGroups` tells
+          // a multi-model turn from a retry by it, and upstream now stamps
+          // each client-made node with its own `new Date()`.
+          const turnSentAt = initialUserNode.timeSent;
           initialAssistantNodes = selectedModels.map((model, i) => {
             const node = buildEmptyMessage({
               messageType: "assistant",
               parentNodeId: initialUserNode.nodeId,
               nodeIdOffset: i + 1,
             });
+            node.timeSent = turnSentAt;
             node.modelDisplayName = model.displayName;
             node.overridden_model = model.modelName;
             node.is_generating = true;

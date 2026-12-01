@@ -24,6 +24,16 @@ jest.mock("@/lib/fetcher", () => ({
   ...jest.requireActual("@/lib/fetcher"),
   errorHandlingFetcher: (...args: unknown[]) => mockRecentFilesFetcher(...args),
 }));
+// Fork: the recent-files fetcher is a mock for the fork's refresh tests. By
+// default it is the real fetcher, so upstream's tests that watch `fetch` see
+// the refresh.
+beforeEach(() => {
+  mockRecentFilesFetcher.mockImplementation((url: string) =>
+    jest
+      .requireActual<typeof import("@/lib/fetcher")>("@/lib/fetcher")
+      .errorHandlingFetcher(url)
+  );
+});
 const mockDeleteUserFile = jest.fn();
 const mockUnlinkFileFromProject = jest.fn();
 

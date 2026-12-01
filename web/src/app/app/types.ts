@@ -187,9 +187,6 @@ export interface Message {
   // Multi-model answer generation
   preferredResponseId?: number | null;
   modelDisplayName?: string | null;
-  // Server time the message was created. Replies of one multi-model turn
-  // share it. Unset on messages created live in this browser.
-  timeSent?: string;
 
   // new gen
   packets: Packet[];
@@ -213,6 +210,9 @@ export interface Message {
   processingDurationSeconds?: number;
 
   // ISO timestamp; set by the client until the saved message loads.
+  // Fork: replies of one multi-model turn share it (`getModelGroups`): the
+  // server saves them in one transaction, and a live send gives its
+  // placeholders one time (`useChatController`).
   timeSent?: string;
 }
 

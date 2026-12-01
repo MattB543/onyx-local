@@ -5,7 +5,7 @@ import { JSX } from "react";
 import {
   MessageRenderer,
   RenderType,
-} from "@/app/app/message/messageComponents/types";
+} from "@/lib/timeline/chat/message/messageComponents/types";
 import {
   CalendarToolPacket,
   CrmToolPacket,

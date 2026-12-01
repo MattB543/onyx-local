@@ -18,7 +18,9 @@ import { useChatSessionStore } from "@/app/app/stores/useChatSessionStore";
 import { BackendMessage, ChatFileType, Message } from "@/app/app/types";
 import type { PacketType, SendMessageParams } from "@/app/app/services/lib";
 import { SYSTEM_NODE_ID } from "@/app/app/services/messageTree";
+import { getMultiModelChildren } from "@/lib/timeline/chat/message/multiModel";
 import { UserFileStatus, type ProjectFile } from "@/lib/projects/types";
+import { resendFiles } from "@/lib/projects/utils";
 import type { LlmManager } from "@/lib/hooks";
 import type { ToolConfigurationHandle } from "@/lib/tools/hooks";
 import type { SelectedModel } from "@/sections/model-selector/MultiModelSelector";
@@ -329,6 +331,49 @@ describe("useChatController stream end", () => {
     expect(chatState()).toBe("input");
   });
 
+  it("gives the replies of a live multi-model send one time, so they stay one turn", async () => {
+    // Upstream stamps every client-made message with its own `new Date()`
+    // (#18639). The fork tells a multi-model turn from a retry by its
+    // replies sharing one time, so two placeholders made in different
+    // milliseconds must not split the turn into single answers.
+    let tick = 0;
+    const toISOString = jest
+      .spyOn(Date.prototype, "toISOString")
+      .mockImplementation(() => `2026-12-01T00:00:00.${String(tick++).padStart(3, "0")}Z`);
+    const failTransport = deferred();
+    multiModelStreamThatFails(failTransport.promise);
+    const { result } = renderController();
+
+    let send: Promise<void> = Promise.resolve();
+    act(() => {
+      send = result.current.onSubmit({
+        message: "question",
+        mentions: [],
+        currentMessageFiles: [],
+        deepResearch: false,
+        selectedModels: models,
+      });
+    });
+    await waitFor(() =>
+      expect(reply("Model B")?.packets.length ?? 0).toBeGreaterThan(0)
+    );
+    toISOString.mockRestore();
+
+    const user = userNode();
+    expect(user).toBeDefined();
+    expect(new Set(replies().map((m) => m.timeSent)).size).toBe(1);
+    expect(
+      getMultiModelChildren(user!, sessionTree())?.map(
+        (m) => m.modelDisplayName
+      )
+    ).toEqual(["Model A", "Model B"]);
+
+    failTransport.resolve();
+    await act(async () => {
+      await send;
+    });
+  });
+
   it("keeps a failed panel's own error when the server has no outcome for it", async () => {
     // Nothing was saved for this turn, so the local turn stays for a retry.
     const failTransport = deferred();
@@ -461,7 +506,8 @@ describe("useChatController stream end", () => {
     expect(replies().map((m) => m.type)).toEqual(["error"]);
     expect(chatState()).toBe("input");
 
-    // Resubmit as AppPage does it: the composer is already empty.
+    // Resubmit as AppPage does it: the composer is already empty, and the
+    // sent message's own files go with it (upstream #18511).
     let resubmitParams: SendMessageParams | undefined;
     const finished: SendMessageImpl = async function* (params) {
       resubmitParams = params;
@@ -472,7 +518,7 @@ describe("useChatController stream end", () => {
       await result.current.onSubmit({
         message: user?.message ?? "",
         mentions: [],
-        currentMessageFiles: [],
+        currentMessageFiles: resendFiles(user ?? {}, []),
         deepResearch: false,
         messageIdToResend: user?.messageId,
       });

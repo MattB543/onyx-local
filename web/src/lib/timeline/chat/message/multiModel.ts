@@ -34,8 +34,8 @@ function getActiveChild(
 // child order. Every reply carries its model, so the tag alone can't tell a
 // multi-model turn from a retry. The backend reserves one turn's replies in
 // one transaction, so they share a time_sent, and each retry gets its own.
-// Live replies have no time_sent yet and group together; a live retry has no
-// model tag.
+// Live replies carry the one time their send gave them (useChatController)
+// and group together; a live retry has no model tag.
 function getModelGroups(
   userMessage: Message,
   messageTree: Map<number, Message>

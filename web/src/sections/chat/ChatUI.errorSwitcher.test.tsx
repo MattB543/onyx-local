@@ -11,17 +11,17 @@ import type { MinimalAgent } from "@/lib/agents/types";
 import type { LlmManager } from "@/lib/hooks";
 
 // The chat's messages render elsewhere; this covers only the chain-end error.
-jest.mock("@/app/app/message/HumanMessage", () => ({
+jest.mock("@/lib/timeline/chat/message/HumanMessage", () => ({
   __esModule: true,
   default: () => null,
 }));
-jest.mock("@/app/app/message/messageComponents/AgentMessage", () => ({
+jest.mock("@/lib/timeline/chat/message/messageComponents/AgentMessage", () => ({
   __esModule: true,
   default: ({ nodeId }: { nodeId: number }) => (
     <div data-testid="agent-message">{nodeId}</div>
   ),
 }));
-jest.mock("@/app/app/message/MultiModelResponseView", () => ({
+jest.mock("@/lib/timeline/chat/message/MultiModelResponseView", () => ({
   __esModule: true,
   default: () => null,
 }));
@@ -108,7 +108,6 @@ function renderChat(onMessageSelection: (nodeId: number) => void) {
       stopGenerating={jest.fn()}
       onSubmit={jest.fn()}
       deepResearchEnabled={false}
-      currentMessageFiles={[]}
       onResubmit={jest.fn()}
     />
   );
