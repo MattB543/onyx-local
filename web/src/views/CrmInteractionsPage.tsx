@@ -10,7 +10,7 @@ import {
   exportCrmInteractions,
 } from "@/app/app/crm/crmService";
 import useShareableUsers from "@/hooks/useShareableUsers";
-import { SettingsLayouts } from "@opal/layouts";
+import { Section, SettingsLayouts } from "@opal/layouts";
 import { useCrmContactPrincipals } from "@/lib/hooks/useCrmContactPrincipals";
 import { useCrmInteractions } from "@/lib/hooks/useCrmInteractions";
 import { useUser } from "@/providers/UserProvider";
@@ -37,7 +37,6 @@ import {
   SvgUploadCloud,
 } from "@opal/icons";
 import { cn } from "@opal/utils";
-import { Section } from "@/layouts/general-layouts";
 
 const PAGE_SIZE = 25;
 

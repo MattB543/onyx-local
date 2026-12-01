@@ -11,7 +11,7 @@ import {
   listCrmTags,
 } from "@/app/app/crm/crmService";
 import useShareableUsers from "@/hooks/useShareableUsers";
-import { SettingsLayouts } from "@opal/layouts";
+import { Section, SettingsLayouts } from "@opal/layouts";
 import { useCrmContactPrincipals } from "@/lib/hooks/useCrmContactPrincipals";
 import { useCrmContacts } from "@/lib/hooks/useCrmContacts";
 import { useCrmOrganization } from "@/lib/hooks/useCrmOrganization";
@@ -64,7 +64,6 @@ import {
 } from "@opal/icons";
 import { cn } from "@opal/utils";
 import CopyEmailButton from "@/views/crm/components/CopyEmailButton";
-import { Section } from "@/layouts/general-layouts";
 
 const PAGE_SIZE = 25;
 
@@ -361,7 +360,7 @@ export default function CrmContactsPage() {
                   setPageNum(0);
                 }}
                 placeholder="Search contacts"
-                searchIcon
+                icon="search"
               />
 
               <InputSingleComboBox

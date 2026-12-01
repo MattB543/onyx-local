@@ -24,6 +24,8 @@ function renderTool(packets: (CrmToolPacket | CalendarToolPacket)[]) {
   return render(
     <CrmToolRenderer
       packets={packets}
+      nestedCalls={[]}
+      streamPackets={packets}
       state={{}}
       onComplete={() => {}}
       renderType={RenderType.FULL}

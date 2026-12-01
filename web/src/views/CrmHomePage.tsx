@@ -9,7 +9,7 @@ import {
   exportCrmInteractions,
   exportCrmOrganizations,
 } from "@/app/app/crm/crmService";
-import { SettingsLayouts } from "@opal/layouts";
+import { Section, SettingsLayouts } from "@opal/layouts";
 import { useCrmContacts } from "@/lib/hooks/useCrmContacts";
 import { useCrmInteractions } from "@/lib/hooks/useCrmInteractions";
 import { useCrmOrganizations } from "@/lib/hooks/useCrmOrganizations";
@@ -36,7 +36,6 @@ import {
   SvgUser,
 } from "@opal/icons";
 import CopyEmailButton from "@/views/crm/components/CopyEmailButton";
-import { Section } from "@/layouts/general-layouts";
 
 const RECENT_LIST_LIMIT = 5;
 

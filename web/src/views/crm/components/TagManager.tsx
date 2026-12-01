@@ -164,7 +164,7 @@ export default function TagManager({
                   setTagSearch(event.target.value)
                 }
                 placeholder="Search or create tag..."
-                searchIcon
+                icon="search"
                 autoFocus
               />
 

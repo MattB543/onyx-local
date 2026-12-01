@@ -278,7 +278,7 @@ export function useAppPosition(): AppPosition {
       return new AppPosition({ location: "more-agents" }, navigation);
     }
     if (pathname.startsWith("/app/crm")) {
-      return new AppPosition({ location: "crm" }, router);
+      return new AppPosition({ location: "crm" }, navigation);
     }
     if (chatId)
       return new AppPosition({ location: "chat", id: chatId }, navigation);

@@ -152,7 +152,7 @@ const toolConfiguration = {
     tags: [],
     timeRange: null,
   },
-  forcedToolId: null,
+  preferredToolId: null,
   disabledToolIds: [],
   handOffTo: jest.fn(),
 } as unknown as ToolConfigurationHandle;

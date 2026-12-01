@@ -94,7 +94,7 @@ export default function OrganizationOfficesCard({
             setFilterText(event.target.value)
           }
           placeholder="Filter offices"
-          searchIcon
+          icon="search"
         />
       )}
 

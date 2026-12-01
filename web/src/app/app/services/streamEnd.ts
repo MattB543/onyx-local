@@ -1,5 +1,4 @@
-import { isStreamingComplete } from "@/app/app/services/packetUtils";
-import { Packet } from "@/app/app/services/streamingModels";
+import { Packet, PacketType } from "@/app/app/services/streamingModels";
 
 /** Models that have neither a STOP packet nor an error of their own.
  *
@@ -13,7 +12,10 @@ export function getUnfinishedModelIndices(
 ): number[] {
   const unfinished: number[] = [];
   packetsPerModel.forEach((packets, idx) => {
-    if (!erroredModelIndices.has(idx) && !isStreamingComplete(packets)) {
+    const stopped = packets.some(
+      (packet) => packet.obj.type === PacketType.STOP
+    );
+    if (!erroredModelIndices.has(idx) && !stopped) {
       unfinished.push(idx);
     }
   });

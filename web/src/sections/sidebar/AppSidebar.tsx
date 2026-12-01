@@ -640,7 +640,7 @@ export default function AppSidebar() {
           <div data-testid="AppSidebar/crm">
             <SidebarTab
               icon={SvgOrganization}
-              href="/app/crm"
+              {...navigation.linkTo("/app/crm", { scroll: false })}
               selected={activeSidebarTab.isCrm()}
             >
               CRM

@@ -711,6 +711,11 @@
       ],
       "rules": {
         "opal/no-layout-div": "warn",
+        // Upstream #17145 (2026-11): navigation goes through
+        // `@opal/navigation`. The CRM pages are routes of their own under
+        // /app/crm and still use `next/link` and `useRouter`, which work as
+        // before. Remove once they are migrated.
+        "navigation/no-naked-navigation": "warn",
         "no-restricted-imports": [
           "warn",
           {

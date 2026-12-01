@@ -10,7 +10,7 @@ import {
   listCrmTags,
 } from "@/app/app/crm/crmService";
 import useShareableUsers from "@/hooks/useShareableUsers";
-import { SettingsLayouts } from "@opal/layouts";
+import { Section, SettingsLayouts } from "@opal/layouts";
 import { useCrmOrganizations } from "@/lib/hooks/useCrmOrganizations";
 import { useUser } from "@/providers/UserProvider";
 import {
@@ -53,7 +53,6 @@ import {
   SvgUploadCloud,
 } from "@opal/icons";
 import { cn } from "@opal/utils";
-import { Section } from "@/layouts/general-layouts";
 
 const PAGE_SIZE = 25;
 
@@ -253,7 +252,7 @@ export default function CrmOrganizationsPage() {
                 setPageNum(0);
               }}
               placeholder="Search organizations"
-              searchIcon
+              icon="search"
             />
 
             <div className="grid grid-cols-1 gap-2 @xl/crmfilters:grid-cols-3 @3xl/crmfilters:grid-cols-[180px_180px_200px]">
