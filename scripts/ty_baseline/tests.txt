@@ -111,12 +111,3 @@ backend/tests/unit/onyx/server/manage/test_custom_jobs_api.py	invalid-argument-t
 backend/tests/unit/onyx/server/manage/test_custom_jobs_api.py	invalid-argument-type: Argument to function `update_custom_job_endpoint` is incorrect: Expected `User`, found `SimpleNamespace`
 backend/tests/unit/onyx/server/manage/test_custom_jobs_api.py	invalid-argument-type: Argument to function `update_custom_job_endpoint` is incorrect: Expected `User`, found `SimpleNamespace`
 backend/tests/unit/onyx/server/manage/test_custom_jobs_api.py	invalid-argument-type: Argument to function `update_custom_job_endpoint` is incorrect: Expected `User`, found `SimpleNamespace`
-backend/tests/unit/tools/test_crm_tool_packets.py	unresolved-attribute: Object of type `Emitter` has no attribute `bus`
-backend/tests/unit/tools/test_crm_tool_packets.py	unresolved-attribute: Object of type `Emitter` has no attribute `bus`
-backend/tests/unit/tools/test_crm_tool_packets.py	unresolved-attribute: Object of type `Emitter` has no attribute `bus`
-backend/tests/unit/tools/test_crm_tool_packets.py	unresolved-attribute: Object of type `Emitter` has no attribute `bus`
-backend/tests/unit/tools/test_crm_tool_packets.py	unresolved-attribute: Object of type `Emitter` has no attribute `bus`
-backend/tests/unit/tools/test_crm_tool_packets.py	unresolved-attribute: Object of type `Emitter` has no attribute `bus`
-backend/tests/unit/tools/test_crm_tool_packets.py	unresolved-attribute: Object of type `Emitter` has no attribute `bus`
-backend/tests/unit/tools/test_crm_tool_packets.py	unresolved-attribute: Object of type `Emitter` has no attribute `bus`
-backend/tests/unit/tools/test_crm_tool_packets.py	unresolved-attribute: Object of type `Emitter` has no attribute `bus`
