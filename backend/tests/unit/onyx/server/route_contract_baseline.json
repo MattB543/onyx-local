@@ -31,6 +31,8 @@
     "GET /manage/admin/connector/{connector_id}/files": "Existing. Writes on a GET. Review.",
     "GET /manage/connector/gmail/authorize/{credential_id}": "OAuth redirect flow: the provider calls back with GET.",
     "GET /manage/connector/gmail/callback": "OAuth redirect flow: the provider calls back with GET.",
+    "GET /manage/connector/google-calendar/authorize/{credential_id}": "Fork. OAuth redirect flow, same shape as the gmail and google-drive routes.",
+    "GET /manage/connector/google-calendar/callback": "Fork. OAuth redirect flow: the provider calls back with GET.",
     "GET /manage/connector/google-drive/authorize/{credential_id}": "OAuth redirect flow: the provider calls back with GET.",
     "GET /manage/connector/google-drive/callback": "OAuth redirect flow: the provider calls back with GET.",
     "GET /notifications": "Existing. Writes on a GET. Review.",
@@ -39,6 +41,9 @@
     "GET /scim/v2/Groups/{group_id}": "Existing. Writes on a GET. Review.",
     "GET /scim/v2/Users": "Existing. Writes on a GET. Review.",
     "GET /scim/v2/Users/{user_id}": "Existing. Writes on a GET. Review.",
-    "GET /settings": "Existing. Writes on a GET. Review."
+    "GET /search-settings/unstructured-api-key-set": "Fork. The first read moves a legacy plaintext key into the encrypted key-value table (read-repair in get_unstructured_api_key).",
+    "GET /settings": "Existing. Writes on a GET. Review.",
+    "GET /user/crm/contacts": "Fork. A status filter reads the allowed stages, which creates the single CRM settings row on first use.",
+    "GET /user/crm/settings": "Fork. Creates the single CRM settings row on first read (get_or_create_crm_settings)."
   }
 }
