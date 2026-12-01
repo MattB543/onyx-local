@@ -82,6 +82,10 @@ from onyx.tools.models import (
     LlmPythonExecutionResult,
     PythonExecutionFile,
 )
+from onyx.tools.tool_implementations.code_mode.models import (
+    CodeModeCall,
+    CodeModeExecutionResult,
+)
 from onyx.tools.tool_implementations.images.models import FinalImageGenerationResponse
 
 PRIVATE = ChatSessionSharedStatus.PRIVATE
@@ -1455,6 +1459,70 @@ def test_typed_results_of_the_runtime_point_at_the_copied_files() -> None:
     source_details = _saved_call_result(answer).details
     assert isinstance(source_details, FinalImageGenerationResponse)
     assert source_details.generated_images == [GeneratedImage(**_image(image_id))]
+
+
+def test_file_of_a_call_inside_a_code_mode_program_follows_the_copy() -> None:
+    """Code mode (upstream, off by default) saves the calls of a program inside
+    the result of its `execute_code` call. Nothing else names the image here."""
+    chat = _Chat()
+    image_id = chat.file(stamp=chat.source)
+    chat.user("Draw a cat with a program")
+    answer = chat.assistant("Done.")
+    answer.response_status = RunStatus.COMPLETE
+    program = ModelToolCall(
+        id="call_code",
+        name="execute_code",
+        arguments={"code": "await generate_image(prompt='a cat')"},
+    )
+    _saved_step(chat, answer, 0, calls=[program])
+    _saved_step(chat, answer, 1, text="Done.", is_answer=True)
+    # The code mode tool is built per response and has no tool row.
+    _saved_call(
+        chat,
+        answer,
+        program,
+        None,
+        content="done",
+        details=CodeModeExecutionResult(
+            cell_id=1,
+            status="completed",
+            tool_call_count=1,
+            calls=[
+                CodeModeCall(
+                    index=0,
+                    id="call_code:0",
+                    tool_name="generate_image",
+                    function_name="generate_image",
+                    arguments={"prompt": "a cat"},
+                    content=build_frontend_file_url(image_id),
+                    state="ok",
+                    details=FinalImageGenerationResponse(
+                        generated_images=[GeneratedImage(**_image(image_id))]
+                    ),
+                )
+            ],
+        ),
+    )
+
+    branch = chat.fork(answer).chat_session
+
+    (new_image_id,) = chat.files_of(branch)
+    assert new_image_id != image_id
+    copy = _copy_of(chat, branch, answer)
+    (tool_call,) = copy.tool_calls
+    details = tool_call.result.details
+    assert isinstance(details, CodeModeExecutionResult)
+    (nested,) = details.calls
+    assert isinstance(nested.details, FinalImageGenerationResponse)
+    assert nested.details.generated_images == [GeneratedImage(**_image(new_image_id))]
+    assert nested.content == build_frontend_file_url(new_image_id)
+
+    # The source still points at its own file.
+    source_details = _saved_call_result(answer).details
+    assert isinstance(source_details, CodeModeExecutionResult)
+    source_nested = source_details.calls[0].details
+    assert isinstance(source_nested, FinalImageGenerationResponse)
+    assert source_nested.generated_images == [GeneratedImage(**_image(image_id))]
 
 
 def test_file_reader_result_of_the_runtime_points_at_the_copy() -> None:

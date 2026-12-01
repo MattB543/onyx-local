@@ -8,7 +8,7 @@ from typing import Any, Tuple
 from urllib.parse import unquote
 from uuid import UUID, uuid4
 
-from pydantic import TypeAdapter
+from pydantic import BaseModel, TypeAdapter
 from sqlalchemy import (
     Integer,
     Row,
@@ -105,6 +105,7 @@ from onyx.tools.constants import (
     PYTHON_TOOL_ID,
 )
 from onyx.tools.models import FileReadResult, LlmPythonExecutionResult
+from onyx.tools.tool_implementations.code_mode.models import CodeModeExecutionResult
 from onyx.tools.tool_implementations.images.models import FinalImageGenerationResponse
 from onyx.utils.logger import setup_logger
 from onyx.utils.postgres_sanitization import sanitize_string
@@ -1904,7 +1905,12 @@ class _ForkFileRemap:
             _fork_runtime_message_id(copy.id, message_ids, self._file_map) or copy.id
         )
         copy.content = self.tool_response(copy.content, tool_kind)
-        details = copy.details
+        self._typed_details(copy.details)
+        return copy
+
+    def _typed_details(self, details: BaseModel | None) -> None:
+        """Point the file ids in a result's typed details at the branch's
+        copies, in place."""
         if isinstance(details, FinalImageGenerationResponse):
             for image in details.generated_images:
                 image.file_id = self.file_id(image.file_id)
@@ -1916,7 +1922,13 @@ class _ForkFileRemap:
                 )
         elif isinstance(details, FileReadResult):
             details.file_id = self._uuid_file_id(details.file_id)
-        return copy
+        elif isinstance(details, CodeModeExecutionResult):
+            # Code mode saves the calls of a program inside the result of its
+            # `execute_code` call, each with the details of an ordinary call.
+            for window in details.windows():
+                for call in window.calls:
+                    call.content = self.text(call.content) or call.content
+                    self._typed_details(call.details)
 
     def _uuid_file_id(self, raw_file_id: str) -> str:
         """File Reader takes each spelling of a UUID that `UUID()` accepts."""
@@ -2006,6 +2018,27 @@ def _tool_kind_of(tool_kinds: dict[int, str | None], tool_call: ToolCall) -> str
     return tool_kinds.get(tool_call.tool_id)
 
 
+def _typed_detail_outputs(details: BaseModel | None) -> list[str]:
+    """The ids of the files that a result's typed details say the call wrote.
+    A code mode result holds the calls of its program; theirs count too."""
+    if isinstance(details, FinalImageGenerationResponse):
+        return [image.file_id for image in details.generated_images]
+    if isinstance(details, LlmPythonExecutionResult):
+        return [
+            file_id
+            for generated_file in details.generated_files
+            if (file_id := _file_id_from_chat_file_url(generated_file.file_link))
+        ]
+    if isinstance(details, CodeModeExecutionResult):
+        return [
+            file_id
+            for window in details.windows()
+            for call in window.calls
+            for file_id in _typed_detail_outputs(call.details)
+        ]
+    return []
+
+
 def _generated_file_refs(
     tool_kind: str | None,
     generated_images: list[dict] | None,
@@ -2030,14 +2063,9 @@ def _generated_file_refs(
     for image in generated_images or []:
         add_output(image)
 
-    details = result.details if result is not None else None
-    if isinstance(details, FinalImageGenerationResponse):
-        outputs.extend(image.file_id for image in details.generated_images)
-    elif isinstance(details, LlmPythonExecutionResult):
-        for generated_file in details.generated_files:
-            file_id = _file_id_from_chat_file_url(generated_file.file_link)
-            if file_id:
-                outputs.append(file_id)
+    outputs.extend(
+        _typed_detail_outputs(result.details if result is not None else None)
+    )
 
     if tool_kind == IMAGE_GENERATION_TOOL_ID:
         # Rows from before the `generated_images` column: ids in the response.
