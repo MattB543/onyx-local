@@ -1,14 +1,12 @@
 """Tests for Calendar tool streaming packet emissions and session replay helpers."""
 
 from datetime import datetime, timezone
-from queue import Queue
 from unittest.mock import patch
 
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from onyx.chat.emitter import Emitter
 from onyx.db.calendar import CalendarEventSearchResult
 from onyx.server.query_and_chat.placement import Placement
 from onyx.server.query_and_chat.session_loading import create_calendar_search_packets
@@ -21,6 +19,11 @@ from onyx.tools.models import ToolCallException
 from onyx.tools.tool_implementations.calendar.search_calendar_tool import (
     SearchCalendarTool,
 )
+from tests.unit.tools.payload_tool_harness import (
+    render_tool_call,
+    run_tool,
+    start_packet,
+)
 
 
 def _make_sqlite_session():
@@ -29,16 +32,13 @@ def _make_sqlite_session():
 
 
 def test_calendar_search_emit_start() -> None:
-    bus: Queue = Queue()
-    emitter = Emitter(bus)
     db_session = _make_sqlite_session()
     try:
-        tool = SearchCalendarTool(tool_id=1, db_session=db_session, emitter=emitter)
+        tool = SearchCalendarTool(tool_id=1, db_session=db_session)
         placement = Placement(turn_index=0, tab_index=0)
 
-        tool.emit_start(placement)
+        packet = start_packet(tool, placement)
 
-        _, packet = bus.get_nowait()
         assert isinstance(packet.obj, CalendarSearchToolStart)
         assert packet.placement.turn_index == placement.turn_index
         assert packet.placement.tab_index == placement.tab_index
@@ -55,11 +55,9 @@ def test_calendar_search_is_unavailable_when_tables_missing() -> None:
 
 
 def test_calendar_search_run_emits_delta() -> None:
-    bus: Queue = Queue()
-    emitter = Emitter(bus)
     db_session = _make_sqlite_session()
     try:
-        tool = SearchCalendarTool(tool_id=1, db_session=db_session, emitter=emitter)
+        tool = SearchCalendarTool(tool_id=1, db_session=db_session)
         placement = Placement(turn_index=0, tab_index=0)
 
         event = CalendarEventSearchResult(
@@ -86,52 +84,42 @@ def test_calendar_search_run_emits_delta() -> None:
         ) as mock_search:
             mock_search.return_value = ([event], 1)
 
-            result = tool.run(
-                placement=placement,
-                query="team sync",
-                page_num=0,
-                page_size=10,
-            )
+            result = run_tool(tool, query="team sync", page_num=0, page_size=10)
 
-        _, packet = bus.get_nowait()
+        start, packet, end = render_tool_call(tool, result, placement=placement)
+        assert isinstance(start.obj, CalendarSearchToolStart)
         assert isinstance(packet.obj, CalendarSearchToolDelta)
+        assert isinstance(end.obj, SectionEnd)
+        assert packet.placement == placement
         assert packet.obj.payload["status"] == "ok"
         assert packet.obj.payload["total_items"] == 1
-        assert '"status": "ok"' in result.llm_facing_response
+        assert '"status": "ok"' in result.text
     finally:
         db_session.close()
 
 
 def test_calendar_search_requires_at_least_one_filter() -> None:
-    bus: Queue = Queue()
-    emitter = Emitter(bus)
     db_session = _make_sqlite_session()
     try:
-        tool = SearchCalendarTool(tool_id=1, db_session=db_session, emitter=emitter)
+        tool = SearchCalendarTool(tool_id=1, db_session=db_session)
 
         with pytest.raises(ToolCallException, match="Missing filters"):
-            tool.run(placement=Placement(turn_index=0, tab_index=0))
+            run_tool(tool)
     finally:
         db_session.close()
 
 
 def test_calendar_search_rejects_invalid_user_context() -> None:
-    bus: Queue = Queue()
-    emitter = Emitter(bus)
     db_session = _make_sqlite_session()
     try:
         tool = SearchCalendarTool(
             tool_id=1,
             db_session=db_session,
-            emitter=emitter,
             user_id="not-a-uuid",
         )
 
         with pytest.raises(ToolCallException, match="Invalid user_id context"):
-            tool.run(
-                placement=Placement(turn_index=0, tab_index=0),
-                query="team sync",
-            )
+            run_tool(tool, query="team sync")
     finally:
         db_session.close()
 

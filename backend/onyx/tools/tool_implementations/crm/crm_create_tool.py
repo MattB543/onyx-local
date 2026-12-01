@@ -5,7 +5,7 @@ from typing import Any
 from sqlalchemy.orm import Session, sessionmaker
 from typing_extensions import override
 
-from onyx.chat.emitter import Emitter
+from onyx.agents.tools import ToolInvocation
 from onyx.configs.constants import FileOrigin
 from onyx.db.crm import (
     add_tag_to_contact,
@@ -22,22 +22,16 @@ from onyx.db.crm import (
 from onyx.db.enums import CrmContactSource, CrmOrganizationType
 from onyx.db.models import CrmTag
 from onyx.file_store.utils import save_file_from_url
-from onyx.llm.models import ToolDefinition
-from onyx.server.query_and_chat.placement import Placement
-from onyx.server.query_and_chat.streaming_models import (
-    CrmCreateToolDelta,
-    CrmCreateToolStart,
-    Packet,
-)
+from onyx.llm.models import ToolDefinition, ToolResult
 from onyx.tools.interface import Tool
-from onyx.tools.models import ToolCallException, ToolResponse
+from onyx.tools.models import ToolCallException, ToolContext
 from onyx.tools.tool_implementations.crm.models import (
     add_similar_principals,
-    crm_tool_response,
     is_crm_schema_available,
     parse_enum_maybe,
     parse_stage_maybe,
     parse_uuid_maybe,
+    payload_tool_result,
     serialize_contacts,
     serialize_organization,
     serialize_tag,
@@ -52,7 +46,9 @@ from onyx.tools.tool_implementations.crm.validation import (
     require_tags,
     resolve_owner_ids,
 )
-from onyx.tools.tool_implementations.error_delta import stream_tool_call_error
+from onyx.tools.tool_implementations.error_delta import (
+    mask_unexpected_tool_error,
+)
 from onyx.utils.logger import setup_logger
 
 logger = setup_logger()
@@ -105,7 +101,7 @@ def _not_applied_fields(data: dict[str, Any], applied: tuple[str, ...]) -> list[
     return sorted(key for key in data if key not in applied)
 
 
-class CrmCreateTool(Tool[None]):
+class CrmCreateTool(Tool):
     NAME = "crm_create"
     DISPLAY_NAME = "CRM Create"
     DESCRIPTION = (
@@ -119,10 +115,8 @@ class CrmCreateTool(Tool[None]):
         self,
         tool_id: int,
         db_session: Session,
-        emitter: Emitter,
         user_id: str | None,
     ) -> None:
-        super().__init__(emitter=emitter)
         self._id = tool_id
         self._user_id = user_id
         self._session_factory = sessionmaker(bind=db_session.get_bind())
@@ -351,9 +345,6 @@ class CrmCreateTool(Tool[None]):
                 "required": ["entity_type"],
             },
         )
-
-    def emit_start(self, placement: Placement) -> None:
-        self.emitter.emit(Packet(placement=placement, obj=CrmCreateToolStart()))
 
     def _parse_tag_ids(
         self, db_session: Session, data: dict[str, Any], field_name: str
@@ -621,16 +612,16 @@ class CrmCreateTool(Tool[None]):
             payload["note"] = "A tag with this name already exists; use its id."
         return payload
 
-    def run(
+    @override
+    def _run(
         self,
-        placement: Placement,
-        override_kwargs: None = None,  # noqa: ARG002
-        **llm_kwargs: Any,
-    ) -> ToolResponse:
-        with stream_tool_call_error(self.emitter, placement, CrmCreateToolDelta):
-            return self._run(placement, llm_kwargs)
+        invocation: ToolInvocation,
+        context: ToolContext,  # noqa: ARG002
+    ) -> ToolResult:
+        with mask_unexpected_tool_error(self.name):
+            return self._execute(dict(invocation.arguments))
 
-    def _run(self, placement: Placement, llm_kwargs: dict[str, Any]) -> ToolResponse:
+    def _execute(self, llm_kwargs: dict[str, Any]) -> ToolResult:
         reject_unknown_keys(
             llm_kwargs,
             ("entity_type", *CREATE_FIELDS_BY_ENTITY_TYPE),
@@ -673,4 +664,4 @@ class CrmCreateTool(Tool[None]):
             else:
                 payload = self._create_tag(db_session, data)
 
-        return crm_tool_response(self.emitter, placement, payload, CrmCreateToolDelta)
+        return payload_tool_result(payload)

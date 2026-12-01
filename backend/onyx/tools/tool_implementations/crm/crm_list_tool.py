@@ -7,7 +7,7 @@ from uuid import UUID
 from sqlalchemy.orm import Session, sessionmaker
 from typing_extensions import override
 
-from onyx.chat.emitter import Emitter
+from onyx.agents.tools import ToolInvocation
 from onyx.db.crm import (
     find_similar_principals,
     get_allowed_contact_stages,
@@ -19,23 +19,17 @@ from onyx.db.crm import (
     list_tags,
 )
 from onyx.db.enums import CrmInteractionType
-from onyx.llm.models import ToolDefinition
+from onyx.llm.models import ToolDefinition, ToolResult
 from onyx.server.features.crm.csv_utils import is_date_only
-from onyx.server.query_and_chat.placement import Placement
-from onyx.server.query_and_chat.streaming_models import (
-    CrmListToolDelta,
-    CrmListToolStart,
-    Packet,
-)
 from onyx.tools.interface import Tool
-from onyx.tools.models import ToolCallException, ToolResponse
+from onyx.tools.models import ToolCallException, ToolContext
 from onyx.tools.tool_implementations.crm.models import (
     REFER_BY_NAME_NOTE,
-    crm_tool_response,
     is_crm_schema_available,
     parse_datetime_maybe,
     parse_enum_maybe,
     parse_stage_maybe,
+    payload_tool_result,
     serialize_contacts,
     serialize_interactions,
     serialize_organization,
@@ -49,7 +43,9 @@ from onyx.tools.tool_implementations.crm.validation import (
     parse_uuid_list,
     reject_unknown_keys,
 )
-from onyx.tools.tool_implementations.error_delta import stream_tool_call_error
+from onyx.tools.tool_implementations.error_delta import (
+    mask_unexpected_tool_error,
+)
 
 PAGING_FIELDS = ("entity_type", "page_num", "page_size")
 TIMESTAMP_FILTERS = (
@@ -89,7 +85,7 @@ def _applies_to(filter_name: str) -> str:
     return f"Only for entity_type {' or '.join(repr(t) for t in entity_types)}."
 
 
-class CrmListTool(Tool[None]):
+class CrmListTool(Tool):
     NAME = "crm_list"
     DISPLAY_NAME = "CRM List"
     DESCRIPTION = (
@@ -104,9 +100,7 @@ class CrmListTool(Tool[None]):
         self,
         tool_id: int,
         db_session: Session,
-        emitter: Emitter,
     ) -> None:
-        super().__init__(emitter=emitter)
         self._id = tool_id
         self._session_factory = sessionmaker(bind=db_session.get_bind())
         self._stage_options = get_allowed_contact_stages(db_session)
@@ -254,9 +248,6 @@ class CrmListTool(Tool[None]):
             },
         )
 
-    def emit_start(self, placement: Placement) -> None:
-        self.emitter.emit(Packet(placement=placement, obj=CrmListToolStart()))
-
     def _validate_args(self, llm_kwargs: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         """Returns the entity type and the supplied arguments. A null argument
         counts as omitted."""
@@ -282,16 +273,16 @@ class CrmListTool(Tool[None]):
             )
         return entity_type, args
 
-    def run(
+    @override
+    def _run(
         self,
-        placement: Placement,
-        override_kwargs: None = None,  # noqa: ARG002
-        **llm_kwargs: Any,
-    ) -> ToolResponse:
-        with stream_tool_call_error(self.emitter, placement, CrmListToolDelta):
-            return self._run(placement, llm_kwargs)
+        invocation: ToolInvocation,
+        context: ToolContext,  # noqa: ARG002
+    ) -> ToolResult:
+        with mask_unexpected_tool_error(self.name):
+            return self._execute(dict(invocation.arguments))
 
-    def _run(self, placement: Placement, llm_kwargs: dict[str, Any]) -> ToolResponse:
+    def _execute(self, llm_kwargs: dict[str, Any]) -> ToolResult:
         entity_type, args = self._validate_args(llm_kwargs)
         page_num, page_size = parse_page(args, self.name)
 
@@ -307,7 +298,7 @@ class CrmListTool(Tool[None]):
             else:
                 payload = self._list_tags(db_session, args, page_num, page_size)
 
-        return crm_tool_response(self.emitter, placement, payload, CrmListToolDelta)
+        return payload_tool_result(payload)
 
     def _parse_datetime(self, args: dict[str, Any], field: str) -> datetime | None:
         raw = args.get(field)

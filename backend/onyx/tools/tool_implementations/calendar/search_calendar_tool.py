@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -11,28 +10,23 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 from typing_extensions import override
 
-from onyx.chat.emitter import Emitter
+from onyx.agents.tools import ToolInvocation
 from onyx.configs.constants import DocumentSource
 from onyx.db.calendar import search_calendar_events
 from onyx.db.models import Connector
-from onyx.llm.models import ToolDefinition
-from onyx.server.query_and_chat.placement import Placement
-from onyx.server.query_and_chat.streaming_models import (
-    CalendarSearchToolDelta,
-    CalendarSearchToolStart,
-    Packet,
-)
+from onyx.llm.models import ToolDefinition, ToolResult
 from onyx.tools.interface import Tool
-from onyx.tools.models import ToolCallException, ToolResponse
+from onyx.tools.models import ToolCallException, ToolContext
 from onyx.tools.tool_implementations.calendar.models import (
-    as_llm_json,
-    compact_tool_payload_for_model,
     is_calendar_search_schema_available,
     parse_datetime_maybe,
     parse_string_list_maybe,
     serialize_calendar_event,
 )
-from onyx.tools.tool_implementations.error_delta import stream_tool_call_error
+from onyx.tools.tool_implementations.error_delta import (
+    mask_unexpected_tool_error,
+)
+from onyx.tools.tool_implementations.payload_utils import payload_tool_result
 from onyx.utils.datetime_utils import parse_iso_datetime_in_tz
 from onyx.utils.logger import setup_logger
 
@@ -43,7 +37,7 @@ SORT_ORDER_OPTIONS = {"asc", "desc"}
 logger = setup_logger()
 
 
-class SearchCalendarTool(Tool[None]):
+class SearchCalendarTool(Tool):
     NAME = "search_calendar"
     DISPLAY_NAME = "Calendar Search"
     DESCRIPTION = (
@@ -56,10 +50,8 @@ class SearchCalendarTool(Tool[None]):
         self,
         tool_id: int,
         db_session: Session,
-        emitter: Emitter,
         user_id: str | None = None,
     ) -> None:
-        super().__init__(emitter=emitter)
         self._id = tool_id
         self._session_factory = sessionmaker(bind=db_session.get_bind())
         self._creator_id: UUID | None = None
@@ -205,9 +197,6 @@ class SearchCalendarTool(Tool[None]):
             },
         )
 
-    def emit_start(self, placement: Placement) -> None:
-        self.emitter.emit(Packet(placement=placement, obj=CalendarSearchToolStart()))
-
     @staticmethod
     def _parse_optional_string(value: Any, field_name: str) -> str | None:
         if value is None:
@@ -270,16 +259,16 @@ class SearchCalendarTool(Tool[None]):
             ]
         )
 
-    def run(
+    @override
+    def _run(
         self,
-        placement: Placement,
-        override_kwargs: None = None,  # noqa: ARG002
-        **llm_kwargs: Any,
-    ) -> ToolResponse:
-        with stream_tool_call_error(self.emitter, placement, CalendarSearchToolDelta):
-            return self._run(placement, llm_kwargs)
+        invocation: ToolInvocation,
+        context: ToolContext,  # noqa: ARG002
+    ) -> ToolResult:
+        with mask_unexpected_tool_error(self.name):
+            return self._execute(dict(invocation.arguments))
 
-    def _run(self, placement: Placement, llm_kwargs: dict[str, Any]) -> ToolResponse:
+    def _execute(self, llm_kwargs: dict[str, Any]) -> ToolResult:
         self._raise_if_invalid_user_context()
 
         query = self._parse_optional_string(llm_kwargs.get("query"), "query")
@@ -445,17 +434,4 @@ class SearchCalendarTool(Tool[None]):
             "results": [serialize_calendar_event(event) for event in search_results],
         }
 
-        compact_payload = compact_tool_payload_for_model(payload)
-        self.emitter.emit(
-            Packet(
-                placement=placement,
-                obj=CalendarSearchToolDelta(payload=compact_payload),
-            )
-        )
-
-        rich_response = json.dumps(payload, default=str)
-        llm_response = as_llm_json(compact_payload, already_compacted=True)
-        return ToolResponse(
-            rich_response=rich_response,
-            llm_facing_response=llm_response,
-        )
+        return payload_tool_result(payload)

@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from onyx.llm.models import ToolResult
+
 MAX_COMPACT_STRING_LENGTH = 1200
 MAX_COMPACT_ARRAY_ITEMS = 25
 MAX_COMPACT_OBJECT_KEYS = 40
@@ -47,3 +49,11 @@ def as_llm_json(payload: dict[str, Any], *, already_compacted: bool = False) -> 
         payload if already_compacted else compact_tool_payload_for_model(payload)
     )
     return json.dumps(compacted, default=str)
+
+
+def payload_tool_result(payload: dict[str, Any]) -> ToolResult:
+    """The result of a payload tool (CRM, Calendar Search): the compacted
+    payload as JSON. The model reads this text, and the chat renderer shows it
+    as the tool's result delta (see `error_delta.payload_from_tool_response`),
+    so the model and the UI see the same payload."""
+    return ToolResult(content=as_llm_json(payload))

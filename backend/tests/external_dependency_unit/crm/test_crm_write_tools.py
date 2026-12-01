@@ -4,7 +4,6 @@ changes, and fresh updated_at values in responses."""
 
 import json
 from datetime import datetime
-from queue import Queue
 from typing import Any
 from unittest.mock import patch
 from uuid import UUID, uuid4
@@ -15,7 +14,6 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
-from onyx.chat.emitter import Emitter
 from onyx.db.crm import replace_interaction_attendees
 from onyx.db.engine.sql_engine import get_session_with_current_tenant
 from onyx.db.enums import CrmAttendeeRole, CrmInteractionType
@@ -35,7 +33,6 @@ from onyx.server.features.crm.models import (
     CrmInteractionAttendeeInput,
     CrmInteractionCreateRequest,
 )
-from onyx.server.query_and_chat.placement import Placement
 from onyx.tools.models import ToolCallException
 from onyx.tools.tool_implementations.crm.attendee_resolution import resolve_attendees
 from onyx.tools.tool_implementations.crm.crm_create_tool import CrmCreateTool
@@ -47,19 +44,17 @@ from onyx.tools.tool_implementations.crm.crm_search_tool import CrmSearchTool
 from onyx.tools.tool_implementations.crm.crm_update_tool import CrmUpdateTool
 from onyx.tools.tool_implementations.crm.validation import crm_write_errors
 from tests.external_dependency_unit.crm.conftest import CrmRecords, stamp
-
-PLACEMENT = Placement(turn_index=0, tab_index=0)
+from tests.unit.tools.payload_tool_harness import run_tool
 
 
 class CrmTools:
     def __init__(self, db_session: Session, user: User) -> None:
-        emitter = Emitter(Queue())
         user_id = str(user.id)
         self.user = user
-        self.create = CrmCreateTool(1, db_session, emitter, user_id)
-        self.update = CrmUpdateTool(2, db_session, emitter, user_id)
-        self.log = CrmLogInteractionTool(3, db_session, emitter, user_id)
-        self.get = CrmGetTool(4, db_session, emitter)
+        self.create = CrmCreateTool(1, db_session, user_id)
+        self.update = CrmUpdateTool(2, db_session, user_id)
+        self.log = CrmLogInteractionTool(3, db_session, user_id)
+        self.get = CrmGetTool(4, db_session)
 
 
 @pytest.fixture
@@ -68,12 +63,14 @@ def tools(db_session: Session, crm: CrmRecords) -> CrmTools:
 
 
 def call(tool: Any, **kwargs: Any) -> dict[str, Any]:
-    return json.loads(tool.run(placement=PLACEMENT, **kwargs).rich_response)
+    # The full payload is no longer stored separately: the result text is the
+    # compacted payload, which the model reads and the UI shows.
+    return json.loads(run_tool(tool, **kwargs).text)
 
 
 def call_error(tool: Any, **kwargs: Any) -> str:
     with pytest.raises(ToolCallException) as exc_info:
-        tool.run(placement=PLACEMENT, **kwargs)
+        run_tool(tool, **kwargs)
     return exc_info.value.llm_facing_message
 
 
@@ -650,6 +647,6 @@ def test_attendee_replacement_locks_the_interaction(
 
 
 def test_search_rejects_unknown_arguments(db_session: Session) -> None:
-    search = CrmSearchTool(5, db_session, Emitter(Queue()))
+    search = CrmSearchTool(5, db_session)
     message = call_error(search, query="Acme", entity_type="contact")
     assert "entity_type" in message

@@ -7,7 +7,7 @@ from uuid import UUID
 from sqlalchemy.orm import Session, sessionmaker
 from typing_extensions import override
 
-from onyx.chat.emitter import Emitter
+from onyx.agents.tools import ToolInvocation
 from onyx.db.crm import (
     create_interaction,
     get_contact_by_id,
@@ -15,29 +15,25 @@ from onyx.db.crm import (
     replace_interaction_attendees,
 )
 from onyx.db.enums import CrmAttendeeRole, CrmInteractionType
-from onyx.llm.models import ToolDefinition
-from onyx.server.query_and_chat.placement import Placement
-from onyx.server.query_and_chat.streaming_models import (
-    CrmLogInteractionToolDelta,
-    CrmLogInteractionToolStart,
-    Packet,
-)
+from onyx.llm.models import ToolDefinition, ToolResult
 from onyx.tools.interface import Tool
-from onyx.tools.models import ToolCallException, ToolResponse
+from onyx.tools.models import ToolCallException, ToolContext
 from onyx.tools.tool_implementations.crm.attendee_resolution import resolve_attendees
 from onyx.tools.tool_implementations.crm.models import (
-    crm_tool_response,
     is_crm_schema_available,
     parse_datetime_maybe,
     parse_enum_maybe,
     parse_uuid_maybe,
+    payload_tool_result,
     serialize_interactions,
 )
 from onyx.tools.tool_implementations.crm.validation import (
     crm_write_errors,
     reject_unknown_keys,
 )
-from onyx.tools.tool_implementations.error_delta import stream_tool_call_error
+from onyx.tools.tool_implementations.error_delta import (
+    mask_unexpected_tool_error,
+)
 
 ATTENDEES_NOT_PROVIDED = object()
 # 'type' and 'primary_contact_id' are accepted aliases, not in the schema.
@@ -68,7 +64,7 @@ def _unresolved_attendee_warning(item: dict[str, Any]) -> str:
     return warning
 
 
-class CrmLogInteractionTool(Tool[None]):
+class CrmLogInteractionTool(Tool):
     NAME = "crm_log_interaction"
     DISPLAY_NAME = "CRM Log Interaction"
     DESCRIPTION = (
@@ -82,10 +78,8 @@ class CrmLogInteractionTool(Tool[None]):
         self,
         tool_id: int,
         db_session: Session,
-        emitter: Emitter,
         user_id: str | None,
     ) -> None:
-        super().__init__(emitter=emitter)
         self._id = tool_id
         self._user_id = user_id
         self._session_factory = sessionmaker(bind=db_session.get_bind())
@@ -184,21 +178,16 @@ class CrmLogInteractionTool(Tool[None]):
             },
         )
 
-    def emit_start(self, placement: Placement) -> None:
-        self.emitter.emit(Packet(placement=placement, obj=CrmLogInteractionToolStart()))
-
-    def run(
+    @override
+    def _run(
         self,
-        placement: Placement,
-        override_kwargs: None = None,  # noqa: ARG002
-        **llm_kwargs: Any,
-    ) -> ToolResponse:
-        with stream_tool_call_error(
-            self.emitter, placement, CrmLogInteractionToolDelta
-        ):
-            return self._run(placement, llm_kwargs)
+        invocation: ToolInvocation,
+        context: ToolContext,  # noqa: ARG002
+    ) -> ToolResult:
+        with mask_unexpected_tool_error(self.name):
+            return self._execute(dict(invocation.arguments))
 
-    def _run(self, placement: Placement, llm_kwargs: dict[str, Any]) -> ToolResponse:
+    def _execute(self, llm_kwargs: dict[str, Any]) -> ToolResult:
         reject_unknown_keys(
             llm_kwargs, LOG_INTERACTION_FIELDS, "crm_log_interaction arguments"
         )
@@ -322,6 +311,4 @@ class CrmLogInteractionTool(Tool[None]):
                     _unresolved_attendee_warning(item) for item in unresolved_attendees
                 ]
 
-        return crm_tool_response(
-            self.emitter, placement, payload, CrmLogInteractionToolDelta
-        )
+        return payload_tool_result(payload)

@@ -7,7 +7,7 @@ from uuid import UUID
 from sqlalchemy.orm import Session, sessionmaker
 from typing_extensions import override
 
-from onyx.chat.emitter import Emitter
+from onyx.agents.tools import ToolInvocation
 from onyx.configs.constants import FileOrigin
 from onyx.db.crm import (
     add_tag_to_contact,
@@ -33,24 +33,18 @@ from onyx.db.enums import (
 )
 from onyx.db.models import CrmContact, CrmOrganization, CrmTag
 from onyx.file_store.utils import save_file_from_url
-from onyx.llm.models import ToolDefinition
-from onyx.server.query_and_chat.placement import Placement
-from onyx.server.query_and_chat.streaming_models import (
-    CrmUpdateToolDelta,
-    CrmUpdateToolStart,
-    Packet,
-)
+from onyx.llm.models import ToolDefinition, ToolResult
 from onyx.tools.interface import Tool
-from onyx.tools.models import ToolCallException, ToolResponse
+from onyx.tools.models import ToolCallException, ToolContext
 from onyx.tools.tool_implementations.crm.attendee_resolution import resolve_attendees
 from onyx.tools.tool_implementations.crm.models import (
     add_similar_principals,
-    crm_tool_response,
     is_crm_schema_available,
     parse_datetime_maybe,
     parse_enum_maybe,
     parse_stage_maybe,
     parse_uuid_maybe,
+    payload_tool_result,
     serialize_contacts,
     serialize_interactions,
     serialize_organization,
@@ -64,7 +58,9 @@ from onyx.tools.tool_implementations.crm.validation import (
     require_tags,
     resolve_owner_ids,
 )
-from onyx.tools.tool_implementations.error_delta import stream_tool_call_error
+from onyx.tools.tool_implementations.error_delta import (
+    mask_unexpected_tool_error,
+)
 from onyx.utils.logger import setup_logger
 
 logger = setup_logger()
@@ -123,7 +119,7 @@ def _tag_refs(tags: list[CrmTag]) -> list[dict[str, str]]:
     return [{"id": str(tag.id), "name": tag.name} for tag in tags]
 
 
-class CrmUpdateTool(Tool[None]):
+class CrmUpdateTool(Tool):
     NAME = "crm_update"
     DISPLAY_NAME = "CRM Update"
     DESCRIPTION = (
@@ -136,10 +132,8 @@ class CrmUpdateTool(Tool[None]):
         self,
         tool_id: int,
         db_session: Session,
-        emitter: Emitter,
         user_id: str | None = None,
     ) -> None:
-        super().__init__(emitter=emitter)
         self._id = tool_id
         self._user_id = user_id
         self._session_factory = sessionmaker(bind=db_session.get_bind())
@@ -323,9 +317,6 @@ class CrmUpdateTool(Tool[None]):
                 "required": ["entity_type", "entity_id", "updates"],
             },
         )
-
-    def emit_start(self, placement: Placement) -> None:
-        self.emitter.emit(Packet(placement=placement, obj=CrmUpdateToolStart()))
 
     def _download_profile_picture(self, url: str) -> str:
         try:
@@ -742,16 +733,16 @@ class CrmUpdateTool(Tool[None]):
             payload["attendee_resolution"] = attendee_resolution_details
         return payload
 
-    def run(
+    @override
+    def _run(
         self,
-        placement: Placement,
-        override_kwargs: None = None,  # noqa: ARG002
-        **llm_kwargs: Any,
-    ) -> ToolResponse:
-        with stream_tool_call_error(self.emitter, placement, CrmUpdateToolDelta):
-            return self._run(placement, llm_kwargs)
+        invocation: ToolInvocation,
+        context: ToolContext,  # noqa: ARG002
+    ) -> ToolResult:
+        with mask_unexpected_tool_error(self.name):
+            return self._execute(dict(invocation.arguments))
 
-    def _run(self, placement: Placement, llm_kwargs: dict[str, Any]) -> ToolResponse:
+    def _execute(self, llm_kwargs: dict[str, Any]) -> ToolResult:
         reject_unknown_keys(llm_kwargs, TOP_LEVEL_FIELDS, "crm_update arguments")
 
         entity_type = parse_entity_type(
@@ -793,4 +784,4 @@ class CrmUpdateTool(Tool[None]):
             else:
                 payload = self._update_interaction(db_session, entity_id, updates)
 
-        return crm_tool_response(self.emitter, placement, payload, CrmUpdateToolDelta)
+        return payload_tool_result(payload)

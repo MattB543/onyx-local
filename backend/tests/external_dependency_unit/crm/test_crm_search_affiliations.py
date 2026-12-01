@@ -3,19 +3,17 @@ principal (with the linked official's name), loaded in one batch, with empty
 values and the rank left out."""
 
 import json
-from queue import Queue
 from typing import Any
 from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
-from onyx.chat.emitter import Emitter
 from onyx.db.crm import CrmContactAffiliation, get_contact_affiliations
-from onyx.server.query_and_chat.placement import Placement
+from onyx.server.query_and_chat.streaming_models import CrmSearchToolDelta
 from onyx.tools.tool_implementations.crm.crm_search_tool import CrmSearchTool
 from tests.external_dependency_unit.crm.conftest import CrmRecords
+from tests.unit.tools.payload_tool_harness import result_packet, run_tool
 
-PLACEMENT = Placement(turn_index=0, tab_index=0)
 AFFILIATION_KEYS = {
     "title",
     "organization_name",
@@ -86,10 +84,14 @@ def test_search_contacts_include_affiliation_without_rank(
     bare = crm.contact(first_name=token, last_name="Bare", title="  ")
     interaction = crm.interaction(title=f"Meeting {token}")
 
-    tool = CrmSearchTool(1, db_session, Emitter(Queue()))
-    response = tool.run(placement=PLACEMENT, query=token)
-    model_view: dict[str, Any] = json.loads(response.llm_facing_response)
-    stored: dict[str, Any] = json.loads(str(response.rich_response))
+    tool = CrmSearchTool(1, db_session)
+    response = run_tool(tool, query=token)
+    model_view: dict[str, Any] = json.loads(response.text)
+    # The full payload is no longer stored separately: the UI shows, and the
+    # chat saves, the payload that the renderer reads from the result text.
+    shown_packet = result_packet(tool, response).obj
+    assert isinstance(shown_packet, CrmSearchToolDelta)
+    stored: dict[str, Any] = shown_packet.payload
 
     by_id = {row["entity_id"]: row for row in model_view["results"]}
     assert set(by_id) == {str(staffer.id), str(bare.id), str(interaction.id)}

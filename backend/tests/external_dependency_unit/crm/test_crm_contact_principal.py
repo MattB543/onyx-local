@@ -3,13 +3,11 @@ principal filter, the distinct-principal list, the CRM-wide search, and the
 CRM tools."""
 
 import json
-from queue import Queue
 from typing import Any
 from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
-from onyx.chat.emitter import Emitter
 from onyx.db.crm import (
     find_similar_principals,
     list_contact_principals,
@@ -17,17 +15,17 @@ from onyx.db.crm import (
     search_crm_entities,
 )
 from onyx.db.models import CrmContact
-from onyx.server.query_and_chat.placement import Placement
 from onyx.tools.tool_implementations.crm.crm_create_tool import CrmCreateTool
 from onyx.tools.tool_implementations.crm.crm_list_tool import CrmListTool
 from onyx.tools.tool_implementations.crm.crm_update_tool import CrmUpdateTool
 from tests.external_dependency_unit.crm.conftest import CrmRecords
-
-PLACEMENT = Placement(turn_index=0, tab_index=0)
+from tests.unit.tools.payload_tool_harness import run_tool
 
 
 def call(tool: Any, **kwargs: Any) -> dict[str, Any]:
-    return json.loads(tool.run(placement=PLACEMENT, **kwargs).rich_response)
+    # The full payload is no longer stored separately: the result text is the
+    # compacted payload, which the model reads and the UI shows.
+    return json.loads(run_tool(tool, **kwargs).text)
 
 
 def unique_surname() -> str:
@@ -104,7 +102,7 @@ def test_crm_list_filters_by_principal_and_suggests_spellings(
     surname = unique_surname()
     staffer = crm.contact(principal=f"Sara {surname}")
     crm.contact(principal=f"Todd {unique_surname()}")
-    tool = CrmListTool(1, db_session, Emitter(Queue()))
+    tool = CrmListTool(1, db_session)
 
     result = call(tool, entity_type="contact", principal=f"SARA {surname} ")
     assert result["total_items"] == 1
@@ -124,9 +122,8 @@ def test_crm_write_tools_flag_similar_principal(
     surname = unique_surname()
     crm.contact(principal=f"Sara {surname}")
     user_id = str(crm.user().id)
-    emitter = Emitter(Queue())
-    create = CrmCreateTool(1, db_session, emitter, user_id)
-    update = CrmUpdateTool(2, db_session, emitter, user_id)
+    create = CrmCreateTool(1, db_session, user_id)
+    update = CrmUpdateTool(2, db_session, user_id)
 
     created = call(
         create,

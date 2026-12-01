@@ -7,33 +7,29 @@ from uuid import UUID
 from sqlalchemy.orm import Session, sessionmaker
 from typing_extensions import override
 
-from onyx.chat.emitter import Emitter
+from onyx.agents.tools import ToolInvocation
 from onyx.db.crm import (
     CrmContactAffiliation,
     CrmSearchResult,
     get_contact_affiliations,
     search_crm_entities,
 )
-from onyx.llm.models import ToolDefinition
-from onyx.server.query_and_chat.placement import Placement
-from onyx.server.query_and_chat.streaming_models import (
-    CrmSearchToolDelta,
-    CrmSearchToolStart,
-    Packet,
-)
+from onyx.llm.models import ToolDefinition, ToolResult
 from onyx.tools.interface import Tool
-from onyx.tools.models import ToolCallException, ToolResponse
+from onyx.tools.models import ToolCallException, ToolContext
 from onyx.tools.tool_implementations.crm.models import (
     REFER_BY_NAME_NOTE,
-    crm_tool_response,
     is_crm_schema_available,
+    payload_tool_result,
 )
 from onyx.tools.tool_implementations.crm.validation import (
     MAX_PAGE_SIZE,
     parse_page,
     reject_unknown_keys,
 )
-from onyx.tools.tool_implementations.error_delta import stream_tool_call_error
+from onyx.tools.tool_implementations.error_delta import (
+    mask_unexpected_tool_error,
+)
 
 CRM_SEARCH_ENTITY_TYPES = {"contact", "organization", "interaction", "tag"}
 
@@ -71,7 +67,7 @@ def _serialize_result(
     return item
 
 
-class CrmSearchTool(Tool[None]):
+class CrmSearchTool(Tool):
     NAME = "crm_search"
     DISPLAY_NAME = "CRM Search"
     DESCRIPTION = (
@@ -89,9 +85,7 @@ class CrmSearchTool(Tool[None]):
         self,
         tool_id: int,
         db_session: Session,
-        emitter: Emitter,
     ) -> None:
-        super().__init__(emitter=emitter)
         self._id = tool_id
         self._session_factory = sessionmaker(bind=db_session.get_bind())
 
@@ -151,19 +145,16 @@ class CrmSearchTool(Tool[None]):
             },
         )
 
-    def emit_start(self, placement: Placement) -> None:
-        self.emitter.emit(Packet(placement=placement, obj=CrmSearchToolStart()))
-
-    def run(
+    @override
+    def _run(
         self,
-        placement: Placement,
-        override_kwargs: None = None,  # noqa: ARG002
-        **llm_kwargs: Any,
-    ) -> ToolResponse:
-        with stream_tool_call_error(self.emitter, placement, CrmSearchToolDelta):
-            return self._run(placement, llm_kwargs)
+        invocation: ToolInvocation,
+        context: ToolContext,  # noqa: ARG002
+    ) -> ToolResult:
+        with mask_unexpected_tool_error(self.name):
+            return self._execute(dict(invocation.arguments))
 
-    def _run(self, placement: Placement, llm_kwargs: dict[str, Any]) -> ToolResponse:
+    def _execute(self, llm_kwargs: dict[str, Any]) -> ToolResult:
         reject_unknown_keys(
             llm_kwargs,
             ("query", "entity_types", "page_num", "page_size"),
@@ -235,4 +226,4 @@ class CrmSearchTool(Tool[None]):
             ],
         }
 
-        return crm_tool_response(self.emitter, placement, payload, CrmSearchToolDelta)
+        return payload_tool_result(payload)

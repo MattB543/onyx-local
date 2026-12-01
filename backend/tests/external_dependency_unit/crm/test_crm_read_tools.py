@@ -4,34 +4,30 @@ filters, full pagination, and display names."""
 
 import json
 from datetime import datetime, timezone
-from queue import Queue
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.orm import Session
 
-from onyx.chat.emitter import Emitter
 from onyx.db.crm import list_interactions
 from onyx.db.enums import CrmInteractionType
 from onyx.db.models import CrmContactOwner
-from onyx.server.query_and_chat.placement import Placement
 from onyx.tools.models import ToolCallException
 from onyx.tools.tool_implementations.crm.crm_get_tool import CrmGetTool
 from onyx.tools.tool_implementations.crm.crm_list_tool import CrmListTool
 from onyx.tools.tool_implementations.crm.crm_search_tool import CrmSearchTool
 from tests.external_dependency_unit.crm.conftest import CrmRecords
+from tests.unit.tools.payload_tool_harness import run_tool
 
-PLACEMENT = Placement(turn_index=0, tab_index=0)
 SAME_TIME = datetime(2026, 1, 15, 12, 0, tzinfo=timezone.utc)
 
 
 class ReadTools:
     def __init__(self, db_session: Session) -> None:
-        emitter = Emitter(Queue())
-        self.list = CrmListTool(1, db_session, emitter)
-        self.get = CrmGetTool(2, db_session, emitter)
-        self.search = CrmSearchTool(3, db_session, emitter)
+        self.list = CrmListTool(1, db_session)
+        self.get = CrmGetTool(2, db_session)
+        self.search = CrmSearchTool(3, db_session)
 
 
 @pytest.fixture
@@ -40,17 +36,19 @@ def tools(db_session: Session) -> ReadTools:
 
 
 def call(tool: Any, **kwargs: Any) -> dict[str, Any]:
-    return json.loads(tool.run(placement=PLACEMENT, **kwargs).rich_response)
+    # The full payload is no longer stored separately: the result text is the
+    # compacted payload, which the model reads and the UI shows.
+    return json.loads(run_tool(tool, **kwargs).text)
 
 
 def call_model_view(tool: Any, **kwargs: Any) -> dict[str, Any]:
     """The compacted response the model actually sees."""
-    return json.loads(tool.run(placement=PLACEMENT, **kwargs).llm_facing_response)
+    return call(tool, **kwargs)
 
 
 def call_error(tool: Any, **kwargs: Any) -> str:
     with pytest.raises(ToolCallException) as exc_info:
-        tool.run(placement=PLACEMENT, **kwargs)
+        run_tool(tool, **kwargs)
     return exc_info.value.llm_facing_message
 
 

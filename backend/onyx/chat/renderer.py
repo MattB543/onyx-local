@@ -48,6 +48,10 @@ from onyx.tools.models import (
     ToolExecutionException,
 )
 from onyx.tools.tool_implementations.custom.openapi_parsing import REQUEST_BODY
+from onyx.tools.tool_implementations.error_delta import (
+    PAYLOAD_TOOL_PACKETS,
+    payload_from_tool_response,
+)
 from onyx.tools.tool_implementations.file_reader.file_reader_tool import FileReaderTool
 from onyx.tools.tool_implementations.images.image_generation_tool import (
     ImageGenerationTool,
@@ -512,6 +516,9 @@ class ToolRenderer:
                         repo=_STRING.validate_python(args.get("github_repo", "")),
                     )
                 ]
+            elif name in PAYLOAD_TOOL_PACKETS:
+                # Fork: the CRM and Calendar Search tools have their own packets.
+                objects = [PAYLOAD_TOOL_PACKETS[name][0]()]
         except ValidationError:
             objects = []
             logger.debug(
@@ -718,6 +725,17 @@ class ToolRenderer:
                 packets.Packet(
                     placement=self.placement,
                     obj=packets.CodingAgentFinal(answer=result.details.answer),
+                )
+            )
+        elif result is not None and self.call.name in PAYLOAD_TOOL_PACKETS:
+            # Fork: a CRM or Calendar Search result shows as the tool's own
+            # delta. A failed call shows its error there too, not an empty tool.
+            output.append(
+                packets.Packet(
+                    placement=self.placement,
+                    obj=PAYLOAD_TOOL_PACKETS[self.call.name][1](
+                        payload=payload_from_tool_response(result.text, result.is_error)
+                    ),
                 )
             )
         elif result is not None:

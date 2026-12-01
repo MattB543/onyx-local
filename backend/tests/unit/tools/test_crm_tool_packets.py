@@ -1,6 +1,5 @@
 """Tests for CRM tool streaming packet emissions and session replay helpers."""
 
-from queue import Queue
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
@@ -9,7 +8,6 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from onyx.chat.emitter import Emitter
 from onyx.configs.constants import FileOrigin
 from onyx.db.enums import CrmAttendeeRole, CrmInteractionType
 from onyx.db.models import CrmContact, CrmInteraction
@@ -47,40 +45,16 @@ from onyx.tools.tool_implementations.crm.crm_log_interaction_tool import (
 from onyx.tools.tool_implementations.crm.crm_search_tool import CrmSearchTool
 from onyx.tools.tool_implementations.crm.crm_update_tool import CrmUpdateTool
 from onyx.tools.tool_implementations.crm.models import serialize_contact
+from tests.unit.tools.payload_tool_harness import (
+    result_packet,
+    run_tool,
+    start_packet,
+)
 
 
-def _parameters(tool: Tool[Any]) -> dict[str, Any]:
+def _parameters(tool: Tool) -> dict[str, Any]:
     """The tool's JSON-schema parameters, loosely typed for indexing."""
     return cast(dict[str, Any], tool.tool_definition().parameters)
-
-
-class _TestBus:
-    """Unwraps ``(model_idx, packet)`` tuples from the Emitter merge queue.
-
-    Upstream #9803 (merge-queue) changed Emitter to put tuples on the queue;
-    our tests want to read the original Packet directly.
-    """
-
-    def __init__(self, queue: Queue) -> None:
-        self._queue = queue
-
-    def get_nowait(self) -> Any:
-        item = self._queue.get_nowait()
-        if isinstance(item, tuple) and len(item) == 2:
-            return item[1]
-        return item
-
-
-class _TestEmitter(Emitter):
-    def __init__(self) -> None:
-        queue: Queue = Queue()
-        super().__init__(queue)
-        self.bus: _TestBus = _TestBus(queue)
-
-
-@pytest.fixture
-def emitter() -> Emitter:
-    return _TestEmitter()
 
 
 @pytest.fixture
@@ -123,56 +97,40 @@ def placement() -> Placement:
 
 
 class TestCrmToolEmitStart:
-    def test_crm_search_emit_start(
-        self, emitter: Emitter, db_session, placement: Placement
-    ) -> None:
-        tool = CrmSearchTool(tool_id=1, db_session=db_session, emitter=emitter)
-        tool.emit_start(placement)
-
-        packet = emitter.bus.get_nowait()
+    def test_crm_search_emit_start(self, db_session, placement: Placement) -> None:
+        tool = CrmSearchTool(tool_id=1, db_session=db_session)
+        packet = start_packet(tool, placement)
         assert isinstance(packet.obj, CrmSearchToolStart)
         assert packet.placement.turn_index == placement.turn_index
         assert packet.placement.tab_index == placement.tab_index
 
-    def test_crm_create_emit_start(
-        self, emitter: Emitter, db_session, placement: Placement
-    ) -> None:
+    def test_crm_create_emit_start(self, db_session, placement: Placement) -> None:
         tool = CrmCreateTool(
             tool_id=2,
             db_session=db_session,
-            emitter=emitter,
             user_id=str(uuid4()),
         )
-        tool.emit_start(placement)
-
-        packet = emitter.bus.get_nowait()
+        packet = start_packet(tool, placement)
         assert isinstance(packet.obj, CrmCreateToolStart)
         assert packet.placement.turn_index == placement.turn_index
         assert packet.placement.tab_index == placement.tab_index
 
-    def test_crm_update_emit_start(
-        self, emitter: Emitter, db_session, placement: Placement
-    ) -> None:
-        tool = CrmUpdateTool(tool_id=3, db_session=db_session, emitter=emitter)
-        tool.emit_start(placement)
-
-        packet = emitter.bus.get_nowait()
+    def test_crm_update_emit_start(self, db_session, placement: Placement) -> None:
+        tool = CrmUpdateTool(tool_id=3, db_session=db_session)
+        packet = start_packet(tool, placement)
         assert isinstance(packet.obj, CrmUpdateToolStart)
         assert packet.placement.turn_index == placement.turn_index
         assert packet.placement.tab_index == placement.tab_index
 
     def test_crm_log_interaction_emit_start(
-        self, emitter: Emitter, db_session, placement: Placement
+        self, db_session, placement: Placement
     ) -> None:
         tool = CrmLogInteractionTool(
             tool_id=4,
             db_session=db_session,
-            emitter=emitter,
             user_id=str(uuid4()),
         )
-        tool.emit_start(placement)
-
-        packet = emitter.bus.get_nowait()
+        packet = start_packet(tool, placement)
         assert isinstance(packet.obj, CrmLogInteractionToolStart)
         assert packet.placement.turn_index == placement.turn_index
         assert packet.placement.tab_index == placement.tab_index
@@ -188,39 +146,34 @@ class TestCrmToolRun:
     ) -> None:
         assert tool_cls.is_available(db_session) is False
 
-    def test_crm_search_run_emits_delta(
-        self, emitter: Emitter, db_session, placement: Placement
-    ) -> None:
-        tool = CrmSearchTool(tool_id=1, db_session=db_session, emitter=emitter)
+    def test_crm_search_run_emits_delta(self, db_session, placement: Placement) -> None:
+        tool = CrmSearchTool(tool_id=1, db_session=db_session)
 
         with patch(
             "onyx.tools.tool_implementations.crm.crm_search_tool.search_crm_entities"
         ) as mock_search:
             mock_search.return_value = ([], 0)
 
-            result = tool.run(
-                placement=placement,
+            result = run_tool(
+                tool,
                 query="acme",
                 entity_types=["contact"],
                 page_num=0,
                 page_size=10,
             )
 
-        packet = emitter.bus.get_nowait()
+        packet = result_packet(tool, result, placement)
         assert isinstance(packet.obj, CrmSearchToolDelta)
         assert packet.obj.payload["status"] == "ok"
-        assert '"status": "ok"' in result.llm_facing_response
+        assert '"status": "ok"' in result.text
 
     def test_crm_search_is_marked_citeable(self) -> None:
         assert CrmSearchTool.NAME in CITEABLE_TOOLS_NAMES
 
-    def test_crm_create_run_emits_delta(
-        self, emitter: Emitter, db_session, placement: Placement
-    ) -> None:
+    def test_crm_create_run_emits_delta(self, db_session, placement: Placement) -> None:
         tool = CrmCreateTool(
             tool_id=2,
             db_session=db_session,
-            emitter=emitter,
             user_id=str(uuid4()),
         )
 
@@ -231,24 +184,23 @@ class TestCrmToolRun:
                 "contact": {"id": str(uuid4()), "first_name": "Alice"},
             }
 
-            result = tool.run(
-                placement=placement,
+            result = run_tool(
+                tool,
                 entity_type="contact",
                 contact={"first_name": "Alice"},
             )
 
-        packet = emitter.bus.get_nowait()
+        packet = result_packet(tool, result, placement)
         assert isinstance(packet.obj, CrmCreateToolDelta)
         assert packet.obj.payload["status"] == "created"
-        assert '"entity_type": "contact"' in result.llm_facing_response
+        assert '"entity_type": "contact"' in result.text
 
     def test_crm_create_tool_definition_exposes_profile_picture_url(
-        self, emitter: Emitter, db_session
+        self, db_session
     ) -> None:
         tool = CrmCreateTool(
             tool_id=2,
             db_session=db_session,
-            emitter=emitter,
             user_id=str(uuid4()),
         )
 
@@ -257,12 +209,11 @@ class TestCrmToolRun:
         assert "profile_picture_url" in contact_properties
 
     def test_crm_create_tool_definition_exposes_category_enum_and_new_fields(
-        self, emitter: Emitter, db_session
+        self, db_session
     ) -> None:
         tool = CrmCreateTool(
             tool_id=2,
             db_session=db_session,
-            emitter=emitter,
             user_id=str(uuid4()),
         )
 
@@ -274,7 +225,7 @@ class TestCrmToolRun:
         assert "principal" in contact_properties
 
     def test_crm_create_tool_definition_category_falls_back_to_string_when_empty(
-        self, emitter: Emitter, db_session, monkeypatch: pytest.MonkeyPatch
+        self, db_session, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
             "onyx.tools.tool_implementations.crm.crm_create_tool.get_contact_category_options",
@@ -283,7 +234,6 @@ class TestCrmToolRun:
         tool = CrmCreateTool(
             tool_id=2,
             db_session=db_session,
-            emitter=emitter,
             user_id=str(uuid4()),
         )
 
@@ -294,13 +244,10 @@ class TestCrmToolRun:
         assert "enum" not in category_schema
         assert category_schema["type"] == "string"
 
-    def test_crm_create_contact_passes_new_fields_through(
-        self, emitter: Emitter, db_session
-    ) -> None:
+    def test_crm_create_contact_passes_new_fields_through(self, db_session) -> None:
         tool = CrmCreateTool(
             tool_id=2,
             db_session=db_session,
-            emitter=emitter,
             user_id=str(uuid4()),
         )
         contact = CrmContact(first_name="Alice", status="lead")
@@ -338,10 +285,8 @@ class TestCrmToolRun:
         assert kwargs["us_state"] == "CA"
         assert kwargs["principal"] == "Sen. Smith"
 
-    def test_crm_update_rejects_invalid_category(
-        self, emitter: Emitter, db_session
-    ) -> None:
-        tool = CrmUpdateTool(tool_id=3, db_session=db_session, emitter=emitter)
+    def test_crm_update_rejects_invalid_category(self, db_session) -> None:
+        tool = CrmUpdateTool(tool_id=3, db_session=db_session)
 
         with pytest.raises(ToolCallException) as exc:
             tool._normalize_contact_updates({"category": "NotACategory"})
@@ -349,10 +294,8 @@ class TestCrmToolRun:
         for option in DEFAULT_CATEGORY_OPTIONS:
             assert option in exc.value.llm_facing_message
 
-    def test_crm_update_accepts_valid_category_and_new_fields(
-        self, emitter: Emitter, db_session
-    ) -> None:
-        tool = CrmUpdateTool(tool_id=3, db_session=db_session, emitter=emitter)
+    def test_crm_update_accepts_valid_category_and_new_fields(self, db_session) -> None:
+        tool = CrmUpdateTool(tool_id=3, db_session=db_session)
 
         updates = tool._normalize_contact_updates(
             {
@@ -369,12 +312,11 @@ class TestCrmToolRun:
         assert updates["principal"] == "Rep. Doe"
 
     def test_crm_create_tool_definition_does_not_require_first_name(
-        self, emitter: Emitter, db_session
+        self, db_session
     ) -> None:
         tool = CrmCreateTool(
             tool_id=2,
             db_session=db_session,
-            emitter=emitter,
             user_id=str(uuid4()),
         )
 
@@ -382,13 +324,10 @@ class TestCrmToolRun:
 
         assert "first_name" not in contact_schema.get("required", [])
 
-    def test_crm_create_contact_last_name_only_succeeds(
-        self, emitter: Emitter, db_session
-    ) -> None:
+    def test_crm_create_contact_last_name_only_succeeds(self, db_session) -> None:
         tool = CrmCreateTool(
             tool_id=2,
             db_session=db_session,
-            emitter=emitter,
             user_id=str(uuid4()),
         )
         contact = CrmContact(first_name=None, last_name="Smith", status="lead")
@@ -416,13 +355,10 @@ class TestCrmToolRun:
 
         assert payload["status"] == "created"
 
-    def test_crm_create_contact_rejects_no_names(
-        self, emitter: Emitter, db_session
-    ) -> None:
+    def test_crm_create_contact_rejects_no_names(self, db_session) -> None:
         tool = CrmCreateTool(
             tool_id=2,
             db_session=db_session,
-            emitter=emitter,
             user_id=str(uuid4()),
         )
 
@@ -435,12 +371,11 @@ class TestCrmToolRun:
         assert "at least one of" in exc_info.value.llm_facing_message
 
     def test_crm_create_contact_profile_picture_download_failure_is_non_fatal(
-        self, emitter: Emitter, db_session
+        self, db_session
     ) -> None:
         tool = CrmCreateTool(
             tool_id=2,
             db_session=db_session,
-            emitter=emitter,
             user_id=str(uuid4()),
         )
         contact = CrmContact(first_name="Alice", status="lead")
@@ -481,12 +416,11 @@ class TestCrmToolRun:
         assert "boom" in payload["warnings"][0]
 
     def test_crm_create_contact_downloads_profile_picture_when_created(
-        self, emitter: Emitter, db_session
+        self, db_session
     ) -> None:
         tool = CrmCreateTool(
             tool_id=2,
             db_session=db_session,
-            emitter=emitter,
             user_id=str(uuid4()),
         )
         db_session_mock = MagicMock()
@@ -536,12 +470,11 @@ class TestCrmToolRun:
         assert "warnings" not in payload
 
     def test_crm_create_contact_existing_contact_does_not_download_profile_picture(
-        self, emitter: Emitter, db_session
+        self, db_session
     ) -> None:
         tool = CrmCreateTool(
             tool_id=2,
             db_session=db_session,
-            emitter=emitter,
             user_id=str(uuid4()),
         )
         contact = CrmContact(first_name="Alice", status="lead")
@@ -586,10 +519,8 @@ class TestCrmToolRun:
         ]
         mock_save_file.assert_not_called()
 
-    def test_crm_update_run_emits_delta(
-        self, emitter: Emitter, db_session, placement: Placement
-    ) -> None:
-        tool = CrmUpdateTool(tool_id=3, db_session=db_session, emitter=emitter)
+    def test_crm_update_run_emits_delta(self, db_session, placement: Placement) -> None:
+        tool = CrmUpdateTool(tool_id=3, db_session=db_session)
         contact_id = uuid4()
         contact = CrmContact(
             first_name="Alice",
@@ -621,22 +552,22 @@ class TestCrmToolRun:
             mock_get_contact_owner_ids.return_value = []
             mock_get_tags.return_value = []
 
-            result = tool.run(
-                placement=placement,
+            result = run_tool(
+                tool,
                 entity_type="contact",
                 entity_id=str(contact_id),
                 updates={"first_name": "Alicia", "status": "active"},
             )
 
-        packet = emitter.bus.get_nowait()
+        packet = result_packet(tool, result, placement)
         assert isinstance(packet.obj, CrmUpdateToolDelta)
         assert packet.obj.payload["status"] == "updated"
-        assert '"status": "updated"' in result.llm_facing_response
+        assert '"status": "updated"' in result.text
 
     def test_crm_update_normalize_contact_updates_downloads_profile_picture(
-        self, emitter: Emitter, db_session
+        self, db_session
     ) -> None:
-        tool = CrmUpdateTool(tool_id=3, db_session=db_session, emitter=emitter)
+        tool = CrmUpdateTool(tool_id=3, db_session=db_session)
 
         with patch(
             "onyx.tools.tool_implementations.crm.crm_update_tool.save_file_from_url",
@@ -656,18 +587,18 @@ class TestCrmToolRun:
         assert "profile_picture_url" not in updates
 
     def test_crm_update_normalize_contact_updates_clears_profile_picture(
-        self, emitter: Emitter, db_session
+        self, db_session
     ) -> None:
-        tool = CrmUpdateTool(tool_id=3, db_session=db_session, emitter=emitter)
+        tool = CrmUpdateTool(tool_id=3, db_session=db_session)
 
         updates = tool._normalize_contact_updates({"profile_picture_url": None})
 
         assert updates["profile_picture_file_id"] is None
 
     def test_crm_update_normalize_contact_updates_empty_string_clears_profile_picture(
-        self, emitter: Emitter, db_session
+        self, db_session
     ) -> None:
-        tool = CrmUpdateTool(tool_id=3, db_session=db_session, emitter=emitter)
+        tool = CrmUpdateTool(tool_id=3, db_session=db_session)
 
         updates = tool._normalize_contact_updates({"profile_picture_url": ""})
 
@@ -675,9 +606,9 @@ class TestCrmToolRun:
         assert "profile_picture_url" not in updates
 
     def test_crm_update_normalize_contact_updates_rejects_invalid_profile_picture_type(
-        self, emitter: Emitter, db_session
+        self, db_session
     ) -> None:
-        tool = CrmUpdateTool(tool_id=3, db_session=db_session, emitter=emitter)
+        tool = CrmUpdateTool(tool_id=3, db_session=db_session)
 
         with pytest.raises(ToolCallException) as exc:
             tool._normalize_contact_updates({"profile_picture_url": 123})
@@ -685,9 +616,9 @@ class TestCrmToolRun:
         assert "string URL or null" in exc.value.llm_facing_message
 
     def test_crm_update_normalize_contact_updates_profile_picture_download_failure_raises(
-        self, emitter: Emitter, db_session
+        self, db_session
     ) -> None:
-        tool = CrmUpdateTool(tool_id=3, db_session=db_session, emitter=emitter)
+        tool = CrmUpdateTool(tool_id=3, db_session=db_session)
 
         with patch(
             "onyx.tools.tool_implementations.crm.crm_update_tool.save_file_from_url",
@@ -748,12 +679,11 @@ class TestCrmToolRun:
         assert payload["principal"] == "Sen. Smith"
 
     def test_crm_log_interaction_run_emits_delta(
-        self, emitter: Emitter, db_session, placement: Placement
+        self, db_session, placement: Placement
     ) -> None:
         tool = CrmLogInteractionTool(
             tool_id=4,
             db_session=db_session,
-            emitter=emitter,
             user_id=str(uuid4()),
         )
         interaction = CrmInteraction(
@@ -776,23 +706,23 @@ class TestCrmToolRun:
             mock_create_interaction.return_value = interaction
             mock_get_attendees.return_value = []
 
-            result = tool.run(
-                placement=placement,
+            result = run_tool(
+                tool,
                 title="Call with Acme",
                 interaction_type="call",
                 summary="Discussed next steps",
             )
 
-        packet = emitter.bus.get_nowait()
+        packet = result_packet(tool, result, placement)
         assert isinstance(packet.obj, CrmLogInteractionToolDelta)
         assert packet.obj.payload["status"] == "created"
         assert "updated_at" in packet.obj.payload["interaction"]
-        assert '"status": "created"' in result.llm_facing_response
+        assert '"status": "created"' in result.text
 
     def test_crm_update_interaction_run_emits_delta(
-        self, emitter: Emitter, db_session, placement: Placement
+        self, db_session, placement: Placement
     ) -> None:
-        tool = CrmUpdateTool(tool_id=3, db_session=db_session, emitter=emitter)
+        tool = CrmUpdateTool(tool_id=3, db_session=db_session)
         interaction_id = uuid4()
         interaction = CrmInteraction(
             type=CrmInteractionType.NOTE,
@@ -817,8 +747,8 @@ class TestCrmToolRun:
                 "onyx.tools.tool_implementations.crm.crm_update_tool.replace_interaction_attendees"
             ) as mock_replace_attendees,
         ):
-            result = tool.run(
-                placement=placement,
+            result = run_tool(
+                tool,
                 entity_type="interaction",
                 entity_id=str(interaction_id),
                 updates={
@@ -827,11 +757,11 @@ class TestCrmToolRun:
                 },
             )
 
-        packet = emitter.bus.get_nowait()
+        packet = result_packet(tool, result, placement)
         assert isinstance(packet.obj, CrmUpdateToolDelta)
         assert packet.obj.payload["status"] == "updated"
         assert packet.obj.payload["entity_type"] == "interaction"
-        assert '"status": "updated"' in result.llm_facing_response
+        assert '"status": "updated"' in result.text
         # attendees not provided -> not replaced
         mock_replace_attendees.assert_not_called()
         patches = mock_update_interaction.call_args.kwargs["patches"]
@@ -839,27 +769,23 @@ class TestCrmToolRun:
         assert "occurred_at" in patches
         assert "attendees" not in patches
 
-    def test_crm_update_interaction_unknown_id_raises(
-        self, emitter: Emitter, db_session, placement: Placement
-    ) -> None:
-        tool = CrmUpdateTool(tool_id=3, db_session=db_session, emitter=emitter)
+    def test_crm_update_interaction_unknown_id_raises(self, db_session) -> None:
+        tool = CrmUpdateTool(tool_id=3, db_session=db_session)
 
         with patch(
             "onyx.tools.tool_implementations.crm.crm_update_tool.get_interaction_by_id",
             return_value=None,
         ):
             with pytest.raises(ToolCallException):
-                tool.run(
-                    placement=placement,
+                run_tool(
+                    tool,
                     entity_type="interaction",
                     entity_id=str(uuid4()),
                     updates={"title": "New title"},
                 )
 
-    def test_crm_update_interaction_replaces_attendees(
-        self, emitter: Emitter, db_session, placement: Placement
-    ) -> None:
-        tool = CrmUpdateTool(tool_id=3, db_session=db_session, emitter=emitter)
+    def test_crm_update_interaction_replaces_attendees(self, db_session) -> None:
+        tool = CrmUpdateTool(tool_id=3, db_session=db_session)
         interaction_id = uuid4()
         interaction = CrmInteraction(
             type=CrmInteractionType.NOTE,
@@ -899,8 +825,8 @@ class TestCrmToolRun:
                 "onyx.tools.tool_implementations.crm.crm_update_tool.replace_interaction_attendees"
             ) as mock_replace_attendees,
         ):
-            tool.run(
-                placement=placement,
+            run_tool(
+                tool,
                 entity_type="interaction",
                 entity_id=str(interaction_id),
                 updates={"attendees": [{"contact_id": str(contact_id)}]},
@@ -912,11 +838,11 @@ class TestCrmToolRun:
         assert kwargs["attendees"] == [(None, contact_id, CrmAttendeeRole.ATTENDEE)]
 
     def test_crm_update_interaction_unresolved_attendees_do_not_replace(
-        self, emitter: Emitter, db_session, placement: Placement
+        self, db_session
     ) -> None:
         """If any attendee fails to resolve, the update must abort without
         replacing (and thus without wiping) the existing attendee rows."""
-        tool = CrmUpdateTool(tool_id=3, db_session=db_session, emitter=emitter)
+        tool = CrmUpdateTool(tool_id=3, db_session=db_session)
         interaction_id = uuid4()
         interaction = CrmInteraction(
             type=CrmInteractionType.NOTE,
@@ -951,8 +877,8 @@ class TestCrmToolRun:
             ) as mock_replace_attendees,
         ):
             with pytest.raises(ToolCallException) as exc:
-                tool.run(
-                    placement=placement,
+                run_tool(
+                    tool,
                     entity_type="interaction",
                     entity_id=str(interaction_id),
                     updates={
@@ -967,14 +893,12 @@ class TestCrmToolRun:
         assert "bogus person" in exc.value.llm_facing_message
         assert "NOT updated" in exc.value.llm_facing_message
 
-    def test_crm_update_invalid_entity_type(
-        self, emitter: Emitter, db_session, placement: Placement
-    ) -> None:
-        tool = CrmUpdateTool(tool_id=3, db_session=db_session, emitter=emitter)
+    def test_crm_update_invalid_entity_type(self, db_session) -> None:
+        tool = CrmUpdateTool(tool_id=3, db_session=db_session)
 
         with pytest.raises(ToolCallException):
-            tool.run(
-                placement=placement,
+            run_tool(
+                tool,
                 entity_type="tag",
                 entity_id=str(uuid4()),
                 updates={"name": "x"},
