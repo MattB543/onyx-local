@@ -29,13 +29,14 @@ import base64
 import json
 from collections.abc import Generator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
 from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from sqlalchemy.orm import Session
 
 from ee.onyx.db import rotate_encryption_key as rotation
 from ee.onyx.utils import encryption as ee_encryption
@@ -382,6 +383,78 @@ def test_rotation_job_refuses_to_run_in_aws_kms_mode(
         rotation.rotate_encryption_key(mode)
     get_keyring.assert_not_called()
     list_schemas.assert_not_called()
+
+
+class _FakeResult:
+    def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
+        self._rows = rows or []
+        self.rowcount = 1
+
+    def mappings(self) -> "_FakeResult":
+        return self
+
+    def all(self) -> list[dict[str, Any]]:
+        return self._rows
+
+
+class _FakeSession:
+    """Serves one page of rows to the fork's re-encryption helper and records
+    the updates it issues."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self._rows = rows
+        self.updates: list[dict[str, Any]] = []
+        self.commits = 0
+
+    def execute(self, _query: Any, params: dict[str, Any]) -> _FakeResult:
+        if "limit" in params:
+            return _FakeResult(self._rows if params["offset"] == 0 else [])
+        self.updates.append(params)
+        return _FakeResult()
+
+    def commit(self) -> None:
+        self.commits += 1
+
+
+@pytest.mark.usefixtures("aws_kms_mode", "edition")
+def test_fork_reencryption_helper_still_converts_legacy_rows_to_onyxenc2(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`python -m onyx.db.reencrypt_secret_values` is the fork's own tool. It
+    calls the public wrappers with no `key=`, so it must keep working after
+    upstream removed that parameter and deleted the MIT rotation module."""
+    from onyx.db import reencrypt_secret_values as fork_reencrypt
+
+    cbc = next(f for f in CBC_FIXTURES if f["plaintext"])
+    monkeypatch.setattr(encryption, "ENCRYPTION_KEY_SECRET", cbc["key"])
+    versioned = bytes.fromhex(KMS_FIXTURES[0]["hex"])
+    session = _FakeSession(
+        [
+            {"id": 1, "secret_blob": b'{"token": "plain"}'},
+            {"id": 2, "secret_blob": bytes.fromhex(cbc["hex"])},
+            {"id": 3, "secret_blob": versioned},
+        ]
+    )
+    target = fork_reencrypt.EncryptedColumnTarget(
+        table_name="credential", column_name="credential_json", pk_columns=("id",)
+    )
+
+    stats = fork_reencrypt._process_target(
+        cast(Session, session), target, batch_size=100, apply_changes=True
+    )
+
+    assert (stats.rows_scanned, stats.rows_already_versioned) == (3, 1)
+    assert (stats.rows_legacy, stats.rows_updated, stats.rows_errors) == (2, 2, 0)
+    assert session.commits == 1
+    written = {u["pk_id"]: u for u in session.updates}
+    assert set(written) == {1, 2}
+    assert written[1]["old_blob"] == b'{"token": "plain"}'
+    assert _open_onyxenc2(written[1]["new_blob"]) == (
+        ACTIVE_VERSION,
+        '{"token": "plain"}',
+    )
+    assert written[2]["old_blob"] == bytes.fromhex(cbc["hex"])
+    assert _open_onyxenc2(written[2]["new_blob"]) == (ACTIVE_VERSION, cbc["plaintext"])
 
 
 # ---------------------------------------------------------------------------
