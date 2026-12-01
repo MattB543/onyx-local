@@ -1,3 +1,4 @@
+from collections.abc import Generator
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -39,29 +40,29 @@ assert len(_TEST_ENCRYPTION_KEY) == 32
 
 
 @pytest.fixture(autouse=True)
-def _provide_encryption_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Ensure ENCRYPTION_KEY_SECRET is set so the EE encryption path works.
+def _provide_encryption_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Generator[None, None, None]:
+    """Ensure ENCRYPTION_KEY_SECRET is set so the EE encryption path encrypts.
 
-    When EE mode is active, the EE ``_encrypt_string`` implementation
-    requires a non-empty ``ENCRYPTION_KEY_SECRET`` even when
-    ``SECRET_ENCRYPTION_MODE=disabled``.  Patching the value in both
-    the config module and the EE encryption module makes these tests
-    resilient regardless of the EE flag state.
+    Patching the value in both the config module and the EE encryption module
+    makes these tests resilient regardless of the EE flag state. The EE keyring
+    is built once per process from those settings, so its cache is cleared
+    before the test and again after it.
     """
     monkeypatch.setattr(
         "onyx.configs.app_configs.ENCRYPTION_KEY_SECRET",
         _TEST_ENCRYPTION_KEY,
     )
-    try:
-        import ee.onyx.utils.encryption as ee_enc
+    import ee.onyx.utils.encryption as ee_enc
 
-        monkeypatch.setattr(ee_enc, "ENCRYPTION_KEY_SECRET", _TEST_ENCRYPTION_KEY)
-        ee_enc._get_trimmed_key.cache_clear()
-    except (ModuleNotFoundError, AttributeError):
-        pass
+    monkeypatch.setattr(ee_enc, "ENCRYPTION_KEY_SECRET", _TEST_ENCRYPTION_KEY)
+    ee_enc.get_keyring.cache_clear()
     # Clear the versioned-implementation cache so a fresh lookup picks up
     # the patched value if the EE path is selected.
     fetch_versioned_implementation.cache_clear()
+    yield
+    ee_enc.get_keyring.cache_clear()
 
 
 def _build_sensitive_value(raw_value: str) -> SensitiveValue[str]:

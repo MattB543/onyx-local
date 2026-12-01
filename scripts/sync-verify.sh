@@ -250,6 +250,7 @@ check_pytest_crm() {
 check_pytest_kms() {
   run_feature_pytest \
     tests/unit/onyx/utils/test_kms_encryption.py \
+    tests/unit/onyx/utils/test_encryption_pre_sync_compat.py \
     tests/unit/ee/onyx/utils/test_encryption.py \
     tests/unit/onyx/configs/test_secret_encryption_config.py
 }

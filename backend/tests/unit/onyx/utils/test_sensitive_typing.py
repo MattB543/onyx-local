@@ -6,6 +6,7 @@ Run with: mypy tests/unit/onyx/utils/test_sensitive_typing.py --ignore-missing-i
 These tests show what mypy will catch when SensitiveValue is misused.
 """
 
+from collections.abc import Generator
 from typing import Any
 
 import pytest
@@ -20,20 +21,22 @@ assert len(_TEST_ENCRYPTION_KEY) == 32
 
 
 @pytest.fixture(autouse=True)
-def _provide_encryption_key(monkeypatch: pytest.MonkeyPatch) -> None:
+def _provide_encryption_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Generator[None, None, None]:
     """Ensure ENCRYPTION_KEY_SECRET is set so the EE encryption path works."""
     monkeypatch.setattr(
         "onyx.configs.app_configs.ENCRYPTION_KEY_SECRET",
         _TEST_ENCRYPTION_KEY,
     )
-    try:
-        import ee.onyx.utils.encryption as ee_enc
+    import ee.onyx.utils.encryption as ee_enc
 
-        monkeypatch.setattr(ee_enc, "ENCRYPTION_KEY_SECRET", _TEST_ENCRYPTION_KEY)
-        ee_enc._get_trimmed_key.cache_clear()
-    except (ModuleNotFoundError, AttributeError):
-        pass
+    monkeypatch.setattr(ee_enc, "ENCRYPTION_KEY_SECRET", _TEST_ENCRYPTION_KEY)
+    # The EE keyring is built once per process from the settings above.
+    ee_enc.get_keyring.cache_clear()
     fetch_versioned_implementation.cache_clear()
+    yield
+    ee_enc.get_keyring.cache_clear()
 
 
 def demonstrate_correct_usage() -> None:
