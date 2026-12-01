@@ -178,6 +178,18 @@ PASSWORD_REQUIRE_SPECIAL_CHAR = (
 # Legacy key used by EE encryption flow. OSS encryption now uses
 # SECRET_ENCRYPTION_MODE + AWS KMS envelope configuration.
 ENCRYPTION_KEY_SECRET = os.environ.get("ENCRYPTION_KEY_SECRET") or ""
+# Keys for the envelope ciphertext format: a JSON object of key id -> base64 of
+# 32 random bytes, e.g. {"2026-11": "<base64>"}. Every key here can decrypt.
+# ENCRYPTION_KEY_SECRET stays the key for legacy ciphertext and is also readable
+# as an envelope key under the reserved id "legacy".
+ENCRYPTION_KEYS_JSON = os.environ.get("ENCRYPTION_KEYS", "").strip()
+# Key id that new writes use. Unset keeps the legacy write format: AES-CBC under
+# ENCRYPTION_KEY_SECRET, or plain text when that is unset too.
+ENCRYPTION_WRITE_KEY_ID = (os.environ.get("ENCRYPTION_WRITE_KEY_ID") or "").strip()
+# Fork: ENCRYPTION_KEYS and ENCRYPTION_WRITE_KEY_ID take effect only when the
+# Enterprise Edition code is loaded AND SECRET_ENCRYPTION_MODE=disabled. With
+# SECRET_ENCRYPTION_MODE=aws_kms_envelope they are ignored (a startup warning
+# says so) and ENCRYPTION_KEY_SECRET is only a read key for legacy AES-CBC rows.
 
 # Secret encryption mode for OSS:
 # - disabled: store plaintext bytes (legacy behavior)

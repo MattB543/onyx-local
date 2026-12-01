@@ -45,7 +45,10 @@ from onyx.redis.redis_document_set import RedisDocumentSet
 from onyx.redis.redis_pool import get_redis_client
 from onyx.redis.redis_usergroup import RedisUserGroup
 from onyx.tracing.setup import setup_tracing
-from onyx.utils.encryption import ensure_secret_encryption_ready
+from onyx.utils.encryption import (
+    ensure_secret_encryption_ready,
+    validate_encryption_configuration,
+)
 from onyx.utils.fleet_telemetry import start_telemetry
 from onyx.utils.logger import (
     ColoredFormatter,
@@ -302,11 +305,27 @@ def on_celeryd_init(
         "Multiprocessing selected start method: %s", multiprocessing.get_start_method()
     )
 
+    validate_encryption_configuration_or_exit()
+
     # Initialize tracing in workers if credentials are available.
     setup_tracing()
 
-    # Validate encryption setup before worker task execution begins.
+    # Fork: load the AWS KMS data keys and round-trip a value before the worker
+    # takes tasks. The settings themselves were checked above, and that check
+    # stops the process. A failure here (KMS or SSM unreachable) is logged by
+    # Celery and the worker starts anyway, as it always has: the keyring load is
+    # retried on first use and a value is never read or written without it.
     ensure_secret_encryption_ready()
+
+
+def validate_encryption_configuration_or_exit() -> None:
+    """Celery catches an exception raised in a signal handler and starts anyway,
+    so unusable encryption settings must stop the process here."""
+    try:
+        validate_encryption_configuration()
+    except RuntimeError as e:
+        logger.critical("Encryption settings are unusable, stopping: %s", e)
+        raise SystemExit(1) from e
 
 
 def wait_for_redis(sender: Any, **kwargs: Any) -> None:  # noqa: ARG001

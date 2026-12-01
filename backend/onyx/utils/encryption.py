@@ -16,6 +16,8 @@ from onyx.configs.app_configs import (
     AWS_KMS_KEY_ID,
     AWS_REGION_NAME,
     ENCRYPTION_KEY_SECRET,
+    ENCRYPTION_KEYS_JSON,
+    ENCRYPTION_WRITE_KEY_ID,
     SECRET_ENCRYPTION_MODE,
     SECRET_ENCRYPTION_REQUIRED,
     SECRET_KEY_VERSION,
@@ -226,7 +228,7 @@ def is_versioned_encrypted_payload(payload: bytes) -> bool:
 
 
 # IMPORTANT DO NOT DELETE, THIS IS USED BY fetch_versioned_implementation
-def _encrypt_string(input_str: str, key: str | None = None) -> bytes:  # noqa: ARG001
+def _encrypt_string(input_str: str) -> bytes:
     _validate_encryption_mode()
     if SECRET_ENCRYPTION_MODE == _SECRET_ENCRYPTION_MODE_DISABLED:
         if SECRET_ENCRYPTION_REQUIRED:
@@ -276,7 +278,7 @@ def _decrypt_legacy_aes_cbc(input_bytes: bytes) -> str:
 
 
 # IMPORTANT DO NOT DELETE, THIS IS USED BY fetch_versioned_implementation
-def _decrypt_bytes(input_bytes: bytes, key: str | None = None) -> str:  # noqa: ARG001
+def _decrypt_bytes(input_bytes: bytes) -> str:
     _validate_encryption_mode()
     if SECRET_ENCRYPTION_MODE == _SECRET_ENCRYPTION_MODE_DISABLED:
         if SECRET_ENCRYPTION_REQUIRED:
@@ -312,6 +314,43 @@ def _ensure_secret_encryption_ready() -> None:
     decrypted = keyring.decrypt(encrypted).decode("utf-8")
     if decrypted != test_payload:
         raise RuntimeError("Secret encryption readiness check failed.")
+
+
+# IMPORTANT DO NOT DELETE, THIS IS USED BY fetch_versioned_implementation
+def _validate_encryption_configuration() -> None:
+    """Fork: the settings check every process runs at startup (upstream #17992).
+
+    Offline on purpose. It runs at import time in `alembic/env.py` and at the
+    top of every entry point, so it must never call AWS: the KMS/SSM round trip
+    stays in `_ensure_secret_encryption_ready`, which the API server and the
+    Celery workers run. It makes the same checks, in the same order, that
+    `_load_envelope_keyring` makes before its first AWS call, so settings that
+    load a keyring today pass it unchanged.
+    """
+    _validate_encryption_mode()
+    if SECRET_ENCRYPTION_MODE == _SECRET_ENCRYPTION_MODE_DISABLED:
+        if SECRET_ENCRYPTION_REQUIRED:
+            raise RuntimeError(
+                "Secret encryption is required, but SECRET_ENCRYPTION_MODE=disabled."
+            )
+        if ENCRYPTION_KEY_SECRET or ENCRYPTION_KEYS_JSON or ENCRYPTION_WRITE_KEY_ID:
+            logger.warning(
+                "ENCRYPTION_KEY_SECRET, ENCRYPTION_KEYS or ENCRYPTION_WRITE_KEY_ID is "
+                "set, but with SECRET_ENCRYPTION_MODE=disabled and no Enterprise "
+                "Edition code loaded, secrets are stored as plain text."
+            )
+        return
+
+    _validate_key_version(SECRET_KEY_VERSION)
+    for version in (SECRET_KEY_VERSION, *SECRET_OLD_KEY_VERSIONS):
+        _resolve_dek_param_name(version)
+    if ENCRYPTION_KEYS_JSON or ENCRYPTION_WRITE_KEY_ID:
+        # ENCRYPTION_KEY_SECRET alone is valid here: it reads legacy AES-CBC rows.
+        logger.warning(
+            "ENCRYPTION_KEYS and ENCRYPTION_WRITE_KEY_ID are ignored with "
+            "SECRET_ENCRYPTION_MODE=aws_kms_envelope: secrets are written in the "
+            "AWS KMS envelope format under SECRET_KEY_VERSION."
+        )
 
 
 def mask_string(sensitive_str: str) -> str:
@@ -557,15 +596,24 @@ def restore_masked_credentials(
     return restored
 
 
-def encrypt_string_to_bytes(input_str: str, key: str | None = None) -> bytes:
+def encrypt_string_to_bytes(input_str: str) -> bytes:
     versioned_encryption_fn = fetch_versioned_implementation(
         "onyx.utils.encryption", "_encrypt_string"
     )
-    return versioned_encryption_fn(input_str, key=key)
+    return versioned_encryption_fn(input_str)
 
 
-def decrypt_bytes_to_string(input_bytes: bytes, key: str | None = None) -> str:
+def decrypt_bytes_to_string(input_bytes: bytes) -> str:
     versioned_decryption_fn = fetch_versioned_implementation(
         "onyx.utils.encryption", "_decrypt_bytes"
     )
-    return versioned_decryption_fn(input_bytes, key=key)
+    return versioned_decryption_fn(input_bytes)
+
+
+def validate_encryption_configuration() -> None:
+    """Called once by every process at startup, after the edition is set, so a
+    process with unusable encryption settings stops before it serves anything."""
+    versioned_validate_fn = fetch_versioned_implementation(
+        "onyx.utils.encryption", "_validate_encryption_configuration"
+    )
+    versioned_validate_fn()
