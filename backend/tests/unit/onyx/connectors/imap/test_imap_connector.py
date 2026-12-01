@@ -22,15 +22,30 @@ from onyx.connectors.imap.connector import (
 from onyx.connectors.imap.models import EmailHeaders
 
 
-def _make_mail_client(search_return: tuple[str, list[bytes]]) -> MagicMock:
+def _make_mail_client(
+    search_return: tuple[str, list[bytes]],
+    internal_dates: dict[str, datetime] | None = None,
+) -> MagicMock:
     """Build a mocked imaplib.IMAP4_SSL that returns the given
     (status, data) tuple from .search(...) and always succeeds on
     .select(...). .search is what we introspect for the SINCE/BEFORE
-    criteria in these tests."""
+    criteria in these tests.
+
+    Since upstream #18256 the connector searches a day wider on each side and
+    then keeps the messages whose INTERNALDATE (a FETCH) is in the window.
+    `internal_dates` answers that FETCH by sequence number; a message without
+    one has an unknown INTERNALDATE, which the connector keeps."""
     mail_client = MagicMock()
     # .select must succeed so _select_mailbox does not raise.
     mail_client.select.return_value = ("OK", [b""])
     mail_client.search.return_value = search_return
+    mail_client.fetch.return_value = (
+        "OK",
+        [
+            f'{seq} (INTERNALDATE "{when.strftime("%d-%b-%Y %H:%M:%S %z")}")'.encode()
+            for seq, when in (internal_dates or {}).items()
+        ],
+    )
     return mail_client
 
 
@@ -57,10 +72,11 @@ def test_fetch_email_ids_in_mailbox_without_lookback_days_is_unchanged() -> None
 
     assert email_ids == ["1", "2", "3"]
     criteria = _extract_search_criteria(mail_client)
-    # Unmodified start corresponds to 14-Nov-2023 in UTC.
-    assert 'SINCE "14-Nov-2023"' in criteria
-    # end (+ 1 day) is 21-Nov-2023.
-    assert 'BEFORE "21-Nov-2023"' in criteria
+    # Unmodified start is 14-Nov-2023 in UTC; the search starts a day before.
+    assert 'SINCE "13-Nov-2023"' in criteria
+    # end is 20-Nov-2023; BEFORE excludes its date, and the search ends a day
+    # after the end's own day.
+    assert 'BEFORE "22-Nov-2023"' in criteria
 
 
 def test_fetch_email_ids_in_mailbox_with_lookback_days_clamps_start() -> None:
@@ -87,8 +103,43 @@ def test_fetch_email_ids_in_mailbox_with_lookback_days_clamps_start() -> None:
         )
 
     criteria = _extract_search_criteria(mail_client)
-    # 2026-04-21 minus 7 days = 2026-04-14
-    assert 'SINCE "14-Apr-2026"' in criteria
+    # 2026-04-21 minus 7 days = 2026-04-14; the search starts a day before
+    # and the exact cutoff is applied to each message's INTERNALDATE.
+    assert 'SINCE "13-Apr-2026"' in criteria
+
+
+def test_fetch_email_ids_in_mailbox_lookback_drops_mail_older_than_the_cutoff() -> None:
+    """The retention cutoff is exact: the widened search also returns mail
+    from the day before the cutoff, and the INTERNALDATE filter drops what is
+    older than `now - lookback_days`."""
+    fake_now = datetime(2026, 4, 21, 12, 0, 0, tzinfo=timezone.utc)
+    mail_client = _make_mail_client(
+        ("OK", [b"1 2 3"]),
+        internal_dates={
+            # A day before the cutoff: inside the widened search only.
+            "1": datetime(2026, 4, 13, 23, 0, 0, tzinfo=timezone.utc),
+            # An hour before the cutoff.
+            "2": datetime(2026, 4, 14, 11, 0, 0, tzinfo=timezone.utc),
+            # An hour after the cutoff.
+            "3": datetime(2026, 4, 14, 13, 0, 0, tzinfo=timezone.utc),
+        },
+    )
+
+    with patch(
+        "onyx.connectors.imap.connector.datetime",
+        wraps=datetime,
+    ) as mock_datetime:
+        mock_datetime.now.return_value = fake_now
+
+        email_ids = _fetch_email_ids_in_mailbox(
+            mail_client=mail_client,
+            mailbox="INBOX",
+            start=0.0,  # epoch 0 -- pruning path
+            end=fake_now.timestamp(),
+            lookback_days=7,
+        )
+
+    assert email_ids == ["3"]
 
 
 def test_fetch_email_ids_in_mailbox_lookback_noop_when_start_is_recent() -> None:
@@ -115,11 +166,13 @@ def test_fetch_email_ids_in_mailbox_lookback_noop_when_start_is_recent() -> None
         )
 
     criteria = _extract_search_criteria(mail_client)
-    # Caller's start (2026-04-21 11:00 UTC) renders as 21-Apr-2026.
-    assert 'SINCE "21-Apr-2026"' in criteria
+    # Caller's start (2026-04-21 11:00 UTC) is 21-Apr-2026; the search
+    # starts a day before.
+    assert 'SINCE "20-Apr-2026"' in criteria
     # And should NOT have been clamped back to the 7-day-ago date
-    # (14-Apr-2026) -- assert explicitly for regression protection.
-    assert 'SINCE "14-Apr-2026"' not in criteria
+    # (14-Apr-2026, searched from 13-Apr-2026) -- assert explicitly for
+    # regression protection.
+    assert 'SINCE "13-Apr-2026"' not in criteria
 
 
 def test_fetch_email_ids_in_mailbox_lookback_zero_is_disabled() -> None:
@@ -139,8 +192,8 @@ def test_fetch_email_ids_in_mailbox_lookback_zero_is_disabled() -> None:
 
     assert email_ids == ["4", "5"]
     criteria = _extract_search_criteria(mail_client)
-    assert 'SINCE "14-Nov-2023"' in criteria
-    assert 'BEFORE "21-Nov-2023"' in criteria
+    assert 'SINCE "13-Nov-2023"' in criteria
+    assert 'BEFORE "22-Nov-2023"' in criteria
 
 
 def test_fetch_email_ids_in_mailbox_lookback_none_is_disabled() -> None:
@@ -160,8 +213,8 @@ def test_fetch_email_ids_in_mailbox_lookback_none_is_disabled() -> None:
 
     assert email_ids == ["6", "7"]
     criteria = _extract_search_criteria(mail_client)
-    assert 'SINCE "14-Nov-2023"' in criteria
-    assert 'BEFORE "21-Nov-2023"' in criteria
+    assert 'SINCE "13-Nov-2023"' in criteria
+    assert 'BEFORE "22-Nov-2023"' in criteria
 
 
 # ---------------------------------------------------------------------------
@@ -336,6 +389,7 @@ def test_email_headers_encoded_display_name_keeps_address() -> None:
     )
     headers = EmailHeaders.from_email_msg(email_msg=_mime_message(raw))
 
+    assert headers.sender is not None
     assert "frank@example.com" in headers.sender
     assert "Frank McCourt" in headers.sender
     assert headers.recipients is not None
@@ -448,6 +502,7 @@ def test_email_headers_unknown_charset_does_not_raise() -> None:
 
     # Lenient decode: must produce SOME subject rather than raising.
     assert headers.subject
+    assert headers.sender is not None
     assert "frank@example.com" in headers.sender
 
 

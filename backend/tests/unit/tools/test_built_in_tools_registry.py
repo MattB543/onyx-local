@@ -8,8 +8,8 @@ This test fails loudly if any custom tool disappears from either the
 ``BUILT_IN_TOOL_MAP`` (in-code-id -> class) or the ``TOOL_NAME_TO_CLASS``
 (LLM-facing-name -> class) registries.
 
-It also documents the full expected set, including upstream's CodingAgentTool,
-so the registry's contents are pinned end-to-end.
+It also pins the full expected set: upstream's built-in tools beside the
+fork's (upstream removed its CodingAgentTool in #18174).
 """
 
 from onyx.tools.built_in_tools import (
@@ -20,9 +20,6 @@ from onyx.tools.built_in_tools import (
 )
 from onyx.tools.tool_implementations.calendar.search_calendar_tool import (
     SearchCalendarTool,
-)
-from onyx.tools.tool_implementations.coding_agent.coding_agent_tool import (
-    CodingAgentTool,
 )
 from onyx.tools.tool_implementations.crm.crm_create_tool import CrmCreateTool
 from onyx.tools.tool_implementations.crm.crm_get_tool import CrmGetTool
@@ -108,9 +105,19 @@ def test_crm_tool_names_are_unique_and_expected() -> None:
     }
 
 
-def test_upstream_coding_agent_tool_also_present() -> None:
-    """Document that upstream's CodingAgentTool was kept during the sync's
-    manual blend (CRM/calendar tools added *alongside* it, not replacing it)."""
-    assert CodingAgentTool.__name__ in BUILT_IN_TOOL_MAP
-    assert BUILT_IN_TOOL_MAP[CodingAgentTool.__name__] is CodingAgentTool
-    assert CodingAgentTool in set(TOOL_NAME_TO_CLASS.values())
+def test_registry_is_upstreams_tools_plus_the_fork_tools() -> None:
+    """The registry holds upstream's built-in tools and the seven fork tools,
+    and nothing else: a sync that drops a tool on either side, or keeps one
+    that upstream removed (its CodingAgentTool, #18174), fails here."""
+    assert set(BUILT_IN_TOOL_MAP) == {
+        "SearchTool",
+        "ImageGenerationTool",
+        "WebSearchTool",
+        "KnowledgeGraphTool",
+        "OpenURLTool",
+        "PythonTool",
+        "FileReaderTool",
+        "MemoryTool",
+        *(tool_cls.__name__ for tool_cls in CUSTOM_FORK_TOOLS),
+    }
+    assert "CodingAgentTool" not in BUILT_IN_TOOL_MAP

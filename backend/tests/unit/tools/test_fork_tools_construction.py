@@ -108,10 +108,7 @@ def crm_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     ids=["browser chat", "headless email-to-CRM turn"],
 )
 def test_a_turn_gets_all_seven_fork_tools(approval_mode: ApprovalMode) -> None:
-    user = cast(
-        User,
-        MagicMock(spec=User, id=uuid4(), is_anonymous=False, enable_memory_tool=False),
-    )
+    user = cast(User, MagicMock(spec=User, id=uuid4(), is_anonymous=False))
     integration_tools = MagicMock(return_value=[])
     with (
         patch(f"{CONSTRUCTOR}.get_current_search_settings"),
@@ -131,6 +128,9 @@ def test_a_turn_gets_all_seven_fork_tools(approval_mode: ApprovalMode) -> None:
             configuration=_configuration(),
             user=user,
             llm=cast(LLM, MagicMock(spec=LLM)),
+            # A preference since upstream #18283 (`user_preferences`), which
+            # the caller reads and passes in.
+            enable_memory_tool=False,
             db_session=cast(Session, MagicMock(spec=Session)),
             custom_tool_config=CustomToolConfig(chat_session_id=uuid4()),
             approval_mode=approval_mode,
@@ -142,7 +142,7 @@ def test_a_turn_gets_all_seven_fork_tools(approval_mode: ApprovalMode) -> None:
     # No fork tool has an approval scope or belongs to an integration, so no
     # mode can block one or make it wait for a person.
     assert all(tool.approval is None for tool in tools)
-    assert all(tool.plugin_action is None for tool in tools)
+    assert all(tool.integration_action is None for tool in tools)
 
     # Upstream's `postgres_query` joins only a turn that has internal search,
     # and the question tool is never built here (the chat agent adds it).

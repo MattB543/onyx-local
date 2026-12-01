@@ -35,7 +35,7 @@ from sqlalchemy import Delete
 from sqlalchemy.orm import class_mapper, evaluator
 from sqlalchemy.sql import operators, visitors
 from sqlalchemy.sql.elements import BinaryExpression
-from sqlalchemy.sql.selectable import CTE
+from sqlalchemy.sql.selectable import CTE, Join
 
 from onyx.access.access import user_can_access_chat_file
 from onyx.agents.models import (
@@ -69,6 +69,8 @@ from onyx.db.enums import (
 from onyx.db.file_record import FileRecordNotFoundError
 from onyx.db.models import (
     AcceptedChatInput,
+    ChatArtifact,
+    ChatArtifactVersion,
     ChatInput,
     ChatMessage,
     ChatResponseCheckpoint,
@@ -80,10 +82,7 @@ from onyx.db.models import (
     Tool,
     ToolCall,
 )
-from onyx.file_store.constants import (
-    CHAT_ARTIFACT_FILE_PREFIX,
-    INCOGNITO_SESSION_METADATA_KEY,
-)
+from onyx.file_store.constants import INCOGNITO_SESSION_METADATA_KEY
 from onyx.file_store.models import ChatFileType, FileDescriptor
 from onyx.file_store.utils import (
     build_frontend_file_url,
@@ -102,8 +101,8 @@ from onyx.tools.models import (
     CapabilityEntry,
     FileReadResult,
     GeneratedImage,
+    IntegrationEntry,
     LlmPythonExecutionResult,
-    PluginEntry,
     PythonExecutionFile,
     ToolOptions,
 )
@@ -313,9 +312,36 @@ class _FakeDb:
         )
         return [row for row in rows if matches(row) is True]
 
+    def _versions_of_matching_artifacts(self, stmt: Any) -> list[Any] | None:
+        """The rows of `SELECT chat_artifact_version ... JOIN chat_artifact
+        WHERE <artifact criteria>` (the hard chat delete reads a chat's
+        published files that way, upstream #18262); None for any other
+        statement. The WHERE clause is the statement's own, evaluated against
+        the artifacts; the join is the foreign key."""
+        froms = stmt.get_final_froms()
+        if len(froms) != 1 or not isinstance(froms[0], Join):
+            return None
+        tables = {froms[0].left, froms[0].right}
+        if tables != {ChatArtifactVersion.__table__, ChatArtifact.__table__}:
+            raise AssertionError(f"the fake database cannot run this join: {stmt}")
+        artifact_ids = {
+            artifact.id for artifact in self._matching(ChatArtifact, stmt.whereclause)
+        }
+        return [
+            row
+            for row in self.rows
+            if isinstance(row, ChatArtifactVersion) and row.artifact_id in artifact_ids
+        ]
+
     def _select(self, stmt: Any) -> list[tuple[Any, ...]]:
         columns = stmt.column_descriptions
         entity = columns[0]["entity"]
+        joined = self._versions_of_matching_artifacts(stmt)
+        if joined is not None:
+            return [
+                tuple(getattr(row, column["name"]) for column in columns)
+                for row in joined
+            ]
         return [
             tuple(
                 row if column["expr"] is entity else getattr(row, column["name"])
@@ -399,6 +425,15 @@ class _FakeFileStore:
             return
         self._db.rows.remove(record)
         del self.blobs[file_id]
+        # chat_artifact_version: `file_id` is ON DELETE CASCADE,
+        # `thumbnail_file_id` is ON DELETE SET NULL.
+        for row in list(self._db.rows):
+            if not isinstance(row, ChatArtifactVersion):
+                continue
+            if row.file_id == file_id:
+                self._db.rows.remove(row)
+            elif row.thumbnail_file_id == file_id:
+                row.thumbnail_file_id = None
 
 
 class _Chat:
@@ -575,8 +610,28 @@ class _Chat:
         """Whether the chat-session stamp lets `user` read the file: every
         other way to a file in `user_can_access_chat_file` is closed here."""
         record = self.store.read_file_record(file_id)
+        # What `get_chat_output_file_row` reads: the chat of a published file
+        # or a thumbnail is the chat of its version's artifact.
+        version = next(
+            (
+                row
+                for row in self.db.rows
+                if isinstance(row, ChatArtifactVersion)
+                and file_id in (row.file_id, row.thumbnail_file_id)
+            ),
+            None,
+        )
+        artifact = (
+            self.db.get(ChatArtifact, version.artifact_id)
+            if version is not None
+            else None
+        )
         output_row = (
-            (record.file_origin, record.file_metadata)
+            (
+                record.file_origin,
+                record.file_metadata,
+                artifact.chat_session_id if artifact is not None else None,
+            )
             if record.file_origin in CHAT_OUTPUT_FILE_ORIGINS
             else None
         )
@@ -612,6 +667,9 @@ class _Chat:
             for row in self.db.rows
             if row is not session
             and not (isinstance(row, ToolCall) and row.chat_session_id == session.id)
+            and not (
+                isinstance(row, ChatArtifact) and row.chat_session_id == session.id
+            )
         ]
 
 
@@ -1910,7 +1968,7 @@ def test_child_agent_runs_are_copied_into_child_sessions_of_the_branch() -> None
 # ---------------------------------------------------------------------------
 
 
-_PLUGIN_ID = UUID("11111111-2222-3333-4444-555555555555")
+_INTEGRATION_ID = 7
 
 
 def _restricted_selection() -> ToolOptions:
@@ -1919,7 +1977,7 @@ def _restricted_selection() -> ToolOptions:
     return ToolOptions(
         allowed=[
             CapabilityEntry(tool_id=_TEXT_TOOL),
-            PluginEntry(plugin_id=_PLUGIN_ID, actions=["search"]),
+            IntegrationEntry(integration_id=_INTEGRATION_ID, actions=["search"]),
         ],
         preferred=CapabilityEntry(tool_id=_TEXT_TOOL),
         internal_search_filters=BaseFilters(document_set=["Board papers"]),
@@ -2048,36 +2106,128 @@ def test_agent_result_input_names_the_copied_child_run() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _published_file(chat: _Chat, stamp: ChatSession | None, content: bytes) -> str:
-    """A file that `publish_files` saved for the source chat, as
-    `save_chat_output_file` stores one: the chat's prefix in its id and the
-    chat's stamp. `stamp=None` leaves the stamp out."""
-    return chat.store.save_file(
+_REPORT_PATH = "/workspace/sessions/abc/report.pdf"
+
+
+def _published_file(
+    chat: _Chat,
+    artifact_chat: ChatSession | None,
+    content: bytes,
+    *,
+    path: str = _REPORT_PATH,
+    version: int = 1,
+    thumbnail: bytes | None = None,
+) -> str:
+    """A file that `publish_files` saved, as `save_chat_artifact` stores one
+    (upstream #18262): a plain UUID id, no stamp, and a version of the
+    artifact at `path` of `artifact_chat`, with a thumbnail if given.
+    `artifact_chat=None` leaves the version out: nobody can read that file."""
+    file_id = chat.store.save_file(
         content=BytesIO(content),
         display_name="report.pdf",
         file_origin=FileOrigin.CHAT_ARTIFACT,
         file_type="application/pdf",
-        file_metadata=(
-            chat_image_gen_metadata(stamp.id) if stamp is not None else None
+    )
+    if artifact_chat is None:
+        return file_id
+    artifact = next(
+        (
+            row
+            for row in chat.db.rows
+            if isinstance(row, ChatArtifact)
+            and row.chat_session_id == artifact_chat.id
+            and row.path == path
         ),
-        file_id=f"{CHAT_ARTIFACT_FILE_PREFIX}{chat.source.id}-{uuid4().hex}",
+        None,
+    )
+    published_at = datetime(2026, 11, 21, 9, version, tzinfo=timezone.utc)
+    if artifact is None:
+        artifact = ChatArtifact(
+            id=uuid4(),
+            chat_session_id=artifact_chat.id,
+            user_id=artifact_chat.user_id,
+            path=path,
+            created_at=published_at,
+            updated_at=published_at,
+        )
+        chat.db.rows.append(artifact)
+    artifact.updated_at = published_at
+    chat.db.rows.append(
+        ChatArtifactVersion(
+            artifact_id=artifact.id,
+            version=version,
+            file_id=file_id,
+            title="Q3 report",
+            thumbnail_file_id=(
+                chat.store.save_file(
+                    content=BytesIO(thumbnail),
+                    display_name="report.pdf thumbnail",
+                    file_origin=FileOrigin.CHAT_ARTIFACT_THUMBNAIL,
+                    file_type="image/jpeg",
+                )
+                if thumbnail is not None
+                else None
+            ),
+            created_at=published_at,
+        )
+    )
+    return file_id
+
+
+def _artifacts_of(chat: _Chat, session: ChatSession) -> list[ChatArtifact]:
+    return [
+        row
+        for row in chat.db.rows
+        if isinstance(row, ChatArtifact) and row.chat_session_id == session.id
+    ]
+
+
+def _versions_of(chat: _Chat, artifact: ChatArtifact) -> list[ChatArtifactVersion]:
+    return sorted(
+        (
+            row
+            for row in chat.db.rows
+            if isinstance(row, ChatArtifactVersion) and row.artifact_id == artifact.id
+        ),
+        key=lambda row: row.version,
     )
 
 
-def _published(file_id: str) -> PublishedFile:
+def _version_of_file(chat: _Chat, file_id: str) -> ChatArtifactVersion:
+    (version,) = [
+        row
+        for row in chat.db.rows
+        if isinstance(row, ChatArtifactVersion) and row.file_id == file_id
+    ]
+    return version
+
+
+def _published(
+    chat: _Chat, file_id: str, *, with_artifact: bool = True
+) -> PublishedFile:
+    """The saved details of a published file, as `save_chat_artifact` returns
+    them for the file's version."""
+    version = _version_of_file(chat, file_id) if with_artifact else None
     return PublishedFile(
         file_id=file_id,
+        artifact_id=version.artifact_id if version is not None else None,
+        version=version.version if version is not None else None,
         name="report.pdf",
         title="Q3 report",
-        path="/workspace/report.pdf",
+        path=_REPORT_PATH,
         size=4,
         mime_type="application/pdf",
+        thumbnail_file_id=version.thumbnail_file_id if version is not None else None,
     )
 
 
 def test_published_file_gets_a_copy_that_belongs_to_the_branch() -> None:
     chat = _Chat()
-    published_id = _published_file(chat, chat.source, b"%PDF")
+    published_id = _published_file(chat, chat.source, b"%PDF", thumbnail=b"jpeg")
+    source_version = _version_of_file(chat, published_id)
+    thumbnail_id = source_version.thumbnail_file_id
+    assert thumbnail_id is not None
+    (source_artifact,) = _artifacts_of(chat, chat.source)
     descriptor: FileDescriptor = {
         "id": published_id,
         "type": ChatFileType.DOC,
@@ -2089,53 +2239,165 @@ def test_published_file_gets_a_copy_that_belongs_to_the_branch() -> None:
     publish = ModelToolCall(id="call_publish", name="publish_files", arguments={})
     _saved_step(chat, answer, 0, calls=[publish])
     _saved_step(chat, answer, 1, text="Here it is.", is_answer=True)
+    source_details = PublishedFiles(files=[_published(chat, published_id)])
     _saved_call(
         chat,
         answer,
         publish,
         None,
-        content="Published report.pdf",
-        details=PublishedFiles(files=[_published(published_id)]),
+        content=f"- {_REPORT_PATH}: version 1, file ID {published_id}, 4 bytes",
+        details=source_details.model_copy(deep=True),
     )
 
     branch = chat.fork(answer).chat_session
 
-    # One copy, with the id form and the stamp that upstream gives a published
-    # file of the branch: the stamp is who may read it, and the chat delete
-    # finds the published files that no message lists by the prefix.
-    new_id = _only(chat.files_of(branch))
-    assert new_id.startswith(f"{CHAT_ARTIFACT_FILE_PREFIX}{branch.id}-")
+    # The branch has its own artifact at the same path, owned by the branch's
+    # owner, with the same version number and its own file and thumbnail.
+    (artifact,) = _artifacts_of(chat, branch)
+    assert artifact.id != source_artifact.id
+    assert (artifact.path, artifact.user_id) == (_REPORT_PATH, chat.owner.id)
+    assert (artifact.created_at, artifact.updated_at) == (
+        source_artifact.created_at,
+        source_artifact.updated_at,
+    )
+    (version,) = _versions_of(chat, artifact)
+    new_id = version.file_id
+    new_thumbnail_id = version.thumbnail_file_id
+    assert new_thumbnail_id is not None
+    assert (version.version, version.title) == (1, "Q3 report")
+    assert version.created_at == source_version.created_at
+    assert {new_id, new_thumbnail_id}.isdisjoint({published_id, thumbnail_id})
+    # A plain id and no stamp, as upstream saves a published file: the chat
+    # reaches it through the artifact.
+    assert UUID(new_id)
     record = chat.store.read_file_record(new_id)
     assert record.file_origin == FileOrigin.CHAT_ARTIFACT
-    assert record.file_metadata == chat_image_gen_metadata(branch.id)
+    assert record.file_metadata is None
     assert chat.store.blobs[new_id] == b"%PDF"
+    thumbnail_record = chat.store.read_file_record(new_thumbnail_id)
+    assert thumbnail_record.file_origin == FileOrigin.CHAT_ARTIFACT_THUMBNAIL
+    assert chat.store.blobs[new_thumbnail_id] == b"jpeg"
 
-    # The message lists the copy, and the card of the call downloads it.
+    # The message lists the copy, the card of the call downloads it and names
+    # the branch's artifact, and the result text gives the model the copy's
+    # id (it passes that id to artifacts_download).
     copy = _copy_of(chat, branch, answer)
     assert copy.files == [{**descriptor, "id": new_id}]
     (call_copy,) = copy.tool_calls
-    assert call_copy.result.details == PublishedFiles(files=[_published(new_id)])
-    # The source keeps its own file.
-    assert _saved_call_result(answer).details == PublishedFiles(
-        files=[_published(published_id)]
+    assert call_copy.result.details == PublishedFiles(files=[_published(chat, new_id)])
+    (copied_file,) = call_copy.result.details.files
+    assert (copied_file.artifact_id, copied_file.version) == (artifact.id, 1)
+    assert copied_file.thumbnail_file_id == new_thumbnail_id
+    assert call_copy.result.content == (
+        f"- {_REPORT_PATH}: version 1, file ID {new_id}, 4 bytes"
     )
+    # The source keeps its own file, version and details.
+    assert _saved_call_result(answer).details == source_details
+    assert published_id in _saved_call_result(answer).content
+    assert _versions_of(chat, source_artifact) == [source_version]
     assert answer.files == [descriptor]
 
-    # A reader of the private source cannot read the copy through the stamp;
-    # the owner of the branch can.
-    assert chat.can_read(chat.owner, new_id)
-    assert not chat.can_read(chat.reader, new_id)
+    # Access follows the artifact's chat: the owner of the branch reads the
+    # copy and its thumbnail, a reader of neither chat does not.
+    for file_id in (new_id, new_thumbnail_id):
+        assert chat.can_read(chat.owner, file_id)
+        assert not chat.can_read(chat.reader, file_id)
 
-    # Each chat deletes only its own published file.
+    # Each chat deletes only its own published file and thumbnail.
     chat.hard_delete(chat.source)
-    assert published_id not in chat.stored()
-    assert new_id in chat.stored()
+    assert {published_id, thumbnail_id}.isdisjoint(chat.stored())
+    assert {new_id, new_thumbnail_id} <= chat.stored()
+    assert _versions_of(chat, artifact) == [version]
+    chat.hard_delete(branch)
+    assert {new_id, new_thumbnail_id}.isdisjoint(chat.stored())
 
 
-def test_published_file_named_only_by_a_call_is_copied_when_it_has_the_stamp() -> None:
+def test_reader_of_a_public_branch_reads_its_published_copy_only() -> None:
     chat = _Chat()
-    stamped_id = _published_file(chat, chat.source, b"one")
-    unstamped_id = _published_file(chat, None, b"two")
+    published_id = _published_file(chat, chat.source, b"%PDF")
+    chat.user("Publish")
+    answer = chat.assistant("Done.")
+    answer.response_status = RunStatus.COMPLETE
+    publish = ModelToolCall(id="call_publish", name="publish_files", arguments={})
+    _saved_step(chat, answer, 0, calls=[publish])
+    _saved_call(
+        chat,
+        answer,
+        publish,
+        None,
+        content="Published",
+        details=PublishedFiles(files=[_published(chat, published_id)]),
+    )
+
+    branch = chat.fork(answer, branch_status=PUBLIC).chat_session
+
+    (artifact,) = _artifacts_of(chat, branch)
+    (version,) = _versions_of(chat, artifact)
+    # Sharing the branch shares the branch's copy, never the source's file.
+    assert chat.can_read(chat.reader, version.file_id)
+    assert not chat.can_read(chat.reader, published_id)
+
+
+def test_only_the_published_versions_on_the_path_are_copied() -> None:
+    chat = _Chat()
+    first_id = _published_file(chat, chat.source, b"v1", version=1)
+    chat.user("Publish")
+    first = chat.assistant("Done.")
+    first.response_status = RunStatus.COMPLETE
+    publish = ModelToolCall(id="call_publish", name="publish_files", arguments={})
+    _saved_step(chat, first, 0, calls=[publish])
+    _saved_call(
+        chat,
+        first,
+        publish,
+        None,
+        content="Published",
+        details=PublishedFiles(files=[_published(chat, first_id)]),
+    )
+    # Published again after the branch point, and another path as well.
+    second_id = _published_file(chat, chat.source, b"v2", version=2)
+    other_id = _published_file(chat, chat.source, b"x", path="/workspace/other.pdf")
+    chat.user("Publish again")
+    second = chat.assistant("Done again.")
+    second.response_status = RunStatus.COMPLETE
+    again = ModelToolCall(id="call_again", name="publish_files", arguments={})
+    _saved_step(chat, second, 0, calls=[again])
+    _saved_call(
+        chat,
+        second,
+        again,
+        None,
+        content="Published",
+        details=PublishedFiles(
+            files=[_published(chat, second_id), _published(chat, other_id)]
+        ),
+    )
+
+    branch = chat.fork(first).chat_session
+
+    # The branch's file list is what its own history published.
+    (artifact,) = _artifacts_of(chat, branch)
+    (version,) = _versions_of(chat, artifact)
+    assert (artifact.path, version.version) == (_REPORT_PATH, 1)
+    assert chat.store.blobs[version.file_id] == b"v1"
+
+    # Branching at the later answer carries both versions of the first
+    # artifact, with their numbers, and the second artifact.
+    later = chat.fork(second).chat_session
+    by_path = {row.path: row for row in _artifacts_of(chat, later)}
+    assert set(by_path) == {_REPORT_PATH, "/workspace/other.pdf"}
+    report_versions = _versions_of(chat, by_path[_REPORT_PATH])
+    assert [row.version for row in report_versions] == [1, 2]
+    assert [chat.store.blobs[row.file_id] for row in report_versions] == [b"v1", b"v2"]
+    # No copy shares a blob with the source or with the other branch.
+    copies = [row.file_id for row in report_versions] + [version.file_id]
+    assert len(set(copies) | {first_id, second_id}) == 5
+
+
+def test_published_file_without_an_artifact_gets_no_copy() -> None:
+    chat = _Chat()
+    published_id = _published_file(chat, chat.source, b"one")
+    orphan_id = _published_file(chat, None, b"two")
     chat.user("Publish both")
     answer = chat.assistant("Done.")
     answer.response_status = RunStatus.COMPLETE
@@ -2149,20 +2411,97 @@ def test_published_file_named_only_by_a_call_is_copied_when_it_has_the_stamp() -
         None,
         content="Published",
         details=PublishedFiles(
-            files=[_published(stamped_id), _published(unstamped_id)]
+            files=[
+                _published(chat, published_id),
+                _published(chat, orphan_id, with_artifact=False),
+            ]
         ),
     )
 
     branch = chat.fork(answer).chat_session
 
-    # A published file without a stamp is read by nobody (the legacy rule is
-    # for generated images only), so the branch gets no file to read either.
-    new_id = _only(chat.files_of(branch))
-    assert chat.store.blobs[new_id] == b"one"
+    # A published file that is no version of an artifact, and has no stamp,
+    # is read by nobody (the legacy rule is for generated images only), so
+    # the branch gets no file to read either.
+    (artifact,) = _artifacts_of(chat, branch)
+    (version,) = _versions_of(chat, artifact)
+    assert chat.store.blobs[version.file_id] == b"one"
     (call_copy,) = _copy_of(chat, branch, answer).tool_calls
     assert call_copy.result.details == PublishedFiles(
-        files=[_published(new_id), _published(unstamped_id)]
+        files=[
+            _published(chat, version.file_id),
+            _published(chat, orphan_id, with_artifact=False),
+        ]
     )
+    assert not chat.can_read(chat.owner, orphan_id)
+
+
+def test_published_file_of_another_chat_is_not_copied() -> None:
+    chat = _Chat()
+    other_chat = chat.session(chat.owner.id)
+    foreign_id = _published_file(chat, other_chat, b"theirs")
+    chat.user("Show me that file")
+    answer = chat.assistant(f"[report]({build_frontend_file_url(foreign_id)})")
+
+    branch = chat.fork(answer).chat_session
+
+    # The source only names the file, so the branch does too.
+    assert _artifacts_of(chat, branch) == []
+    assert _copy_of(chat, branch, answer).message == answer.message
+
+
+def test_legacy_published_file_with_a_stamp_keeps_working() -> None:
+    """A file published before the artifact tables (upstream #18093): the
+    chat's stamp, no artifact. Upstream reads it only through a saved message
+    that lists it; the branch's copy is listed by the branch's message."""
+    chat = _Chat()
+    legacy_id = chat.store.save_file(
+        content=BytesIO(b"old"),
+        display_name="report.pdf",
+        file_origin=FileOrigin.CHAT_ARTIFACT,
+        file_type="application/pdf",
+        file_metadata=chat_image_gen_metadata(chat.source.id),
+    )
+    descriptor: FileDescriptor = {
+        "id": legacy_id,
+        "type": ChatFileType.DOC,
+        "name": "report.pdf",
+    }
+    chat.user("Write the report")
+    answer = chat.assistant("Here it is.", files=[descriptor])
+    answer.response_status = RunStatus.COMPLETE
+    publish = ModelToolCall(id="call_publish", name="publish_files", arguments={})
+    _saved_step(chat, answer, 0, calls=[publish])
+    _saved_call(
+        chat,
+        answer,
+        publish,
+        None,
+        content="Published",
+        details=PublishedFiles(
+            files=[_published(chat, legacy_id, with_artifact=False)]
+        ),
+    )
+
+    branch = chat.fork(answer).chat_session
+
+    copy = _copy_of(chat, branch, answer)
+    assert copy.files is not None
+    (copied,) = copy.files
+    new_id = copied["id"]
+    assert new_id != legacy_id
+    assert chat.store.blobs[new_id] == b"old"
+    # The stamp follows the copy; there is still no artifact.
+    assert chat.store.read_file_record(new_id).file_metadata == (
+        chat_image_gen_metadata(branch.id)
+    )
+    assert _artifacts_of(chat, branch) == []
+    (call_copy,) = copy.tool_calls
+    assert call_copy.result.details == PublishedFiles(
+        files=[_published(chat, new_id, with_artifact=False)]
+    )
+    chat.hard_delete(chat.source)
+    assert new_id in chat.stored()
 
 
 def _question_request(

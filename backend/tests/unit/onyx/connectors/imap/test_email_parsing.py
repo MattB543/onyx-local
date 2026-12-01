@@ -123,8 +123,12 @@ def test_converter_still_attributes_recipients_when_sender_fails() -> None:
         email_headers=_headers(sender='"', recipients="Bob <bob@example.com>"),
         include_perm_sync=False,
     )
-    assert doc.primary_owners is not None
-    emails = {owner.email for owner in doc.primary_owners}
+    # Fork: the sender is the primary owner and the recipients are the
+    # secondary owners (the Gmail connector's convention, which the email-CRM
+    # payload builder reads), so the recipients are attributed there.
+    assert doc.primary_owners == []
+    assert doc.secondary_owners is not None
+    emails = {owner.email for owner in doc.secondary_owners}
     assert emails == {"bob@example.com"}
 
 

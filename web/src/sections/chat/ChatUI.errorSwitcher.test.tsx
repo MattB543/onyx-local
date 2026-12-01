@@ -25,11 +25,6 @@ jest.mock("@/app/app/message/MultiModelResponseView", () => ({
   __esModule: true,
   default: () => null,
 }));
-jest.mock("@/components/chat/DynamicBottomSpacer", () => ({
-  __esModule: true,
-  default: () => null,
-}));
-
 const SESSION_ID = "session-1";
 
 function message(overrides: Partial<Message> & { nodeId: number }): Message {
@@ -122,6 +117,68 @@ function renderChat(onMessageSelection: (nodeId: number) => void) {
 beforeEach(() => {
   useChatSessionStore.setState({ currentSessionId: null, sessions: new Map() });
   useChatSessionStore.getState().setCurrentSession(SESSION_ID);
+});
+
+describe("fork rows in the turn layout", () => {
+  // Upstream #18205 groups each turn (a user message and its replies) in one
+  // `[data-chat-turn]` element and gives the latest turn the viewport's
+  // height; the scroll container anchors on those groups.
+  it("keeps the error pager inside the failed reply's turn", () => {
+    loadFailedRetry([255, 256], true);
+    renderChat(jest.fn());
+
+    const switcher = screen.getByTestId("ChatUI/error-switcher");
+    const turn = switcher.closest("[data-chat-turn]");
+    expect(turn).not.toBeNull();
+    // The failed reply's turn, not the latest one that followed it.
+    const turns = Array.from(document.querySelectorAll("[data-chat-turn]"));
+    expect(turns).toHaveLength(2);
+    expect(turns[0]).toBe(turn);
+    // Inside the error's own row, so the turn's last child is still a row.
+    expect(switcher.closest("#message-256")).not.toBeNull();
+  });
+
+  it("puts the branch-origin row before the first turn, outside every turn", () => {
+    loadFailedRetry([255, 256], true);
+    useChatSessionStore.getState().updateSessionData(SESSION_ID, {
+      forkedFrom: { chatSessionId: "origin-1", description: "Colors" },
+    });
+    renderChat(jest.fn());
+
+    const origin = screen.getByTestId("ChatUI/branch-origin");
+    expect(origin.closest("[data-chat-turn]")).toBeNull();
+    const firstTurn = document.querySelector("[data-chat-turn]");
+    expect(firstTurn).not.toBeNull();
+    expect(
+      origin.compareDocumentPosition(firstTurn!) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(screen.getByTestId("ChatUI/branch-origin-link")).toHaveAttribute(
+      "href",
+      expect.stringContaining("origin-1")
+    );
+  });
+
+  it("hides the branch-origin row until the oldest messages are loaded", () => {
+    loadFailedRetry([255, 256], true);
+    useChatSessionStore.getState().updateSessionData(SESSION_ID, {
+      forkedFrom: { chatSessionId: "origin-1", description: "Colors" },
+      hasOlderMessages: true,
+    });
+    renderChat(jest.fn());
+
+    expect(screen.queryByTestId("ChatUI/branch-origin")).toBeNull();
+  });
+
+  it("shows the branch-origin row in a branch that has no messages yet", () => {
+    useChatSessionStore.getState().updateSessionData(SESSION_ID, {
+      forkedFrom: { chatSessionId: "origin-1", description: null },
+    });
+    renderChat(jest.fn());
+
+    expect(screen.getByTestId("ChatUI/branch-origin")).toBeInTheDocument();
+    expect(document.querySelector("[data-chat-turn]")).toBeNull();
+  });
 });
 
 describe("chain-end error switcher", () => {

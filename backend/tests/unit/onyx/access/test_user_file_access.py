@@ -173,6 +173,9 @@ class TestUserCanAccessChatFile:
         # go through execute().first() (CHAT_IMAGE_GEN since upstream scoped
         # generated files to their chat session); None means "no such row".
         db_session.execute.return_value.first.return_value = None
+        # The chat output row is read as tuples since upstream #18262 (a
+        # published file reaches its chat through its artifact).
+        db_session.execute.return_value.tuples.return_value.first.return_value = None
         db_session.query.return_value.scalar.side_effect = [
             False,  # not an owned UserFile
             True,  # is a CRM contact profile picture

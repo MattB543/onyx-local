@@ -10,7 +10,7 @@ from typing import Any
 from onyx.agents.tools import ToolInvocation
 from onyx.chat.renderer import ToolRenderer
 from onyx.llm.cancellation import CancellationSignal
-from onyx.llm.models import ToolCall, ToolResult
+from onyx.llm.models import ToolCall, ToolResult, ToolResultFields
 from onyx.server.query_and_chat.placement import Placement
 from onyx.server.query_and_chat.streaming_models import Packet, ToolCallDebug
 from onyx.tools.interface import Tool
@@ -79,7 +79,9 @@ def start_packet(
 
 def render_tool_call(
     tool: Tool,
-    result: ToolResult | None,
+    # A tool's result, or the record of one that the chat saved (upstream
+    # split the two classes in #18155; the renderer takes what they share).
+    result: ToolResultFields | None,
     arguments: dict[str, Any] | None = None,
     placement: Placement = DEFAULT_PLACEMENT,
 ) -> list[Packet]:
@@ -101,7 +103,7 @@ def render_tool_call(
 
 def result_packet(
     tool: Tool,
-    result: ToolResult,
+    result: ToolResultFields,
     placement: Placement = DEFAULT_PLACEMENT,
 ) -> Packet:
     """The delta packet that shows the call's result."""
