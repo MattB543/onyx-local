@@ -1238,3 +1238,87 @@ conflict density is low (144 conflicted files over the whole range).
      marker, so the chat-fork guard can miss an active stream.
   8. (pre-existing) two raw files with the same basename dropped together: one stays
      UPLOADING (client matches temp ids by filename, `providers.tsx:344`).
+
+## Batch 3 — 2d167c6ce9 (2026-11-30, 250 commits, 1795→1545 behind; ~36 min merge)
+
+- Merge commit 987afb2879; follow-ups 8f8d4015f5, 3934fd7133, 58774f0e02, 3a70a971dd,
+  0716245bfc, 0617027b20.
+- Conflicts: 22 (as probed). New (not in the recurring table): `google_utils/resources.py`
+  (upstream file + `GoogleCalendarService`; fork-only `RefreshableDriveObject` retired,
+  unreferenced), `imap/config.py` (upstream field policies + fork `lookback_days` with a
+  SCOPE policy), `tools/built_in_tools.py` (TAKE THEIRS — `CITEABLE_TOOLS_NAMES` moved to
+  `tools/constants.py`, CRM entry ported there), `chat/llm_loop.py` (`timezone` kept;
+  `should_cite_documents` dropped per #15592), `db/chat.py` (all fork chat-fork code +
+  upstream chat-history block; fork delta numstat identical 1017/8), `lib/utils.ts` (fork
+  `cn`, 8 CRM files), `form/FieldRendering.tsx` (upstream `InputNumber` + fork
+  `min={field.min ?? -1}`), `lib/settings/svcSS.ts` (TAKE THEIRS — upstream tolerates 404
+  itself now; fork delta retired). Accepted deletes: `Dropdown.tsx`, `TimeRangeSelector.tsx`,
+  `form/inputs/NumberInput.tsx`, `AddConnector.tsx` (whitelabel `brandName` ported to
+  `components/AddConnectorWrapper.tsx`).
+- Deviations from playbook defaults:
+  - **`LICENSE_ENFORCEMENT_ENABLED=false` kept as a FORK opt-out** (3a70a971dd). Upstream
+    #15640 removed the variable and loads EE code whenever present; fork prod sets it to
+    `false` for MIT-only (EC2 guide, env template). With it, `is_ee_available()` returns
+    False (3 tests). Retire by deleting one block to adopt upstream's model.
+  - **Upstream's new agent hooks HELD BACK**: `.claude/settings.json` and `.codex/hooks.json`
+    (Stop/UserPromptSubmit hooks that run pre-commit on every file a turn changed and block
+    the stop on findings). The hook script and AGENTS.md text are merged; the two config
+    files stay at the fork's version. Owner decision; apply with
+    `git checkout upstream/main -- .claude/settings.json .codex/hooks.json`. These files will
+    show up as fork deltas in later batches.
+- Out-of-marker fixes (none had a conflict marker):
+  - 8f8d4015f5 — upstream #15512: `tool_definition()` returns `ToolDefinition`; six CRM tools
+    + `search_calendar` still returned dicts (any chat with them attached would break).
+    Found by ty.
+  - 3934fd7133 — upstream #15496: chat summaries are SUMMARY rows with cutoff `chat:<id>`;
+    the chat fork's integer comparison never matched, so a branch of a summarized chat lost
+    its summary. NO conflict/test/ty signal. Now copied as a SUMMARY row with a remapped
+    cutoff; unit + integration tests updated.
+  - 58774f0e02 — field policies for the Calendar connector config (#15556 test).
+  - 0716245bfc — upstream #15525: an open Opal dropdown swallows Escape at the window, so
+    `CrmCategoryField`/`PrincipalPicker` saved a discarded draft; new `useEscapeInside`.
+  - 0617027b20 — alembic merge `9bef83eb2bfa`; ruff I001 ignore for one upstream test.
+- New upstream patterns:
+  - Every fork connector config field needs a `FieldPolicy` (upstream edit planner:
+    narrowing `lookback_days` requests a prune, widening a backfill); every fork Tool returns
+    `ToolDefinition`.
+  - Upstream now ships agent hooks and edition gating in the repo — check `.claude/`,
+    `.codex/` and env-var removals each batch.
+  - A wrapper's React key handler cannot see Escape while an Opal dropdown is open.
+  - Main needs `web/lib/shared` rebuilt (new `contracts` export) or tsc reports ~650 false
+    errors.
+  - Fleet-telemetry tests (46, `os.uname`) join the Windows-only failure set.
+- Verification (agent): ruff clean; ty gate PASS (69/121, none new); fork suites + blended
+  areas 3728 passed, 50 failed + 7 errors ALL Windows-only (46 fleet-telemetry `os.uname`, 8
+  process_isolation, save_chat csv, crawler body-bounds); re-run after final edits 414 passed
+  (chat-fork files 21/21); `get_application()` + `check_router_auth` 593 routes (603 with
+  `LICENSE_ENFORCEMENT_ENABLED=false` + custom jobs); alembic single head `9bef83eb2bfa`; tsc
+  0 (TS 7.0.2); jest 71 suites 718/720 → the 2 failures fixed, CRM re-run 68/68; oxlint 2
+  existing fork a11y errors. Installed into main's venv: `pexpect==4.9.0`,
+  `ptyprocess==0.7.0`. NOT RUN: external_dependency_unit + integration, next build, oxfmt,
+  full unit suite, browser checks.
+- DEPLOY FLAGS: migrations 84c15650b1ad, e22aca06966a (**rewrites `chat_message`: column
+  type change under an exclusive lock** — plan downtime), 47af2651bf8b, 1b26b1dfdc54,
+  7c3e9a2d41f6, 90dceb6cd426, 50bbc151ad39, c842ec4b17f4, b88ad1941716, 078171a436f9,
+  14846d586881, c4d8e2f1a9b3, bcf79eb7d0a8, b6d920407aa6 (Basic users can create API keys),
+  0140c82e8a7f, merge 9bef83eb2bfa; tenants af8d808d89dd. **New telemetry (#15434): unless
+  `DISABLE_TELEMETRY=true`, each process and a beat task send instance and connector-setting
+  counts to telemetry.onyx.app — fork env files do not set it.** Env removed:
+  `ENABLE_PAID_ENTERPRISE_EDITION_FEATURES`, `MAX_DRIVE_WORKERS`,
+  `HYBRID_SEARCH_SUBQUERY_CONFIGURATION`; new optional `ONYX_AIRGAPPED`,
+  `ONYX_TELEMETRY_ENDPOINT`. OpenSearch: `title_vector` dropped, quantization-only reindex
+  copies vectors, custom CA trust. Deps: `onyx-devtools` 0.13.10 (dev); web `tinypool` 2.1.2
+  override. User-visible: connector creation runs credential checks first; "Auto" model
+  mode; Firecrawl search provider.
+- Codex review (astra high, strict brief: fork's normal configuration only): 1 MUST-FIX,
+  nothing else. Add Connector's new typed-account form sent Google Calendar to a generic
+  `google_tokens` field instead of the OAuth-app-JSON / service-account upload →
+  `ValidSources.GoogleCalendar` added to `OWN_ACCOUNT_SETUP`
+  (`AddConnectorPage/newAccount.ts`) + selector test (fixed by the orchestrator, jest 2/2).
+  **Every fork Google-style source must be in `OWN_ACCOUNT_SETUP`.** Verified OK by Codex:
+  874 targeted tests; all 7 fork tools' provider schemas identical to pre-batch; chat-fork
+  summary remap across two successive forks; empty-answer persistence, timezone, capacity
+  and permission errors; app factory 606 routes with the license opt-out / 736 without; KMS
+  envelope round trips; 9 edit-planner cases; all 5 custom-job tasks registered in both
+  worker apps; no removed imports/arguments across 48 fork backend files; alembic single
+  head, 509 revisions.
