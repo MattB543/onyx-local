@@ -269,6 +269,7 @@ function renderController() {
         searchParams:
           new URLSearchParams() as unknown as ReadonlyURLSearchParams,
         resetInputBar: jest.fn(),
+        restoreInputBar: jest.fn(),
       }),
     { wrapper }
   );

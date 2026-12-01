@@ -56,9 +56,10 @@ def _mapped_by_litellm(original: Exception) -> Exception:
 
 def test_bedrock_403_mapped_to_connection_error_is_permission_denied() -> None:
     mapped = _mapped_by_litellm(BedrockError(status_code=403, message=MARKETPLACE_BODY))
-    # Guard the premise: this litellm version maps the 403 to a connection
-    # error and puts the raw bytes wrapper in the message.
-    assert isinstance(mapped, APIConnectionError)
+    # Guard the premise: the raw bytes wrapper is in the message. litellm
+    # 1.100 maps this 403 to PermissionDeniedError itself (1.93 mapped it to a
+    # connection error; the `__cause__` test below still covers that shape).
+    assert isinstance(mapped, PermissionDeniedError)
     assert "b'{" in str(mapped)
 
     msg, code, is_retryable = litellm_exception_to_error_msg(mapped, None)

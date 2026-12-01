@@ -208,9 +208,7 @@ def test_load_all_chat_files_uses_raw_chat_upload_token_count() -> None:
         patch(
             "onyx.chat.files.get_chat_upload_token_count", return_value=17
         ) as mock_get_chat_upload_token_count,
-        patch(
-            "onyx.chat.files.build_text_token_estimator"
-        ) as mock_build_estimator,
+        patch("onyx.chat.files.build_text_token_estimator") as mock_build_estimator,
     ):
         loaded_file = load_all_chat_files(
             [
@@ -312,9 +310,7 @@ def test_load_chat_file_keeps_count_when_estimator_fails() -> None:
     def _broken_estimator(_text: str) -> int:
         raise RuntimeError("tokenizer unavailable")
 
-    with patch(
-        "onyx.chat.files._get_or_extract_plaintext", return_value="hello world"
-    ):
+    with patch("onyx.chat.files._get_or_extract_plaintext", return_value="hello world"):
         loaded_file = load_chat_file(
             {"id": "raw-file-1", "type": ChatFileType.PLAIN_TEXT, "name": "note.txt"},
             0,
