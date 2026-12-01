@@ -2079,3 +2079,124 @@ conflict density is low (144 conflicted files over the whole range).
   ends at the ancestors of `9fcb7dc4f567`. 54 fork-only modules import; 665 MIT-mode
   routes; 575 revisions under the single head; 9 catalogs × 7,314 keys. Tools run 1,131
   passed (one timeout in an out-of-scope coding-agent test).
+
+## Batch 11 — 28fc8f7b56 (2026-12-01, 192 commits, 397→205 behind; ~63 min merge)
+
+- Merge commit 00b876b5e9; follow-ups ead4d41e68, 6fd17ac929, 943d421f05, a1834ef39f,
+  3cbc6b72ba, 2c37a22d76, 09699f0c5b, a5d7cae71f. **The merge commit alone fails fork
+  tests and the raw-upload route.** Batch cut just before upstream moved Chat's message
+  components into `lib/timeline` (#18443).
+- Conflicts: 31 (as probed; i18n catalogs auto-merged).
+  - Blends: `access/access.py` (docstring only), `chat/files.py` (upstream `indexed` +
+    fork `estimate_tokens`), `chat/renderer.py` (three fork PAYLOAD branches kept;
+    coding-agent branches dropped), `db/chat.py` (import union; chat fork ported to chat
+    artifacts), `file_store/utils.py` (fork SSRF-safe `save_file_from_url` kept; upstream's
+    simpler `save_chat_output_file`), `imap/connector.py` + `imap/models.py` (fork
+    retries, timeout, retention, quoting, owner split, body parsing kept; upstream's
+    per-message failure, INTERNALDATE filter, optional sender/date, id fallback taken),
+    `acp_stream.py` (`_FORK_PAYLOAD_DELTAS` + upstream `_PRE_STARTS`),
+    `navigation/hooks.ts`, `lib/timeline/acp.ts`, `lib/timeline/chat/events.ts` (fork
+    crm/calendar entries on upstream's lists), `providers.tsx` (+test) (upstream per-file
+    temp ids; fork `getTempIdMap` kept; **`buildFileKey` re-added — auto-merge deleted it
+    and the raw-upload route still needs it**), `useChatController.ts`, `AppPage.tsx`
+    (context-token code dropped with upstream; branch + index-for-later kept),
+    `useChatSessionController.ts` (both load guards; project-files fetch dropped).
+  - Both sides: `main.py`, `streaming_models.py`, `test_websearch_utils.py`, `types.ts`,
+    `useChatSessionStore.ts`.
+  - KEEP OURS minus CodingAgent: `session_loading.py`, `built_in_tools.py`,
+    `tool_constructor.py`.
+  - TAKE THEIRS + port: `AgentMessage.tsx` (`onBranch`), `FieldRendering.tsx`
+    (`min={field.min ?? -1}`, Calendar form), `ChatUI.tsx` (branch-origin row outside the
+    turn groups; error pager inside the error's row; fork "reveal without anchor" RETIRED
+    — upstream's `ChatScrollContainer.tsx` covers it), `toolDisplayHelpers.tsx` (fork
+    `getToolName` RETIRED, no caller left), `lib/utils.ts` (`formatBytes` removed; fork
+    `cn` kept).
+  - ACCEPT DELETE / upstream version: `DynamicBottomSpacer.tsx`,
+    `ChatScrollContainer.tsx`.
+- Out-of-marker fixes:
+  - 6fd17ac929 — the raw chat upload route read the removed
+    `acceptable_file_to_token_count`: **AttributeError on every raw upload** (found by ty;
+    a `SimpleNamespace` test hid it). Also ports #18219: a code upload promoted by "Index
+    for later" becomes a SKIPPED user file, not queued.
+  - 943d421f05 — tool-result spilling: runs only in a chat with a sandbox VM
+    (`HARNESS_SANDBOX_ENABLED`), independent of `CODE_MODE_ENABLED`; over 50,000 chars, or
+    over 6,000 once the step used 200,000. `crm_search` was exempt by upstream's rule, the
+    other six fork tools were not — all seven now exempt (`spill.py`), since the cards are
+    built from the result JSON. New `test_fork_tools_large_results.py`.
+  - a1834ef39f — email→CRM chat gets a title up front; otherwise upstream's parallel chat
+    naming starts a thread and one model call per email.
+  - 3cbc6b72ba — `os.register_at_fork` guarded in upstream's `search_samples.py`; without
+    it nothing that imports `SearchTool` loads on Windows (an edit to an upstream file;
+    upstream/main adds another one in `fleet_telemetry.py`).
+  - 2c37a22d76, a5d7cae71f — fork step renderer: content is null until the result (a
+    finished call no longer keeps a pulsing dot), header reads "<tool> failed" on an error
+    payload; timeline tests.
+  - 09699f0c5b — fork tests ported; ead4d41e68 — alembic merge `f0f7c9eb6ab4`.
+- Status of the flagged items: `user_preferences` move NOT APPLICABLE (the fork added no
+  column to `user` and reads none of the 21 moved ones; CRM settings live on the admin
+  `ChatPreferencesPage.tsx`, not the reorganised user settings). `run_chat_turn` signature
+  unchanged. Think tool / coding agent removals clean (registry pinned as upstream's eight
+  + fork's seven). User-delete cleanup (#18419) only deletes files after commit; fork FKs
+  to `user` are SET NULL or CASCADE. Integrations gate is frontend-only. Document
+  conversion stage is OPTIONAL and off by default (`ENABLE_CONVERSION_STAGE`); tunnel
+  compose and dev launcher need nothing. `/app/crm` navigation and the Calendar form
+  field kept. Tool dump of the seven tools byte-identical before / after.
+- Least sure: branch artifact rows ran on the fake DB only (on Postgres the version insert
+  depends on the file store having committed the copy's record); in a one-turn branch the
+  origin row sits just above the viewport on open (not seen in a browser); the IMAP window
+  is now exact, not whole days, and a sender-less mail has empty `primary_owners`;
+  "<tool> failed" is a new header string; email→CRM chat titles now carry the email
+  subject; raw uploads still match temp ids by size+name (upstream's same-name fix not
+  ported).
+- New upstream patterns:
+  - Upstream renamed a model field a fork route reads; only ty caught it (the fork's test
+    used a `SimpleNamespace`).
+  - Upstream code can be POSIX-only at import (`os.register_at_fork`).
+  - An auto-merge can DELETE a helper the fork still calls (`buildFileKey`) — no conflict.
+  - `git merge-tree --write-tree` gives the pure merge, which separates resolutions from
+    out-of-marker edits when reviewing.
+  - New recurring conflicts: `imap/*`, `acp_stream.py`, `providers.tsx`,
+    `lib/timeline/{acp,chat/events}.ts`.
+- Verification (agent): ruff clean; ty gate PASS (69/112, none new); pytest blended areas
+  4,791 passed / 138 failed (135 code-mode `monty`, crawler, csv MIME, one fork mock —
+  fixed); final re-run 1,849 passed / 2 failed (`time.tzset`, Windows-only, upstream's new
+  `test_imap_poll_window.py`). Mutation checks: artifact copy off → 4 fail; spill
+  exemption off → 12; web error mapping off → 6; loading port off → 5. Nine backend lint
+  checks, migration determinism, feature map pass. `get_application()` +
+  `check_router_auth` 684 routes (694 MIT + custom jobs); 54 fork-only modules import;
+  alembic single head `f0f7c9eb6ab4`; tsc 0 (own shared build); jest 146 suites / 1,719
+  passed; oxlint 0 errors on touched files; 9 catalogs × 7,888 keys, 14 fork keys. Nothing
+  installed in main's venv. NOT RUN: external_dependency_unit, integration, e2e, next
+  build, oxfmt, full unit suite, browser, live Celery, migrations on a database, any
+  sandbox VM.
+- DEPLOY FLAGS: migrations 170d8004af5b, 2d7510746863, 3b7e2c9d41a6, 3f7b2c9d4e61,
+  4d900adc4242, 5d1f8a6c2e47, 7a3c9e5b1d08, c2caf6a8285c, c4e8a1f3b2d7, c828aae2888b,
+  d5f9b2a4c3e8 (**drops 21 `user` columns** after copying them to `user_preferences`),
+  e08a3dc8052a, e6a0c3b5d4f9, f7b1d4c6e5a0, fe5404156f8c (deletes the CodingAgentTool
+  row), merge f0f7c9eb6ab4. **Upstream rewrote 730bce2814a0 (landed in batch 10): it now
+  decrypts with env keys only, so under KMS a per-user API-key MCP server's header
+  template is skipped with a warning** (the fork has no MCP servers). Web:
+  `@jvmr/pptx-to-html` 1.1.2, `react-easy-crop` 6.2.5 (`bun install`). Python: none.
+  `MAX_LLM_CYCLES` default 6 → 30 (email→CRM turns can run longer). Fleet telemetry (on
+  unless `DISABLE_TELEMETRY=true`) now also sends LLM failure category, provider type,
+  active users and build commit. No image change in `docker-compose.prod.yml`.
+- Codex review (astra high, strict brief): **PASS**, no findings. Verified: all seven
+  fork tools keep their complete result JSON — a 60,738-character result after the step
+  budget was already exceeded reached the model request, the live packet and the replayed
+  packet in full, with the sandbox hook off and with a mocked VM. v1 timeline: named step,
+  loading body while running, own body on success / reload, failed header + error body on
+  a tool error, single step as its own card, parallel calls separate, `onBranch` on both
+  toolbars. Raw uploads: temp id + token count per accepted file, attach on send, "Index
+  for later" queues a document and saves a code file as SKIPPED; no production fork caller
+  of a removed helper (118 tests). Branching: distinct artifact rows, version rows, blobs
+  and thumbnails, parents flushed before dependents, no new ordinary-chat table or column
+  missed; origin row once outside the turn groups, error pager inside its own row (44
+  tests; real Postgres inserts not verified). Email→CRM: non-empty title before turn
+  preparation, so no naming thread; call matches `run_chat_turn` (151 tests). IMAP:
+  retention clamps the start before the exact `[start, end)` INTERNALDATE filter,
+  consecutive windows pass, connection errors stay on the retry path (64 tests; the two
+  Windows `time.tzset` cases fail). No fork access to the 21 moved `User` columns;
+  fe5404156f8c deletes only `CodingAgentTool`; fork FKs SET NULL / CASCADE (live user
+  deletion not verified). 54 fork-only modules import, 415 imported-function calls match
+  their signatures; 694 MIT routes with custom jobs; 591 revisions under the single head
+  `f0f7c9eb6ab4`; 9 catalogs × 7,888 keys. 1,634 targeted tests passed.
