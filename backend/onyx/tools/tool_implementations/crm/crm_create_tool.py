@@ -25,6 +25,7 @@ from onyx.file_store.utils import save_file_from_url
 from onyx.llm.models import ToolDefinition, ToolResult
 from onyx.tools.interface import Tool
 from onyx.tools.models import CodeModeExposure, ToolCallException, ToolContext
+from onyx.tools.ordering import ToolRank
 from onyx.tools.tool_implementations.crm.models import (
     add_similar_principals,
     is_crm_schema_available,
@@ -104,6 +105,8 @@ def _not_applied_fields(data: dict[str, Any], applied: tuple[str, ...]) -> list[
 class CrmCreateTool(Tool):
     NAME = "crm_create"
     DISPLAY_NAME = "CRM Create"
+    # Fork: the tool's slot in upstream's tool order (onyx/tools/ordering.py).
+    rank = ToolRank.CRM
     DESCRIPTION = (
         "Create a contact, organization, or tag. An existing email (contact) or name "
         "(org, tag; ignoring case) returns 'already_exists': contact/org tags are "

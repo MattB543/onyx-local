@@ -34,6 +34,11 @@ class ToolRank(IntEnum):
     IMAGE_GENERATION = auto()
     MEMORY = auto()
     KNOWLEDGE_GRAPH = auto()
+    # Fork: the six CRM tools (in name order within the rank), then Calendar
+    # Search. Built-in tools, so they come before orchestration and
+    # integrations. A rank is a sort key only; nothing stores its number.
+    CRM = auto()
+    CALENDAR = auto()
     SKILLS_LIST = auto()
     SKILLS_READ = auto()
     # Copies a skill's files into the sandbox: a skill operation, though it

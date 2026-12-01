@@ -18,6 +18,7 @@ from onyx.db.enums import CrmAttendeeRole, CrmInteractionType
 from onyx.llm.models import ToolDefinition, ToolResult
 from onyx.tools.interface import Tool
 from onyx.tools.models import CodeModeExposure, ToolCallException, ToolContext
+from onyx.tools.ordering import ToolRank
 from onyx.tools.tool_implementations.crm.attendee_resolution import resolve_attendees
 from onyx.tools.tool_implementations.crm.models import (
     is_crm_schema_available,
@@ -67,6 +68,8 @@ def _unresolved_attendee_warning(item: dict[str, Any]) -> str:
 class CrmLogInteractionTool(Tool):
     NAME = "crm_log_interaction"
     DISPLAY_NAME = "CRM Log Interaction"
+    # Fork: the tool's slot in upstream's tool order (onyx/tools/ordering.py).
+    rank = ToolRank.CRM
     DESCRIPTION = (
         "Log a call, meeting, email, note, or event. Link contact_id and/or "
         "organization_id. Give attendees by email or name; the result reports matches "

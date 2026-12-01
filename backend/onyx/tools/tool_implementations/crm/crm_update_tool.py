@@ -36,6 +36,7 @@ from onyx.file_store.utils import save_file_from_url
 from onyx.llm.models import ToolDefinition, ToolResult
 from onyx.tools.interface import Tool
 from onyx.tools.models import CodeModeExposure, ToolCallException, ToolContext
+from onyx.tools.ordering import ToolRank
 from onyx.tools.tool_implementations.crm.attendee_resolution import resolve_attendees
 from onyx.tools.tool_implementations.crm.models import (
     add_similar_principals,
@@ -122,6 +123,8 @@ def _tag_refs(tags: list[CrmTag]) -> list[dict[str, str]]:
 class CrmUpdateTool(Tool):
     NAME = "crm_update"
     DISPLAY_NAME = "CRM Update"
+    # Fork: the tool's slot in upstream's tool order (onyx/tools/ordering.py).
+    rank = ToolRank.CRM
     DESCRIPTION = (
         "Change an existing contact, organization, or interaction by UUID. Send only "
         "fields to change; use add_tag_ids / remove_tag_ids for tags. Unknown fields "

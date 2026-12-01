@@ -17,6 +17,7 @@ from onyx.db.models import Connector
 from onyx.llm.models import ToolDefinition, ToolResult
 from onyx.tools.interface import Tool
 from onyx.tools.models import CodeModeExposure, ToolCallException, ToolContext
+from onyx.tools.ordering import ToolRank
 from onyx.tools.tool_implementations.calendar.models import (
     is_calendar_search_schema_available,
     parse_datetime_maybe,
@@ -40,6 +41,8 @@ logger = setup_logger()
 class SearchCalendarTool(Tool):
     NAME = "search_calendar"
     DISPLAY_NAME = "Calendar Search"
+    # Fork: the tool's slot in upstream's tool order (onyx/tools/ordering.py).
+    rank = ToolRank.CALENDAR
     DESCRIPTION = (
         "Search indexed Google Calendar events by date range, people, calendar, "
         "status, or text. Use this for scheduling questions such as upcoming meetings "

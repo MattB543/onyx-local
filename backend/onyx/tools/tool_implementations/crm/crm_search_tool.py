@@ -17,6 +17,7 @@ from onyx.db.crm import (
 from onyx.llm.models import ToolDefinition, ToolResult
 from onyx.tools.interface import Tool
 from onyx.tools.models import CodeModeExposure, ToolCallException, ToolContext
+from onyx.tools.ordering import ToolRank
 from onyx.tools.tool_implementations.crm.models import (
     REFER_BY_NAME_NOTE,
     is_crm_schema_available,
@@ -70,6 +71,8 @@ def _serialize_result(
 class CrmSearchTool(Tool):
     NAME = "crm_search"
     DISPLAY_NAME = "CRM Search"
+    # Fork: the tool's slot in upstream's tool order (onyx/tools/ordering.py).
+    rank = ToolRank.CRM
     DESCRIPTION = (
         "Keyword search across CRM contacts, organizations, interactions, and tags. "
         "Search before creating to avoid duplicates. To filter by status, tag, org, "

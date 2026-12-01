@@ -23,6 +23,7 @@ from onyx.llm.models import ToolDefinition, ToolResult
 from onyx.server.features.crm.csv_utils import is_date_only
 from onyx.tools.interface import Tool
 from onyx.tools.models import CodeModeExposure, ToolCallException, ToolContext
+from onyx.tools.ordering import ToolRank
 from onyx.tools.tool_implementations.crm.models import (
     REFER_BY_NAME_NOTE,
     is_crm_schema_available,
@@ -88,6 +89,8 @@ def _applies_to(filter_name: str) -> str:
 class CrmListTool(Tool):
     NAME = "crm_list"
     DISPLAY_NAME = "CRM List"
+    # Fork: the tool's slot in upstream's tool order (onyx/tools/ordering.py).
+    rank = ToolRank.CRM
     DESCRIPTION = (
         "List CRM records by structured filters instead of keywords, e.g. all leads, "
         "contacts with a tag, an org's interactions, or contacts/orgs updated this "

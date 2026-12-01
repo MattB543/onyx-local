@@ -20,6 +20,7 @@ from onyx.db.crm import (
 from onyx.llm.models import ToolDefinition, ToolResult
 from onyx.tools.interface import Tool
 from onyx.tools.models import CodeModeExposure, ToolCallException, ToolContext
+from onyx.tools.ordering import ToolRank
 from onyx.tools.tool_implementations.crm.models import (
     REFER_BY_NAME_NOTE,
     is_crm_schema_available,
@@ -62,6 +63,8 @@ RELATED_PAGE_SIZE = 10
 class CrmGetTool(Tool):
     NAME = "crm_get"
     DISPLAY_NAME = "CRM Get"
+    # Fork: the tool's slot in upstream's tool order (onyx/tools/ordering.py).
+    rank = ToolRank.CRM
     DESCRIPTION = (
         "Get a CRM record by UUID. Contacts include tags and owners; organizations "
         "include tags; interactions include attendees and their linked contact/org. "
