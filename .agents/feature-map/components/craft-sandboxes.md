@@ -32,10 +32,16 @@ An operator deploys sandboxes on Kubernetes (the default) or Docker Compose.
 When the pod template, RBAC or network setup is wrong, provisioning fails and
 the user sees Craft fail to start.
 
-A third runtime is in development: Firecracker micro-VMs on KVM nodes, opt-in
-with `SANDBOX_RUNTIME=firecracker` (default `pod`). It is not wired to the API
-server yet, so users and operators do not see it. The Kubernetes and Docker
-paths do not change.
+A third runtime is in development: Firecracker micro-VMs on KVM nodes, with
+`SANDBOX_RUNTIME=firecracker` or `auto` (backend default `pod`; `off` acts as
+`pod`). It serves chat sandbox tools, not Craft build sessions. With `auto`,
+chats get the tools only while a live registered node reports the template
+(`backend/onyx/microvm/availability.py`). Admins see the runtime, the nodes and
+why tools are off at `GET /admin/sandbox/status`
+(`backend/onyx/server/features/microvm/admin_api.py`, single tenant only) and
+on the admin page `/admin/sandbox` (`web/src/views/admin/SandboxStatusPage/`,
+hidden on cloud). The
+Kubernetes and Docker paths do not change.
 
 In this document "session workspace" is the directory of one session under
 `/workspace/sessions`. "Workspace" alone, as in "workspace policy", means the
@@ -60,9 +66,28 @@ This component owns:
   agent forwards each `Sandboxd` call, routed by the `x-sandbox-id` metadata,
   over mTLS and then vsock, without decoding it. The guest daemon runs as
   root, but it runs each command as the sandbox user (uid 1000,
-  `--command-user`). Session saves in this
-  runtime hold only `attachments/`, without dependencies
-  (tar + zstd). The node agent moves the archive to and from object storage
+  `--command-user`). `BrowserStart` and `BrowserStop` run one headless
+  Chrome per VM, owned by the daemon outside the command cgroups, so it
+  outlives each command; clients attach to its DevTools (CDP) port. With
+  Chrome it starts the browser service, which owns the tabs of each chat,
+  and relays vsock port 3011 to it. The API server reaches the service
+  through the node agent's `Dial`, in the service's length-prefixed frames:
+  one exchange per agent browser call (`HarnessSandbox.browser_call`), and
+  one long stream per live view (`open_browser_stream`), which the chat's
+  browser websocket route pumps to the owner's browser. The view re-reads the
+  session cookie and the user at each lease renewal and closes on a logout,
+  a deactivation or a lost permission. A check that cannot complete closes
+  the view with 1012, and the reconnect checks again. The routes refuse the
+  browser when the settings cannot be read. The same routes write file chooser
+  uploads, serve the files that the browser downloaded into the chat's
+  `downloads/` (`GET /chat/sessions/{id}/browser/downloads/{name}`), and
+  clear browser data.
+  Session saves in this
+  runtime hold each session's top-level files and directories, the chat's
+  browser `downloads/` included. They leave out dependencies, caches, the
+  file copies in `attachments/` and browser uploads (tar + zstd). The
+  browser profile, with its sign-in cookies, is a session save too: the
+  session named by the sandbox ID. The node agent moves the archive to and from object storage
   with presigned URLs from the API server.
 
 Neighbours:
@@ -82,6 +107,11 @@ new integrated harness. Existing Craft keeps its current sandbox image and
 skills. The new image is an input to `deployment/craft-fc/rootfs/build-rootfs.sh`. It includes execution tools and
 assets, without OpenCode or the current Python sidecar. The existing converter
 adds init, the static Go daemon and relay, overlays, and the rootfs manifest.
+Its `container` target (`craft-runtime:<tag>-container`) adds the guest
+daemon, `firewall-init` and iptables for one sandbox per container where there
+is no KVM. There the daemon runs as uid 1000 in `--container` mode, on TCP with
+TLS and a key from `--key-file` (no node agent, no `SetKey` race); Init skips
+the clock and entropy. No backend uses it yet.
 In a Firecracker VM, managed content mounts on read-only, noexec drives at
 `/mnt/user-uploads` and `/mnt/spaces` (each swappable with the same A/B slot
 mechanism); scripts run through interpreters. Skills go to the guest daemon's
@@ -229,6 +259,14 @@ port of the user, so a restored session can get a different port
   multi-tenant deployments it deletes the resources of tenants that no longer
   exist, after the same grace period; single-tenant deployments retain
   resources labelled with another tenant.
+- Craft resource listing omits harness sandboxes, which carry
+  `onyx.app/sandbox-kind=harness`
+  (`backend/onyx/server/features/build/sandbox/labels.py:is_harness_resource`). They keep the
+  component labels, so the egress proxy still identifies them. If a listed
+  resource has the harness label when `delete_resource` reads it again, the call
+  raises "Resource ownership changed" and the sweep records a retry.
+  `terminate` deletes by the Craft name (`sandbox-<id8>`), so it does not reach
+  harness resources, which use other names.
 
 **Managed content.** Provisioning and a live push build the skills and user
 library payload with the same code
@@ -266,7 +304,7 @@ sandbox it re-mints only when `has_active_craft_pat` is false, for example
 after a password change revoked it ([[auth-and-identity]]). The proxy reads
 the stored token on each request, so a new token takes effect at once.
 
-**Firecracker runtime (in progress, `SANDBOX_RUNTIME=firecracker` only).**
+**Firecracker runtime (in progress, `SANDBOX_RUNTIME=firecracker` or `auto` only).**
 `backend/onyx/microvm/` is the api_server side of the micro-VM runtime:
 - `backend/onyx/microvm/agent_client.py`: a typed mTLS client for the host
   agent, with session saves (capture, upload, discard, restore) and the
@@ -358,24 +396,33 @@ Harness sandboxes (the agent harness runs outside the sandbox):
   search result files use them: see
   the docstring of `tools/tool_implementations/sandbox/file_copies.py`
   ([[code-execution]])), and busy signals (turn,
-  background-copy and parked-approval marks).
+  background-copy, parked-approval and live view marks; an open live view
+  renews its `browser_view:<chat>` mark).
   `read_file`, `write_file`,
   `delete_file` and `delete_listed_files` also take an absolute path under
   `ONYX_VM_FILES_ROOT` (`/tmp/onyx`,
   `server/features/build/sandbox/harness_base.py:onyx_vm_path`), which the
   daemon confines to its onyx root with no session: the call wakes the VM but
   restores no session, and session saves never include the path. They refuse
-  every other path outside the session directory. `publish_files` reads
-  through `read_file`. `render_first_page` draws a JPEG of the first page of a
-  `.pdf`, `.pptx` or `.docx` at a path that `read_file` accepts (a
-  session path or one under `ONYX_VM_FILES_ROOT`, through `_file_target`)
-  with the root drive's poppler and LibreOffice, as typed argv execs
+  every other path outside the session directory. A publish (`library_create_library_file`) reads
+  through `read_file`. `render_preview` converts a `.pptx` or `.docx` to a
+  PDF with the root drive's LibreOffice and, when the caller asks for the
+  first page, draws a JPEG of it (also of a `.pdf`) with poppler. The
+  source is a path that `read_file` accepts (a session path or one under
+  `ONYX_VM_FILES_ROOT`, through `_file_target`), or file bytes, which it
+  writes into its scratch directory and which need no chat session (a
+  `HarnessSandboxKey`, not a `HarnessSandboxRef`). It runs typed argv execs
   (`daemon.run`, no shell) in a scratch directory under
-  `ONYX_VM_FILES_ROOT/renders` that it deletes, by the caller's deadline
-  (`publish_files` gives all renders of a call one 30 s budget, which starts
-  once the call has its sandbox). It returns
-  None on any failure; a cancel, or a step that ends without a result (a
-  broken stream), kills the running step before the delete. LibreOffice runs
+  `ONYX_VM_FILES_ROOT/renders` that it deletes, within the caller's budget,
+  which starts once the VM runs (a publish gives all renders of a call one
+  30 s budget from its first read; a chat file preview gets 30 s). It
+  returns None only when the converter rejects the file (a step fails, or
+  LibreOffice makes no PDF); an output that is too large, or a first page
+  that poppler cannot draw from a converted PDF, is None in the result. It
+  raises `RenderBudgetSpentError` when the budget runs out, and the
+  sandbox's own errors when the sandbox cannot be reached, after which a
+  retry can succeed. A cancel, or a broken stream, kills the running step
+  before the delete. LibreOffice runs
   without the AF_UNIX shim of
   `backend/onyx/skills/builtin/pptx/scripts/office/soffice.py`: the guest
   allows AF_UNIX sockets, and `deployment/craft-runtime/check-kvm.sh` runs
@@ -398,8 +445,19 @@ Harness sandboxes (the agent harness runs outside the sandbox):
   `provisioning_attempt_number` counts Craft's pods; harness calls do not
   read it: the harness's own attempt record (`harness_state.last_attempt`)
   fences VMs.
+- `.../sandbox/daemon_harness.py:DaemonHarnessSandbox` holds the logic that
+  every guest daemon (sandboxd) backend shares: exec records, stdin, Stop,
+  file calls, `stat_files`, skills, renders, session setup, turn-end saves
+  and the purges (`purge_session` / `purge_sandbox`, on the
+  `HarnessSandbox` interface; `.../firecracker/purge.py` calls them through
+  `get_harness_sandbox`). A backend gives the hooks: the running instance
+  (daemon client and `(attempt, generation)`), the instance if it runs, a
+  `SessionTransfer` for saves and restores
+  (`.../firecracker/session_saves.py`), the session-setup fence, the stop
+  for a purge, `_forget_sandbox` (clears the backend's own records of a
+  purged sandbox), and `touch`.
 - `.../sandbox/firecracker/harness_sandbox.py:FirecrackerHarnessSandbox`
-  implements it on the microvm code: wake on the first call (capacity
+  implements the hooks on the microvm code: wake on the first call (capacity
   retry for 10 s), Init only when `Health.initialized` is false or the
   Health generation is not the VM's generation (under a cache lock per VM
   instance, so concurrent wakes run one Init). Exec
@@ -412,7 +470,7 @@ Harness sandboxes (the agent harness runs outside the sandbox):
   Each command has a client label; when Start gets no answer, the harness
   finds the command by that label and adopts it.
 - `.../sandbox/harness_factory.py:get_harness_sandbox` returns it with
-  `SANDBOX_RUNTIME=firecracker` and `SANDBOX_FC_TEMPLATE`
+  `SANDBOX_RUNTIME=firecracker` or `auto`, and `SANDBOX_FC_TEMPLATE`
   (`backend/onyx/microvm/configs.py:HARNESS_SANDBOX_ENABLED`), the source image
   tag of the root drive. Each node names its templates
   `<tag>-<key hash[:12]>` and the hash differs per node, so
@@ -421,7 +479,8 @@ Harness sandboxes (the agent harness runs outside the sandbox):
   `get_sandbox_manager` (pod or Docker).
 - Session saves (`.../firecracker/session_saves.py`): the idle evictor
   (node reports, `get_eviction_policy`, 15 min) saves each session on the
-  VM first, in the background: CaptureSession of the session's top-level
+  VM first, in the background, through `AgentSessionTransfer` (the
+  `SessionTransfer` of Firecracker): CaptureSession of the session's top-level
   directories and files (without dependencies, caches and the chat file
   and search result file copies in `attachments/`; files go under
   `.onyx-top-level` in the archive, which older daemons restore as a
@@ -436,6 +495,15 @@ Harness sandboxes (the agent harness runs outside the sandbox):
   placement is still that instance. Session setup takes no command slot.
   The stop renews its sandbox lock before each session's save and keeps the
   VM if it lost the lock. A session with no directory keeps its last save.
+  The browser profile (the user's sign-ins) is the session named by the
+  sandbox ID (`chrome/` in it): the browser calls restore it like a chat
+  session before Chrome starts (and set up the chat's own session, where its
+  downloads go), chat retention keeps it (`get_retained_session_ids`), a stop closes Chrome (`BrowserStop`) before
+  it saves the sessions so the cookies are written, its save leaves out
+  Chrome's caches and locks (`BROWSER_PROFILE_EXCLUDED_NAMES`), a turn end
+  never saves it, and a sandbox purge and "clear browser data" delete it.
+  A clear whose VM is on a node that is not registered drops the
+  placement record, so that VM never serves the old profile again.
   A configuration error in the eviction
   policy turns idle eviction off; it never fails the node report.
   On a draining node (NodeInfo drain state, read by each report) every VM
@@ -506,7 +574,7 @@ Harness sandboxes (the agent harness runs outside the sandbox):
    `_require_container` raises a version-skew error when the template lacks an
    expected container.
 4. `pods-watch-rbac` **`pods:watch` is required.**
-   `server/features/build/sandbox/kubernetes/kubernetes_sandbox_manager.py:KubernetesSandboxManager._wait_for_pod_ready` uses
+   `server/features/build/sandbox/kubernetes/pods.py:SandboxPodOps._wait_for_pod_ready` uses
    `kubernetes.watch.Watch()`. Python never names the verb, so a search for
    RBAC needs misses it. Without it, provisioning fails whenever the pod is not
    ready at the first read, with no polling fallback. Only a real cluster test
@@ -617,8 +685,9 @@ Harness sandboxes (the agent harness runs outside the sandbox):
   toward the Kubernetes limit. Because sleep is fail-closed, a Kubernetes
   session above the limit can keep its sandbox awake. These consequences are
   reasoned from the code, not tested.
-- Agent browser state lives outside the session workspace and is lost on
-  sleep. Saving it would put login cookies in FileStore snapshots.
+- In Craft (pod and Docker), agent browser state lives outside the session
+  workspace and is lost on sleep. The Firecracker chat browser saves its
+  profile, login cookies included, in the file store as a session save.
 - Docker mode mounts the host Docker socket in the API server and background
   worker. Only enable it on hosts you control (see the sandbox `README.md`).
 
@@ -680,6 +749,9 @@ Harness sandboxes (the agent harness runs outside the sandbox):
   the image and runs the daemon, init, restore, and tool smoke tests on x86
   KVM with the pinned guest kernel. Container smoke and rootfs conversion
   alone do not establish VM tool coverage.
+- Container image: `deployment/craft-runtime/check-container.sh` runs the
+  daemon in the `container` target (as uid 1000, and through `firewall-init`)
+  and calls it over TLS (`microvm/internal/guestd/containertest`).
 - Unit: `backend/tests/unit/onyx/server/features/craft/sandbox/`.
 - Lifecycle, sweep and snapshots with real Postgres and Redis:
   `backend/tests/external_dependency_unit/craft/`.

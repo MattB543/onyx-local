@@ -18,7 +18,7 @@ type Props = {
 function renderTypewriter(initial: Props) {
   return renderHook(
     ({ target, enabled, streamFinished, flush }: Props) =>
-      useTypewriter(target, enabled, streamFinished, 0, flush),
+      useTypewriter(target, enabled, streamFinished, 0, undefined, flush),
     { initialProps: initial }
   );
 }

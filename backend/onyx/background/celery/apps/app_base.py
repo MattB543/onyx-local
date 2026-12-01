@@ -737,6 +737,8 @@ def get_bootsteps() -> list[type]:
 # Task modules that require a vector DB (OpenSearch).
 # When DISABLE_VECTOR_DB is True these are excluded from autodiscover lists.
 _VECTOR_DB_TASK_MODULES: set[str] = {
+    # Its runs read chunks from and search the document index.
+    "onyx.background.celery.tasks.suggested_questions",
     "onyx.background.celery.tasks.connector_deletion",
     "onyx.background.celery.tasks.docprocessing",
     "onyx.background.celery.tasks.docfetching",
@@ -747,6 +749,7 @@ _VECTOR_DB_TASK_MODULES: set[str] = {
     "onyx.background.celery.tasks.tabular_rechunk",
     "onyx.background.celery.tasks.doc_permission_syncing",
     "onyx.background.celery.tasks.hierarchyfetching",
+    "onyx.background.celery.tasks.chat_artifact_indexing",
     # EE modules that are vector-DB-dependent
     "ee.onyx.background.celery.tasks.doc_permission_syncing",
     "ee.onyx.background.celery.tasks.external_group_syncing",

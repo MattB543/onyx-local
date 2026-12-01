@@ -12,7 +12,7 @@ import {
   PublishFilesToolPacket,
   type PublishedFile,
 } from "@/app/app/services/streamingModels";
-import { MessageRenderer } from "@/app/app/message/messageComponents/types";
+import { MessageRenderer } from "@/lib/timeline/chat/message/messageComponents/types";
 import {
   SandboxCallContent,
   SandboxCallError,
@@ -33,7 +33,7 @@ interface FileRow {
   published: PublishedFile | null;
 }
 
-/** One publish_files call: the files it asked for, then what it published. */
+/** One publishing call: the files it asked for, then what it published. */
 export function PublishFilesToolRenderer({
   packets,
   onComplete,

@@ -28,6 +28,7 @@ function buildFallbackAuthTypeMetadata(): AuthTypeMetadata {
     hasUsers: true,
     oauthEnabled: false,
     passwordAuthEnabled: true,
+    magicLinkEnabled: false,
     ssoProviders: [],
     // No workspace language known: pages before sign-in use the browser's.
     defaultLanguage: undefined,
@@ -57,6 +58,7 @@ export async function getAuthTypeMetadataSS(): Promise<AuthTypeMetadata> {
       has_users?: boolean;
       oauth_enabled?: boolean;
       password_auth_enabled?: boolean;
+      magic_link_enabled?: boolean;
       sso_providers?: {
         name: string;
         display_name: string;
@@ -112,6 +114,7 @@ export async function getAuthTypeMetadataSS(): Promise<AuthTypeMetadata> {
         typeof data.password_auth_enabled === "boolean"
           ? data.password_auth_enabled
           : true,
+      magicLinkEnabled: data.magic_link_enabled === true,
       ssoProviders: (data.sso_providers ?? []).map((provider) => ({
         name: provider.name,
         displayName: provider.display_name,

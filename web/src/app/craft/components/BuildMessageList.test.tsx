@@ -24,7 +24,7 @@ jest.mock("@/lib/answerText/components", () => ({
   ),
 }));
 
-jest.mock("@/app/app/message/BlinkingBar", () => ({
+jest.mock("@/lib/timeline/chat/message/BlinkingBar", () => ({
   BlinkingBar: () => <span data-testid="blinking-bar" />,
 }));
 
@@ -323,7 +323,7 @@ describe("BuildMessageList thinking visibility", () => {
     expect(await screen.findByText(/^Final answer/)).toBeInTheDocument();
     expect(
       await screen.findByRole("button", {
-        name: /^Expand Thought/,
+        name: /^Expand Worked/,
         expanded: false,
       })
     ).toBeInTheDocument();

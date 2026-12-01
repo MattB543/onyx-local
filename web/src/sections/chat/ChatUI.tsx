@@ -8,18 +8,17 @@ import React, {
   useRef,
 } from "react";
 import { Message } from "@/app/app/types";
-import type { ComposedMessage } from "@/lib/chat/types";
+import type { ComposedMessage, MessageEdit } from "@/lib/chat/types";
 import { OnyxDocument, MinimalOnyxDocument } from "@/lib/search/types";
-import HumanMessage from "@/app/app/message/HumanMessage";
-import MessageSwitcher from "@/app/app/message/MessageSwitcher";
-import AgentResultsDivider from "@/app/app/message/AgentResultsDivider";
-import { ErrorBanner } from "@/app/app/message/Resubmit";
+import HumanMessage from "@/lib/timeline/chat/message/HumanMessage";
+import MessageSwitcher from "@/lib/timeline/chat/message/MessageSwitcher";
+import { ErrorBanner } from "@/lib/timeline/chat/message/Resubmit";
 import { MinimalAgent } from "@/lib/agents/types";
 import { LlmDescriptor, LlmManager } from "@/lib/hooks";
-import AgentMessage from "@/app/app/message/messageComponents/AgentMessage";
-import MultiModelResponseView from "@/app/app/message/MultiModelResponseView";
-import { MultiModelResponse } from "@/app/app/message/types";
-import { getMultiModelResponses } from "@/app/app/message/multiModel";
+import AgentMessage from "@/lib/timeline/chat/message/messageComponents/AgentMessage";
+import MultiModelResponseView from "@/lib/timeline/chat/message/MultiModelResponseView";
+import { MultiModelResponse } from "@/lib/timeline/chat/message/types";
+import { getMultiModelResponses } from "@/lib/timeline/chat/message/multiModel";
 import { isSingleModelError } from "@/sections/chat/chainEndError";
 import { SelectedModel } from "@/sections/model-selector/MultiModelSelector";
 import { buildModelProviderLookup } from "@/lib/languageModels/options";
@@ -92,7 +91,6 @@ export interface ChatUIProps {
     }
   ) => Promise<void>;
   deepResearchEnabled: boolean;
-  currentMessageFiles: any[];
 
   onResubmit: () => void;
 
@@ -100,12 +98,12 @@ export interface ChatUIProps {
    * incognito contexts; hidden while a response is in flight. */
   onBranch?: (messageId: number) => void;
 
+  /** Starts an edit of a sent question in the composer. Stable identity. */
+  onEditMessage?: (edit: MessageEdit) => void;
+
   /** Node ID of the latest user message, the scroll anchor. Its row stays
    *  mounted. */
   anchorNodeId?: number;
-
-  /** Currently selected models for multi-model comparison. */
-  selectedModels?: SelectedModel[];
 
   /**
    * When on, the chat uses the wide width's padding layout. The width itself
@@ -123,12 +121,11 @@ const ChatUI = React.memo(
     stopGenerating,
     onSubmit,
     deepResearchEnabled,
-    currentMessageFiles,
     onResubmit,
     onBranch,
     anchorNodeId,
-    selectedModels,
     wideChat,
+    onEditMessage,
   }: ChatUIProps) => {
     const t = useTranslations("chat.messages");
     // Get messages and error state from store
@@ -220,15 +217,11 @@ const ChatUI = React.memo(
     // Use refs to keep callbacks stable while always using latest values
     const onSubmitRef = useRef(onSubmit);
     const deepResearchEnabledRef = useRef(deepResearchEnabled);
-    const currentMessageFilesRef = useRef(currentMessageFiles);
-    const selectedModelsRef = useRef(selectedModels);
 
     useEffect(() => {
       onSubmitRef.current = onSubmit;
       deepResearchEnabledRef.current = deepResearchEnabled;
-      currentMessageFilesRef.current = currentMessageFiles;
-      selectedModelsRef.current = selectedModels;
-    }, [onSubmit, deepResearchEnabled, currentMessageFiles, selectedModels]);
+    }, [onSubmit, deepResearchEnabled]);
 
     const createRegenerator = useCallback(
       (regenerationRequest: { messageId: number; parentMessage: Message }) => {
@@ -236,27 +229,13 @@ const ChatUI = React.memo(
           return await onSubmitRef.current({
             message: regenerationRequest.parentMessage.message,
             mentions: regenerationRequest.parentMessage.mentions ?? [],
-            currentMessageFiles: currentMessageFilesRef.current,
+            currentMessageFiles: [],
             deepResearch: deepResearchEnabledRef.current,
             modelOverride,
             messageIdToResend: regenerationRequest.parentMessage.messageId,
             regenerationRequest,
           });
         };
-      },
-      []
-    );
-
-    const handleEditWithMessageId = useCallback(
-      (edited: ComposedMessage, msgId: number) => {
-        const models = selectedModelsRef.current;
-        onSubmitRef.current({
-          ...edited,
-          messageIdToResend: msgId,
-          currentMessageFiles: [],
-          deepResearch: deepResearchEnabledRef.current,
-          selectedModels: models && models.length >= 2 ? models : undefined,
-        });
       },
       []
     );
@@ -363,9 +342,10 @@ const ChatUI = React.memo(
                 content={message.message}
                 files={message.files}
                 mentions={message.mentions}
+                timeSent={message.timeSent}
                 messageId={message.messageId}
                 nodeId={message.nodeId}
-                onEdit={handleEditWithMessageId}
+                onEdit={chatState === "input" ? onEditMessage : undefined}
                 onBranch={branchHandler}
                 otherMessagesCanSwitchTo={
                   parentMessage?.childrenNodeIds ?? emptyChildrenIds
@@ -399,22 +379,26 @@ const ChatUI = React.memo(
           </WindowedRow>
         );
       } else if (message.type === "agent_results") {
+        // The follow-up continues the turn, as T3 Code shows it: the hidden
+        // question takes no room, but keeps its row for the scroll anchor.
         return (
           <WindowedRow
             id={messageReactComponentKey}
             key={messageReactComponentKey}
-            className={cn("w-full self-center", msgWidth)}
+            className={cn("w-full self-center -mt-12", msgWidth)}
             pinned={pinned}
             initiallyMounted={initiallyMounted}
             heightCache={rowHeightCache}
           >
-            <AgentResultsDivider />
+            <div data-agent-results aria-hidden />
           </WindowedRow>
         );
       } else if (message.type === "assistant" || message.type === "error") {
         const previousMessage = i !== 0 ? messages[i - 1] : null;
         const errorSiblings =
           parentMessage?.childrenNodeIds ?? emptyChildrenIds;
+        // A turn's actions show once, under its last answer
+        const continued = messages[i + 1]?.type === "agent_results";
 
         // Skip assistant messages already rendered in MultiModelResponseView
         if (
@@ -437,7 +421,12 @@ const ChatUI = React.memo(
           <WindowedRow
             id={messageReactComponentKey}
             key={messageReactComponentKey}
-            className={cn("w-full self-center", msgWidth)}
+            className={cn(
+              "w-full self-center",
+              // The rest of the same turn
+              previousMessage?.type === "agent_results" && "-mt-8",
+              msgWidth
+            )}
             pinned={pinned}
             initiallyMounted={initiallyMounted}
             heightCache={rowHeightCache}
@@ -460,7 +449,8 @@ const ChatUI = React.memo(
                 onBranch={branchHandler}
                 parentMessage={previousMessage}
                 processingDurationSeconds={message.processingDurationSeconds}
-                hideFooter={message.type === "error"}
+                timeSent={message.timeSent}
+                hideFooter={message.type === "error" || continued}
                 disableTTS={message.type === "error"}
               />
             )}

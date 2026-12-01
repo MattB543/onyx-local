@@ -81,6 +81,9 @@ from onyx.indexing.embedder import DefaultIndexingEmbedder
 from onyx.indexing.indexing_pipeline import run_indexing_pipeline
 from onyx.redis.redis_pool import get_redis_client
 from onyx.redis.tenant_redis_client import TenantRedisClient
+from onyx.server.features.suggested_questions.scheduling import (
+    request_refresh_for_new_documents,
+)
 from onyx.utils.variable_functionality import global_version
 
 
@@ -453,6 +456,7 @@ def _process_user_file_with_indexing(
                 db_session.commit()
         raise RuntimeError(f"Indexing pipeline failed for user file {user_file_id}")
 
+    request_refresh_for_new_documents(tenant_id)
     _dual_write_new_file_to_secondary(user_file_id, documents, tenant_id)
 
 
@@ -864,6 +868,7 @@ def delete_user_file_impl(
         document_index: DocumentIndex | None = None
         chunk_count_from_db: int | None = None
         file_id: str = ""
+        preview_file_id: str | None = None
 
         # Phase 1: short read session — extract everything needed for slow I/O
         with get_session_with_current_tenant() as db_session:
@@ -875,6 +880,7 @@ def delete_user_file_impl(
                 return
 
             file_id = user_file.file_id
+            preview_file_id = user_file.preview_file_id
             chunk_count_from_db = user_file.chunk_count
 
             if not DISABLE_VECTOR_DB:
@@ -915,6 +921,8 @@ def delete_user_file_impl(
         file_store = get_default_file_store()
         blob_deleted = True
         try:
+            if preview_file_id is not None:
+                file_store.delete_file(preview_file_id, error_on_missing=False)
             file_store.delete_file(file_id, error_on_missing=False)
             file_store.delete_file(
                 user_file_id_to_plaintext_file_name(_as_uuid(user_file_id)),

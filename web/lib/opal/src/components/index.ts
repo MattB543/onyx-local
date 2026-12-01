@@ -168,7 +168,11 @@ export {
 } from "@opal/components/tag/components";
 
 /* Fold */
-export { Fold, type FoldProps } from "@opal/components/fold/components";
+export {
+  Fold,
+  FOLD_OPEN_MS,
+  type FoldProps,
+} from "@opal/components/fold/components";
 
 /* Presence */
 export {
@@ -261,6 +265,12 @@ export {
   type CollapsibleHeaderProps,
   type CollapsibleContentProps,
 } from "@opal/components/collapsible/components";
+
+/* ReadOnlyRegion */
+export {
+  ReadOnlyRegion,
+  type ReadOnlyRegionProps,
+} from "@opal/components/read-only-region/components";
 
 /* MessageCard */
 export {
