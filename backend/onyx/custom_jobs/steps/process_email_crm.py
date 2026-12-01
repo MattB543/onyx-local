@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-from concurrent.futures import Future
 from typing import Any
 
 from onyx.auth.users import get_anonymous_user
-from onyx.chat.models import ChatResponseOutcome
-from onyx.chat.process_message import gather_stream_full, handle_stream_message_objects
+from onyx.chat.process_message import run_chat_turn
 from onyx.custom_jobs.types import BaseStep, StepContext, StepResult
 from onyx.server.query_and_chat.models import (
     ChatSessionCreationRequest,
@@ -268,13 +266,11 @@ class ProcessEmailCrmStep(BaseStep):
         # ------------------------------------------------------------------
         # 4. Build the SendMessageRequest (mirrors Slack bot pattern)
         # ------------------------------------------------------------------
-        # `stream` is not set here because it has no effect when calling
-        # handle_stream_message_objects() directly (only the HTTP router
-        # in chat_backend.py inspects it).
+        # `stream` is not set here because it has no effect on an in-process
+        # turn (only the HTTP router in chat_backend.py inspects it).
         new_message_request = SendMessageRequest(
             message=prompt,
             allowed_tool_ids=None,
-            forced_tool_id=None,
             file_descriptors=[],
             deep_research=False,
             origin=MessageOrigin.API,
@@ -287,9 +283,6 @@ class ProcessEmailCrmStep(BaseStep):
         # 5. Send through the chat pipeline (headless, like the Slack bot)
         # ------------------------------------------------------------------
         user = get_anonymous_user()
-        # The chat runtime resolves this with the saved response once the turn
-        # (execution and saving) has ended; gather_stream_full waits for it.
-        response_future: Future[ChatResponseOutcome] = Future()
 
         try:
             # Background automation has no real user context, so it runs as the
@@ -297,12 +290,12 @@ class ProcessEmailCrmStep(BaseStep):
             # checks persona access for anonymous users too (#14671): the CRM
             # persona must be public + listed, and any internal search it runs
             # sees only documents the anonymous user can access.
-            packets = handle_stream_message_objects(
+            # run_chat_turn (upstream #17329) drains the turn's stream and
+            # returns the saved response once execution and saving have ended.
+            response = run_chat_turn(
                 new_msg_req=new_message_request,
                 user=user,
-                response_future=response_future,
             )
-            response = gather_stream_full(packets, response_future)
         except Exception as e:
             logger.exception("ProcessEmailCrmStep: chat pipeline error")
             return StepResult.failure(f"Chat pipeline raised an exception: {e}")

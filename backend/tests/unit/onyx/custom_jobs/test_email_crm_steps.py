@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import inspect
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
+from onyx.chat.process_message import run_chat_turn
 from onyx.custom_jobs.steps.fetch_email_trigger_payload import (
     FetchEmailTriggerPayloadStep,
 )
@@ -180,7 +182,7 @@ def test_process_email_crm_fails_when_chat_pipeline_raises() -> None:
     )
 
     with patch(
-        "onyx.custom_jobs.steps.process_email_crm.handle_stream_message_objects",
+        "onyx.custom_jobs.steps.process_email_crm.run_chat_turn",
         side_effect=RuntimeError("boom"),
     ):
         result = step.run(context)
@@ -204,15 +206,9 @@ def test_process_email_crm_fails_when_chat_pipeline_returns_error() -> None:
         },
     )
 
-    with (
-        patch(
-            "onyx.custom_jobs.steps.process_email_crm.handle_stream_message_objects",
-            return_value=["packet"],
-        ),
-        patch(
-            "onyx.custom_jobs.steps.process_email_crm.gather_stream_full",
-            return_value=SimpleNamespace(error_msg="tool failed"),
-        ),
+    with patch(
+        "onyx.custom_jobs.steps.process_email_crm.run_chat_turn",
+        return_value=SimpleNamespace(error_msg="tool failed"),
     ):
         result = step.run(context)
 
@@ -315,13 +311,9 @@ def test_process_email_crm_success_uses_context_db_session_and_legacy_fallbacks(
             return_value=fake_user,
         ),
         patch(
-            "onyx.custom_jobs.steps.process_email_crm.handle_stream_message_objects",
-            return_value=["packet"],
-        ) as mock_handle,
-        patch(
-            "onyx.custom_jobs.steps.process_email_crm.gather_stream_full",
+            "onyx.custom_jobs.steps.process_email_crm.run_chat_turn",
             return_value=fake_response,
-        ),
+        ) as mock_handle,
     ):
         result = step.run(context)
 
@@ -332,6 +324,9 @@ def test_process_email_crm_success_uses_context_db_session_and_legacy_fallbacks(
     assert result.output_json["message_id"] == 321
 
     handle_kwargs = mock_handle.call_args.kwargs
+    assert mock_handle.call_args.args == ()
+    # The mock accepts anything; the real entry point must accept this call.
+    inspect.signature(run_chat_turn).bind(**handle_kwargs)
     assert "db_session" not in handle_kwargs
     assert handle_kwargs["user"] is fake_user
     # Upstream removed the bypass_acl kwarg (#14943); passing it would TypeError.
