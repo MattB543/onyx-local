@@ -3522,12 +3522,19 @@ class _ForkFileRemap:
         )
         copy.content = self.tool_response(copy.content, tool_kind)
         if isinstance(copy.details, PublishedFiles):
-            # The result text of publish_files names each file by its id
-            # ("file ID <id>"), which the model passes to artifacts_download.
+            # The result text of a publish names each file by its id, and
+            # since upstream #18676 (`ArtifactPublished`) also by its
+            # artifact's id (`library_file_id`, and inside `url`), which the
+            # model passes to the library tools.
             for published_file in copy.details.files:
                 new_id = self._file_map.get(published_file.file_id)
                 if new_id is not None:
                     copy.content = copy.content.replace(published_file.file_id, new_id)
+                branch_version = self._published.get(published_file.file_id)
+                if branch_version is not None and published_file.artifact_id:
+                    copy.content = copy.content.replace(
+                        str(published_file.artifact_id), str(branch_version[0])
+                    )
         self._typed_details(copy.details)
         return copy
 
@@ -3925,8 +3932,13 @@ def _copy_fork_artifacts(
                 chat_session_id=new_session_id,
                 user_id=user.id,
                 path=source_artifact.path,
+                # A rename's name (upstream #18435) stays with the copy.
+                name=source_artifact.name,
                 created_at=source_artifact.created_at,
                 updated_at=source_artifact.updated_at,
+                # The branch's artifact is a search document of its own
+                # (upstream #18429): the indexing beat picks up PENDING rows.
+                **_INDEX_PENDING,
             )
             db_session.add(artifact)
             db_session.flush()
@@ -3975,7 +3987,11 @@ def _copy_fork_artifacts(
                 version=version,
                 file_id=file_map[source_version.file_id],
                 title=source_version.title,
+                version_reason=source_version.version_reason,
                 thumbnail_file_id=thumbnail_copy,
+                # `preview_file_id` (the PDF of a PowerPoint or Word file,
+                # upstream #18567) is unique per version and is not copied:
+                # the branch's first preview request renders its own.
                 created_at=source_version.created_at,
             )
         )

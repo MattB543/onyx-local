@@ -21,7 +21,7 @@ prompt is built from them.
 """
 
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
@@ -62,6 +62,7 @@ from onyx.db.chat import (
 )
 from onyx.db.chat_response import read_response_steps
 from onyx.db.enums import (
+    ChatArtifactIndexStatus,
     ChatSessionSharedStatus,
     QuestionAnsweredVia,
     QuestionOutcome,
@@ -116,6 +117,7 @@ from onyx.tools.tool_implementations.question.models import (
     ToolQuestionAnswer,
 )
 from onyx.tools.tool_implementations.sandbox.models import (
+    ArtifactPublished,
     PublishedFile,
     PublishedFiles,
 )
@@ -204,6 +206,10 @@ class _Rows:
 
     def yield_per(self, _num: int) -> "_Rows":
         return self
+
+    def partitions(self) -> Iterator[list[tuple[Any, ...]]]:
+        if self._rows:
+            yield self._rows
 
     def __iter__(self) -> Iterator[tuple[Any, ...]]:
         return iter(self._rows)
@@ -653,10 +659,31 @@ class _Chat:
                 self.db,  # ty: ignore[invalid-argument-type]
             )
 
+    def _delete_artifact_files(self, file_ids: Sequence[str]) -> None:
+        """What upstream's `delete_chat_artifact_files` deletes: each published
+        file with its version's thumbnail and preview. The real one opens its
+        own sessions and locks the version rows (#18645), which the fake
+        database has no part in."""
+        for file_id in file_ids:
+            for row in list(self.db.rows):
+                if isinstance(row, ChatArtifactVersion) and row.file_id == file_id:
+                    for linked in (row.thumbnail_file_id, row.preview_file_id):
+                        if linked is not None:
+                            self.store.delete_file(
+                                file_id=linked, error_on_missing=False
+                            )
+                    # The file's delete cascades to its version.
+                    self.db.rows.remove(row)
+            self.store.delete_file(file_id=file_id, error_on_missing=False)
+
     def hard_delete(self, session: ChatSession) -> None:
         with (
             patch("onyx.db.chat.get_default_file_store", return_value=self.store),
             patch("onyx.db.chat.delete_orphaned_search_docs"),
+            patch(
+                "onyx.db.chat.delete_chat_artifact_files",
+                side_effect=self._delete_artifact_files,
+            ),
         ):
             delete_messages_and_files_from_chat_session(
                 session.id,
@@ -789,11 +816,13 @@ def test_reader_of_a_public_branch_reads_the_copy_not_the_private_source_file() 
     assert not chat.can_read(chat.reader, old_id)
     assert chat.can_read(chat.owner, new_id)
 
-    # A deleted branch does not share its copy. The owner still reads it.
+    # A deleted branch does not share its copy, and since upstream #18645 a
+    # deleted chat's files are closed to its owner too.
     branch.deleted = True
     assert not chat.can_read(chat.reader, new_id)
-    assert chat.can_read(chat.owner, new_id)
+    assert not chat.can_read(chat.owner, new_id)
     branch.deleted = False
+    assert chat.can_read(chat.owner, new_id)
 
     # Hard delete of the source removes the session that authorizes its file.
     # The branch keeps its copy.
@@ -2312,6 +2341,69 @@ def test_published_file_gets_a_copy_that_belongs_to_the_branch() -> None:
     assert {new_id, new_thumbnail_id}.isdisjoint(chat.stored())
 
 
+def test_published_copy_keeps_its_name_and_reason_and_is_indexed_again() -> None:
+    """The artifact columns of upstream #18427-#18439 and #18567: a rename's
+    name and a version's reason stay with the copy, the branch's artifact is
+    a search document of its own (PENDING for the indexing beat), and the
+    preview PDF, which is unique per version, is not shared. The result text
+    of a publish (`ArtifactPublished` JSON since #18676) names the branch's
+    file and artifact."""
+    chat = _Chat()
+    published_id = _published_file(chat, chat.source, b"%PDF")
+    source_version = _version_of_file(chat, published_id)
+    (source_artifact,) = _artifacts_of(chat, chat.source)
+    source_artifact.name = "Q3 board report.pdf"
+    source_artifact.index_status = ChatArtifactIndexStatus.INDEXED
+    source_artifact.index_attempts = 2
+    source_version.version_reason = "Fixed the totals"
+    source_version.preview_file_id = chat.store.save_file(
+        content=BytesIO(b"%PDF preview"),
+        display_name="report.pdf preview",
+        file_origin=FileOrigin.CHAT_FILE_PREVIEW,
+        file_type="application/pdf",
+    )
+    chat.user("Write the report")
+    answer = chat.assistant("Here it is.")
+    answer.response_status = RunStatus.COMPLETE
+    publish = ModelToolCall(id="call_publish", name="create_library_file", arguments={})
+    _saved_step(chat, answer, 0, calls=[publish])
+    _saved_step(chat, answer, 1, text="Here it is.", is_answer=True)
+    source_details = PublishedFiles(files=[_published(chat, published_id)])
+    _saved_call(
+        chat,
+        answer,
+        publish,
+        None,
+        content=ArtifactPublished.of(source_details.files).model_dump_json(),
+        details=source_details.model_copy(deep=True),
+    )
+
+    branch = chat.fork(answer).chat_session
+
+    (artifact,) = _artifacts_of(chat, branch)
+    (version,) = _versions_of(chat, artifact)
+    assert artifact.name == "Q3 board report.pdf"
+    assert (artifact.index_status, artifact.index_attempts) == (
+        ChatArtifactIndexStatus.PENDING,
+        0,
+    )
+    assert version.version_reason == "Fixed the totals"
+    assert version.preview_file_id is None
+    assert source_version.preview_file_id in chat.stored()
+
+    (call_copy,) = _copy_of(chat, branch, answer).tool_calls
+    told = ArtifactPublished.model_validate_json(call_copy.result.content)
+    (told_file,) = told.files
+    assert (told_file.library_file_id, told_file.file_id) == (
+        artifact.id,
+        version.file_id,
+    )
+    assert str(source_artifact.id) not in call_copy.result.content
+    assert published_id not in call_copy.result.content
+    # The source's result still names the source's artifact.
+    assert str(source_artifact.id) in _saved_call_result(answer).content
+
+
 def test_reader_of_a_public_branch_reads_its_published_copy_only() -> None:
     chat = _Chat()
     published_id = _published_file(chat, chat.source, b"%PDF")
@@ -2525,7 +2617,7 @@ def _question_request(
             }
         ],
         answers=(
-            [{"question_id": "city", "option_label": "Lisbon", "user_note": None}]
+            [{"question_id": "city", "option_labels": ["Lisbon"], "user_note": None}]
             if answered
             else None
         ),
@@ -2564,7 +2656,7 @@ def test_answered_question_is_copied_with_its_answer() -> None:
         details=QuestionToolDetails(
             outcome=QuestionOutcome.ANSWERED,
             answered_via=QuestionAnsweredVia.CARD,
-            answers=[ToolQuestionAnswer(question_id="city", option_label="Lisbon")],
+            answers=[ToolQuestionAnswer(question_id="city", option_labels=["Lisbon"])],
         ),
     )
     asked = _question_request(chat, answer, "call_ask", answered=True)
@@ -2587,7 +2679,7 @@ def test_answered_question_is_copied_with_its_answer() -> None:
     assert (copy.created_at, copy.resolved_at) == (asked.created_at, asked.resolved_at)
     # Upstream's reader of saved questions accepts the copy.
     saved = SavedToolQuestion.model_validate(copy)
-    assert saved.answers is not None and saved.answers[0].option_label == "Lisbon"
+    assert saved.answers is not None and saved.answers[0].option_labels == ["Lisbon"]
     # The source keeps its own row.
     assert _questions_of(chat, chat.source) == [asked]
 
