@@ -1,8 +1,9 @@
 /**
  * Controller-level tests for "Retry with" (a regeneration) and the send that
- * follows it: after a failed retry the send continues from the earlier
- * answer, never as a regeneration of the user message and never from a node
- * off the backend's mainline.
+ * follows it: after a failed retry the send continues after the saved failed
+ * answer (upstream #17752), or from the answer the pager went back to, never
+ * as a regeneration of the user message and never from a node off the
+ * backend's mainline.
  */
 import React, { PropsWithChildren } from "react";
 import { act, renderHook } from "@testing-library/react";
@@ -99,7 +100,16 @@ jest.mock("@/lib/connectors/hooks", () => ({
 let savedMessages: BackendMessage[] = [];
 
 jest.mock("@/lib/chat/sessionReadiness", () => ({
-  waitForChatSessionIdle: jest.fn(async () => {}),
+  CHAT_STATUS_POLL_MS: 0,
+  readChatSessionStatus: jest.fn(async () => ({
+    is_processing: false,
+    current_stream: null,
+    has_startable_input: false,
+    approvals_version: "0",
+    has_active_subagents: false,
+    latest_response_id: null,
+  })),
+  waitForChatResponseEnd: jest.fn(async () => null),
   fetchSettledChatSession: jest.fn(async () => ({
     messages: savedMessages,
     packets: savedMessages.map(() => []),
@@ -306,6 +316,7 @@ async function retryWith(
   await act(async () => {
     await result.current.onSubmit({
       message: user.message,
+      mentions: [],
       currentMessageFiles: [],
       deepResearch: false,
       modelOverride: RETRY_MODEL,
@@ -319,6 +330,7 @@ async function send(result: Controller, message: string) {
   await act(async () => {
     await result.current.onSubmit({
       message,
+      mentions: [],
       currentMessageFiles: [],
       deepResearch: false,
     });
@@ -383,7 +395,7 @@ describe("Retry with", () => {
 });
 
 describe("sending after a failed Retry with", () => {
-  it("continues a single-model chat from the earlier answer", async () => {
+  it("continues a single-model chat after the saved failed retry", async () => {
     loadSingleModelTurn();
     const { result } = renderController();
     await retryWith(result, 254, 255, failingRetry(254, 256));
@@ -391,16 +403,15 @@ describe("sending after a failed Retry with", () => {
     const captured = nextSend(answering);
     await send(result, "Name another color.");
 
-    // Before: parent 255 while the backend's mainline ran through 256.
-    expect(captured.params?.parentMessageId).toBe(255);
+    // The failed answer is saved and on the backend's mainline, so the send
+    // names it (upstream #17752) and no branch switch is needed.
+    expect(captured.params?.parentMessageId).toBe(256);
     expect(captured.params?.regenerate).toBe(false);
-    expect(fetchCalls("/api/chat/set-message-as-latest")).toEqual([
-      { message_id: 255 },
-    ]);
+    expect(fetchCalls("/api/chat/set-message-as-latest")).toEqual([]);
     const chain = getLatestMessageChain(sessionTree());
-    expect(chain.map((m) => m.messageId)).toEqual([254, 255, 900, 901]);
+    expect(chain.map((m) => m.messageId)).toEqual([254, 256, 900, 901]);
     expect(chain[2]?.message).toBe("Name another color.");
-    // The failed retry is still a sibling the pager can reach.
+    // The earlier answer is still a sibling the pager can reach.
     expect(
       sessionTree()
         .get(254)
@@ -408,7 +419,7 @@ describe("sending after a failed Retry with", () => {
     ).toEqual([255, 256]);
   });
 
-  it("continues a multi-model chat from a panel of the original group", async () => {
+  it("continues a multi-model chat after the saved failed retry", async () => {
     loadMultiModelTurn();
     const { result } = renderController();
     await retryWith(result, 197, 198, failingRetry(197, 207));
@@ -416,14 +427,17 @@ describe("sending after a failed Retry with", () => {
     const captured = nextSend(answering);
     await send(result, "And one about penguins.");
 
-    // Before: parent 197, which the backend took as a regeneration.
-    expect(captured.params?.parentMessageId).toBe(199);
+    // Never parent 197, which the backend would take as a regeneration. The
+    // retry is a turn of its own, so no panel is assumed as preferred.
+    expect(captured.params?.parentMessageId).toBe(207);
     expect(captured.params?.regenerate).toBe(false);
-    expect(fetchCalls("/api/chat/set-preferred-response")).toEqual([
-      { user_message_id: 197, preferred_response_id: 199 },
-    ]);
+    expect(fetchCalls("/api/chat/set-preferred-response")).toEqual([]);
     const penguin = nodeByText("And one about penguins.");
-    expect(penguin?.parentNodeId).toBe(199);
+    expect(
+      penguin?.parentNodeId == null
+        ? undefined
+        : sessionTree().get(penguin.parentNodeId)?.messageId
+    ).toBe(207);
     expect(sessionTree().get(197)?.childrenNodeIds).toHaveLength(3);
   });
 
@@ -511,7 +525,7 @@ describe("sending after a failed Retry with", () => {
     expect(sessionTree().get(3)?.childrenNodeIds).toHaveLength(2);
   });
 
-  it("still drops a failed send before resending", async () => {
+  it("keeps a failed send that the server saved and continues after it", async () => {
     loadTree([raw(10, "system", null, null)]);
     const { result } = renderController();
     mockSendMessage.mockImplementationOnce(failingRetry(11, 12));
@@ -520,22 +534,23 @@ describe("sending after a failed Retry with", () => {
     const captured = nextSend(answering);
     await send(result, "second");
 
-    // The root, as the tree placed it; the backend starts over from it.
-    expect(captured.params?.parentMessageId).toBe(10);
-    expect(nodeByText("first")).toBeUndefined();
-    expect(getLatestMessageChain(sessionTree()).map((m) => m.message)).toEqual([
-      "second",
-      "",
-    ]);
+    // The failed turn has saved ids, so it stays in the conversation and the
+    // next message follows its failed answer (upstream #17752).
+    expect(captured.params?.parentMessageId).toBe(12);
+    expect(captured.params?.regenerate).toBe(false);
+    expect(nodeByText("first")?.messageId).toBe(11);
+    expect(
+      getLatestMessageChain(sessionTree()).map((m) => m.messageId)
+    ).toEqual([11, 12, 900, 901]);
   });
 });
 
 // Every web send states whether it regenerates. The backend rejects a new
 // message (false) sent against a user message.
 // Codex P1: a pager switch still in flight when the user sends must land
-// before the send's own switch, or it moves the mainline off the new turn.
+// before the send, or it moves the mainline off the new turn.
 describe("branch switches and sends", () => {
-  it("lands a pending pager switch before the fallback switch and the send", async () => {
+  it("lands a pending pager switch before the send", async () => {
     // A reloaded failed retry, viewed on the earlier answer 255.
     loadTree([
       raw(253, "system", null, 254),
@@ -579,6 +594,7 @@ describe("branch switches and sends", () => {
     act(() => {
       sent = result.current.onSubmit({
         message: "Name another color.",
+        mentions: [],
         currentMessageFiles: [],
         deepResearch: false,
       });
@@ -593,11 +609,12 @@ describe("branch switches and sends", () => {
     await act(async () => {
       await sent;
     });
+    // The send follows the failed answer the pager shows, once that switch
+    // is saved.
     expect(events).toEqual([
       "/api/chat/set-message-as-latest 256",
       "pager switch to 256 saved",
-      "/api/chat/set-message-as-latest 255",
-      "send after 255",
+      "send after 256",
     ]);
   });
 });
@@ -611,6 +628,7 @@ describe("the regenerate flag", () => {
     await act(async () => {
       await result.current.onSubmit({
         message: "Name one shape.",
+        mentions: [],
         messageIdToResend: 254,
         currentMessageFiles: [],
         deepResearch: false,
@@ -628,6 +646,7 @@ describe("the regenerate flag", () => {
     await act(async () => {
       await result.current.onSubmit({
         message: "What does this file say?",
+        mentions: [],
         currentMessageFiles: [
           {
             id: "user-file-1",
@@ -646,6 +665,7 @@ describe("the regenerate flag", () => {
     await act(async () => {
       await result.current.onSubmit({
         message: "What does this file say?",
+        mentions: [],
         currentMessageFiles: [],
         deepResearch: false,
         messageIdToResend: 11,
@@ -668,6 +688,7 @@ describe("the regenerate flag", () => {
     await act(async () => {
       await result.current.onSubmit({
         message: "msg 2",
+        mentions: [],
         isSeededChat: true,
         currentMessageFiles: [],
         deepResearch: false,
@@ -704,6 +725,7 @@ describe("the regenerate flag", () => {
     await act(async () => {
       await result.current.onSubmit({
         message: "Name three lighthouses.",
+        mentions: [],
         currentMessageFiles: [],
         deepResearch: false,
         selectedModels: [

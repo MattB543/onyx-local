@@ -1,11 +1,12 @@
 /**
  * Controller-level tests for how a fresh send ends: a transport failure after
- * some models finished, a user stop whose STOP is lost, a stream that closes
- * early, and a failed send followed by Resubmit.
+ * some models finished, a user stop whose STOP is lost, and a failed send
+ * followed by Resubmit.
  *
- * When a stream ends without each model's own STOP or error, the chat waits
- * for the server and shows what it saved (upstream's settle step). The server
- * keeps running a turn whose stream was lost, so its record is the answer.
+ * When a stream fails, the chat waits for the server and shows what it saved
+ * (upstream's settle step). The server keeps running a turn whose stream was
+ * lost, so its record is the answer. A stream that closes early without an
+ * error is upstream's to reattach (see settleChatSession.test.ts).
  */
 import React, { PropsWithChildren } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -93,7 +94,16 @@ jest.mock("@/lib/connectors/hooks", () => ({
 let savedMessages: BackendMessage[] = [];
 
 jest.mock("@/lib/chat/sessionReadiness", () => ({
-  waitForChatSessionIdle: jest.fn(async () => {}),
+  CHAT_STATUS_POLL_MS: 0,
+  readChatSessionStatus: jest.fn(async () => ({
+    is_processing: false,
+    current_stream: null,
+    has_startable_input: false,
+    approvals_version: "0",
+    has_active_subagents: false,
+    latest_response_id: null,
+  })),
+  waitForChatResponseEnd: jest.fn(async () => null),
   fetchSettledChatSession: jest.fn(async () => ({
     messages: savedMessages,
     packets: savedMessages.map(() => []),
@@ -296,6 +306,7 @@ describe("useChatController stream end", () => {
     act(() => {
       send = result.current.onSubmit({
         message: "question",
+        mentions: [],
         currentMessageFiles: [],
         deepResearch: false,
         selectedModels: models,
@@ -328,6 +339,7 @@ describe("useChatController stream end", () => {
     act(() => {
       send = result.current.onSubmit({
         message: "question",
+        mentions: [],
         currentMessageFiles: [],
         deepResearch: false,
         selectedModels: models,
@@ -372,6 +384,7 @@ describe("useChatController stream end", () => {
     act(() => {
       send = result.current.onSubmit({
         message: "question",
+        mentions: [],
         currentMessageFiles: [],
         deepResearch: false,
         selectedModels: models,
@@ -399,48 +412,10 @@ describe("useChatController stream end", () => {
     expect(b?.responseStatus).toBe("cancelled");
     expect(chatState()).toBe("input");
     expect(
-      (global.fetch as jest.Mock).mock.calls.some(([url]) =>
-        String(url).startsWith(
-          `/api/chat/stop-chat-session/${SESSION_ID}?stream_id=10`
-        )
+      (global.fetch as jest.Mock).mock.calls.some(
+        ([url]) => String(url) === `/api/chat/stop-chat-session/${SESSION_ID}`
       )
     ).toBe(true);
-  });
-
-  it("loads the saved answer when the stream closes early without a STOP", async () => {
-    // The connection was cut; the server finished the turn anyway.
-    savedMessages = [
-      saved(19, "system", null, 20),
-      saved(20, "user", 19, 21, { message: "summarize this" }),
-      saved(21, "assistant", 20, null, {
-        message: "The full answer",
-        response_status: "complete",
-      }),
-    ];
-    const earlyEof: SendMessageImpl = async function* () {
-      yield {
-        type: "message_id_info",
-        user_message_id: 20,
-        reserved_assistant_message_id: 21,
-      };
-      yield packet(0, { type: "message_start", content: "Partial" });
-    };
-    mockSendMessage.mockImplementationOnce(earlyEof);
-    const { result } = renderController();
-
-    await act(async () => {
-      await result.current.onSubmit({
-        message: "summarize this",
-        currentMessageFiles: [],
-        deepResearch: false,
-      });
-    });
-
-    expect(userNode()?.messageId).toBe(20);
-    const answers = replies();
-    expect(answers.map((m) => m.type)).toEqual(["assistant"]);
-    expect(answers[0]?.message).toBe("The full answer");
-    expect(chatState()).toBe("input");
   });
 
   it("keeps the user id and files after a failed send, so Resubmit keeps them", async () => {
@@ -474,6 +449,7 @@ describe("useChatController stream end", () => {
     await act(async () => {
       await result.current.onSubmit({
         message: "summarize this",
+        mentions: [],
         currentMessageFiles: [attachment],
         deepResearch: false,
       });
@@ -495,6 +471,7 @@ describe("useChatController stream end", () => {
     await act(async () => {
       await result.current.onSubmit({
         message: user?.message ?? "",
+        mentions: [],
         currentMessageFiles: [],
         deepResearch: false,
         messageIdToResend: user?.messageId,

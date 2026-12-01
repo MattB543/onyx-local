@@ -37,6 +37,32 @@ jest.mock("@/providers/IncognitoProvider", () => ({
   }),
 }));
 
+// The server queue and status reads (upstream) have their own tests. Here
+// they must not take the session loads that each test serves through `fetch`.
+jest.mock("@/lib/chat/hooks", () => ({
+  ...jest.requireActual("@/lib/chat/hooks"),
+  useChatSessionQueue: () => ({}),
+}));
+
+jest.mock("@/lib/chat/sessionReadiness", () => ({
+  CHAT_STATUS_POLL_MS: 0,
+  readChatSessionStatus: jest.fn(async () => ({
+    is_processing: true,
+    current_stream: null,
+    has_startable_input: false,
+    approvals_version: "0",
+    has_active_subagents: false,
+    latest_response_id: null,
+  })),
+  waitForChatResponseEnd: jest.fn(async () => null),
+  fetchSettledChatSession: jest.fn(async () => ({
+    messages: [],
+    packets: [],
+    is_processing: false,
+    current_stream: null,
+  })),
+}));
+
 const mockResumeStream = resumeStream as jest.Mock;
 
 const STREAMING_ID = "streaming-chat";
@@ -326,7 +352,9 @@ describe("useChatSessionController session switch", () => {
     await act(async () => {
       pending.resolve(
         jsonResponse(
-          backendSession(STREAMING_ID, { current_stream: { stream_id: 2 } })
+          backendSession(STREAMING_ID, {
+            current_stream: { stream_id: 2, response_ids: [2] },
+          })
         )
       );
     });
@@ -344,7 +372,12 @@ describe("useChatSessionController session switch", () => {
     global.fetch = jest
       .fn()
       .mockResolvedValue(
-        jsonResponse(backendSession(A_ID, { current_stream: { stream_id: 2 } }))
+        jsonResponse(
+          // The stream writes the saved assistant row (message 2).
+          backendSession(A_ID, {
+            current_stream: { stream_id: 2, response_ids: [2] },
+          })
+        )
       );
     renderSessionController(A_ID);
 

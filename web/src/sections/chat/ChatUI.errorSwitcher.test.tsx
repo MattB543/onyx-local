@@ -80,7 +80,7 @@ function loadFailedRetry(childrenNodeIds: number[]) {
   ]);
   const store = useChatSessionStore.getState();
   store.updateSessionMessageTree(SESSION_ID, tree);
-  store.setUncaughtError(SESSION_ID, "API connection error");
+  store.setUncaughtError(SESSION_ID, { error: "API connection error" });
 }
 
 function renderChat(onMessageSelection: (nodeId: number) => void) {
