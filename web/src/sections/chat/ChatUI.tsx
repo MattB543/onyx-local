@@ -20,7 +20,7 @@ import AgentMessage from "@/app/app/message/messageComponents/AgentMessage";
 import MultiModelResponseView from "@/app/app/message/MultiModelResponseView";
 import { MultiModelResponse } from "@/app/app/message/types";
 import { getMultiModelResponses } from "@/app/app/message/multiModel";
-import { getChainEndError } from "@/sections/chat/chainEndError";
+import { isSingleModelError } from "@/sections/chat/chainEndError";
 import { SelectedModel } from "@/sections/model-selector/MultiModelSelector";
 import { buildModelProviderLookup } from "@/lib/languageModels/options";
 import DynamicBottomSpacer from "@/components/chat/DynamicBottomSpacer";
@@ -263,15 +263,6 @@ const ChatUI = React.memo(
       [messageTree, modelProviderLookup]
     );
 
-    // The error message that ends the chain, when no multi-model panel
-    // shows it.
-    const chainEndError = getChainEndError(messages, messageTree);
-    // A failed retry's error pages to the turn's earlier replies.
-    const errorSiblings =
-      (chainEndError?.parentNodeId != null
-        ? messageTree?.get(chainEndError.parentNodeId)?.childrenNodeIds
-        : undefined) ?? emptyChildrenIds;
-
     // The last send's error belongs to the branch it ended. Switching
     // branches clears it, or the chosen reply would render as that error.
     const setUncaughtError = useChatSessionStore(
@@ -419,6 +410,8 @@ const ChatUI = React.memo(
               message.type === "error"
             ) {
               const previousMessage = i !== 0 ? messages[i - 1] : null;
+              const errorSiblings =
+                parentMessage?.childrenNodeIds ?? emptyChildrenIds;
 
               // Skip assistant messages already rendered in MultiModelResponseView
               if (
@@ -489,36 +482,35 @@ const ChatUI = React.memo(
                   )}
                   {/* An error message has no toolbar, so a failed retry's
                       error gets its own pager back to the turn's earlier
-                      replies. */}
-                  {chainEndError?.nodeId === message.nodeId &&
-                    errorSiblings.length > 1 && (
-                      <div
-                        className="flex pt-1"
-                        data-testid="ChatUI/error-switcher"
-                      >
-                        <MessageSwitcher
-                          disableForStreaming={chatState !== "input"}
-                          currentPage={
-                            errorSiblings.indexOf(chainEndError.nodeId) + 1
-                          }
-                          totalPages={errorSiblings.length}
-                          handlePrevious={() => {
-                            const i = errorSiblings.indexOf(
-                              chainEndError.nodeId
-                            );
-                            const prev = errorSiblings[i - 1];
-                            if (prev !== undefined) selectMessage(prev);
-                          }}
-                          handleNext={() => {
-                            const i = errorSiblings.indexOf(
-                              chainEndError.nodeId
-                            );
-                            const next = errorSiblings[i + 1];
-                            if (next !== undefined) selectMessage(next);
-                          }}
-                        />
-                      </div>
-                    )}
+                      replies. Failed turns stay in the chat, so it shows on
+                      every such error, not only the last message. */}
+                  {errorSiblings.length > 1 &&
+                    isSingleModelError(message, messageTree) && (
+                    <div
+                      className="flex pt-1"
+                      data-testid="ChatUI/error-switcher"
+                    >
+                      <MessageSwitcher
+                        disableForStreaming={chatState !== "input"}
+                        currentPage={errorSiblings.indexOf(message.nodeId) + 1}
+                        totalPages={errorSiblings.length}
+                        handlePrevious={() => {
+                          const prev =
+                            errorSiblings[
+                              errorSiblings.indexOf(message.nodeId) - 1
+                            ];
+                          if (prev !== undefined) selectMessage(prev);
+                        }}
+                        handleNext={() => {
+                          const next =
+                            errorSiblings[
+                              errorSiblings.indexOf(message.nodeId) + 1
+                            ];
+                          if (next !== undefined) selectMessage(next);
+                        }}
+                      />
+                    </div>
+                  )}
                 </WindowedRow>
               );
             }

@@ -1,6 +1,6 @@
 import { Message } from "@/app/app/types";
 import {
-  getChainEndError,
+  isSingleModelError,
   inferSavedErrorCode,
 } from "@/sections/chat/chainEndError";
 
@@ -46,21 +46,21 @@ const reloadedError: Partial<Message> = {
   timeSent: "2026-09-23T21:30:00Z",
 };
 
-describe("getChainEndError", () => {
-  it("returns a reloaded single-model error, which carries a model name", () => {
-    const { tree, chain, replies } = buildTurn([reloadedError]);
-    expect(getChainEndError(chain, tree)).toBe(replies[0]);
+describe("isSingleModelError", () => {
+  it("accepts a reloaded single-model error, which carries a model name", () => {
+    const { tree, chain } = buildTurn([reloadedError]);
+    expect(isSingleModelError(chain.at(-1), tree)).toBe(true);
   });
 
-  it("returns a live single-model error", () => {
-    const { tree, chain, replies } = buildTurn([
+  it("accepts a live single-model error", () => {
+    const { tree, chain } = buildTurn([
       { type: "error", message: "The response ended unexpectedly." },
     ]);
-    expect(getChainEndError(chain, tree)).toBe(replies[0]);
+    expect(isSingleModelError(chain.at(-1), tree)).toBe(true);
   });
 
-  it("returns an errored retry, which has its own time_sent", () => {
-    const { tree, chain, replies } = buildTurn([
+  it("accepts an errored retry, which has its own time_sent", () => {
+    const { tree, chain } = buildTurn([
       {
         messageId: 2,
         modelDisplayName: "GPT",
@@ -68,7 +68,7 @@ describe("getChainEndError", () => {
       },
       reloadedError,
     ]);
-    expect(getChainEndError(chain, tree)).toBe(replies[1]);
+    expect(isSingleModelError(chain.at(-1), tree)).toBe(true);
   });
 
   it("skips an error inside a live multi-model turn", () => {
@@ -76,7 +76,7 @@ describe("getChainEndError", () => {
       { modelDisplayName: "GPT", overridden_model: "gpt" },
       { type: "error", message: "boom", modelDisplayName: "Opus 5.5" },
     ]);
-    expect(getChainEndError(chain, tree)).toBeNull();
+    expect(isSingleModelError(chain.at(-1), tree)).toBe(false);
   });
 
   it("skips an error inside a reloaded multi-model turn", () => {
@@ -88,13 +88,13 @@ describe("getChainEndError", () => {
       },
       reloadedError,
     ]);
-    expect(getChainEndError(chain, tree)).toBeNull();
+    expect(isSingleModelError(chain.at(-1), tree)).toBe(false);
   });
 
-  it("returns null when the chain does not end with an error", () => {
+  it("rejects a message that is not an error", () => {
     const { tree, chain } = buildTurn([{ messageId: 2, message: "Hi" }]);
-    expect(getChainEndError(chain, tree)).toBeNull();
-    expect(getChainEndError([], tree)).toBeNull();
+    expect(isSingleModelError(chain.at(-1), tree)).toBe(false);
+    expect(isSingleModelError(undefined, tree)).toBe(false);
   });
 });
 

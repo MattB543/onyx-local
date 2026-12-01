@@ -1,6 +1,6 @@
 /**
- * The error a failed "Retry with" leaves at the end of the chat pages back to
- * the turn's earlier answers.
+ * The error a failed "Retry with" leaves in the chat pages back to the turn's
+ * earlier answers.
  */
 import React from "react";
 import { fireEvent, render, screen, within } from "@tests/setup/test-utils";
@@ -45,8 +45,24 @@ function message(overrides: Partial<Message> & { nodeId: number }): Message {
   };
 }
 
-// "Name one color." answered "Blue" (255), then a failed retry (256).
-function loadFailedRetry(childrenNodeIds: number[]) {
+// "Name one color." answered "Blue" (255), then a failed retry (256). With
+// `followUp`, the chat went on after the failed retry (257, answered by 258).
+function loadFailedRetry(childrenNodeIds: number[], followUp = false) {
+  const followUpMessages: [number, Message][] = followUp
+    ? [
+        [
+          257,
+          message({
+            nodeId: 257,
+            type: "user",
+            parentNodeId: 256,
+            childrenNodeIds: [258],
+            latestChildNodeId: 258,
+          }),
+        ],
+        [258, message({ nodeId: 258, parentNodeId: 257, message: "Red" })],
+      ]
+    : [];
   const tree = new Map<number, Message>([
     [
       253,
@@ -75,12 +91,16 @@ function loadFailedRetry(childrenNodeIds: number[]) {
         type: "error",
         parentNodeId: 254,
         message: "API connection error",
+        ...(followUp ? { childrenNodeIds: [257], latestChildNodeId: 257 } : {}),
       }),
     ],
+    ...followUpMessages,
   ]);
   const store = useChatSessionStore.getState();
   store.updateSessionMessageTree(SESSION_ID, tree);
-  store.setUncaughtError(SESSION_ID, { error: "API connection error" });
+  if (!followUp) {
+    store.setUncaughtError(SESSION_ID, { error: "API connection error" });
+  }
 }
 
 function renderChat(onMessageSelection: (nodeId: number) => void) {
@@ -127,6 +147,19 @@ describe("chain-end error switcher", () => {
     ).toBeNull();
     expect(screen.getByTestId("agent-message")).toHaveTextContent("255");
     expect(screen.queryByTestId("ChatUI/error-switcher")).toBeNull();
+  });
+
+  it("keeps the pager once the chat continues after the failed retry", () => {
+    loadFailedRetry([255, 256], true);
+    const onMessageSelection = jest.fn();
+    renderChat(onMessageSelection);
+
+    const switcher = screen.getByTestId("ChatUI/error-switcher");
+    expect(switcher).toHaveTextContent("2/2");
+    const [previous] = within(switcher).getAllByRole("button");
+    fireEvent.click(previous!);
+
+    expect(onMessageSelection).toHaveBeenCalledWith(255);
   });
 
   it("has no switcher after a failed send", () => {

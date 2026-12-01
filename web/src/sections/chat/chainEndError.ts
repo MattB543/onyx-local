@@ -1,21 +1,19 @@
 import { Message } from "@/app/app/types";
 import { getMultiModelChildren } from "@/app/app/message/multiModel";
 
-/** The error message that ends the chain, when no multi-model panel shows
- *  it. Every reply carries its model name, so only the turn grouping can
- *  tell a single-model error from a panel error. */
-export function getChainEndError(
-  messages: Message[],
+/** Whether a message is an error that no multi-model panel shows. Every
+ *  reply carries its model name, so only the turn grouping can tell a
+ *  single-model error from a panel error. */
+export function isSingleModelError(
+  message: Message | undefined,
   messageTree: Map<number, Message> | undefined
-): Message | null {
-  const last = messages[messages.length - 1];
-  if (last?.type !== "error") return null;
+): boolean {
+  if (message?.type !== "error") return false;
   const parent =
-    last.parentNodeId != null ? messageTree?.get(last.parentNodeId) : undefined;
-  if (parent && messageTree && getMultiModelChildren(parent, messageTree)) {
-    return null;
-  }
-  return last;
+    message.parentNodeId != null
+      ? messageTree?.get(message.parentNodeId)
+      : undefined;
+  return !(parent && messageTree && getMultiModelChildren(parent, messageTree));
 }
 
 // A saved model error reads "Error from <model>: <message>", where <message>
