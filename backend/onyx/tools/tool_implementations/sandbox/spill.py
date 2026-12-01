@@ -37,6 +37,7 @@ from onyx.tools.constants import (
 )
 from onyx.tools.models import CustomToolCallSummary, SearchResults
 from onyx.tools.tool_implementations.code_mode.models import CodeModeExecutionResult
+from onyx.tools.tool_implementations.error_delta import PAYLOAD_TOOL_PACKETS
 from onyx.tools.tool_implementations.sandbox.models import (
     SandboxExecResult,
     SpilledOutput,
@@ -97,6 +98,13 @@ _OWN_LIMITS = frozenset(
         FILE_READER_TOOL_NAME,
         SKILLS_READ_TOOL_NAME,
         *CITEABLE_TOOLS_NAMES,
+        # Fork: the CRM tools and Calendar Search. Their result text is one
+        # JSON object that the chat renderer turns into the call's card, live
+        # and from the saved result on a reload (`chat/renderer.py`,
+        # PAYLOAD_TOOL_PACKETS). A spilled result is a note and a preview,
+        # which is not that object: the card would show raw text. They bound
+        # their own output (a page is at most 25 records).
+        *PAYLOAD_TOOL_PACKETS,
     }
 )
 _UNSAFE_NAME_CHARACTERS = re.compile(r"[^A-Za-z0-9_.-]")
