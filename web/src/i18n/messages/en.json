@@ -122,6 +122,9 @@
       "authenticate": {
         "label": "Authenticate"
       },
+      "codingAgentIncognito": {
+        "tooltip": "Coding agent isn't available in incognito mode"
+      },
       "configure": {
         "tooltip": "Configure"
       },
@@ -817,6 +820,7 @@
       "search": {
         "placeholder": "Search actions..."
       },
+      "selectionSaveFailed": "Could not save the tool selection for this chat.",
       "serverFallback": {
         "label": "server"
       },
@@ -1766,7 +1770,6 @@
           "title": "Failed to load usage reports."
         },
         "pendingRow": {
-          "description": "{range} · usually ready in under a minute",
           "slowDescription": "Still working. You can leave this page; the report will appear here.",
           "title": "Preparing report…"
         },
@@ -1804,8 +1807,11 @@
         "toasts": {
           "ready": "Usage report ready.",
           "startFailed": "Failed to start report generation: {message}",
-          "timedOut": "Report generation is taking too long. Try again or check back later.",
           "unknownError": "unknown error"
+        },
+        "failedRow": {
+          "title": "Report generation failed",
+          "description": "Requested {time}. Generate a new report to try again."
         }
       },
       "slackChannelChart": {
@@ -2260,10 +2266,6 @@
       "advanced": {
         "title": "Advanced Options"
       },
-      "anonymousUsers": {
-        "description": "Allow anyone to start chats **without logging in**. They do not see any other chats and cannot create agents or update settings.",
-        "title": "Allow Anonymous Users"
-      },
       "autoDetectFilters": {
         "description": "Automatically apply source and time filters inferred from the search query.",
         "title": "Auto-Detect Search Filters"
@@ -2334,48 +2336,6 @@
       "multiModel": {
         "description": "Allow multiple models to generate responses in parallel in chat.",
         "title": "Multi-Model Generation"
-      },
-      "queryHistory": {
-        "anonymized": {
-          "description": "Queries are visible to admins with user identity removed",
-          "label": "Anonymized"
-        },
-        "description": "Control how your organization's full chat history appears in the Admin Panel.",
-        "disabled": {
-          "description": "Query history reporting is disabled.",
-          "label": "Hidden"
-        },
-        "normal": {
-          "description": "All queries are visible to admins and linked to individual users.",
-          "label": "Show with User Info"
-        },
-        "title": "Query History Visibility"
-      },
-      "retention": {
-        "custom": {
-          "invalidError": "Enter a whole number of days between 1 and {max}.",
-          "label": "Custom Retention",
-          "moreTooltip": "More",
-          "placeholder": "In days",
-          "restoreTooltip": "Restore Default"
-        },
-        "description": "Specify how long {appName} should retain chats in your organization.",
-        "forever": {
-          "label": "Forever"
-        },
-        "presets": {
-          "days30": "30 days",
-          "days60": "60 days",
-          "days7": "7 days",
-          "days90": "90 days",
-          "year1": "1 year"
-        },
-        "reduceModal": {
-          "confirmLabel": "Reduce retention",
-          "message": "Chats with no activity for longer than {days, plural, one {# day} other {# days}} will be permanently deleted. This cannot be undone.",
-          "title": "Reduce chat retention?"
-        },
-        "title": "Keep Chat History"
       },
       "searchMode": {
         "description": "UI mode for quick document search across your organization.",
@@ -5191,6 +5151,37 @@
       "unavailable": {
         "description": "Craft is enabled per deployment by Onyx. Contact your Onyx representative to get access.",
         "title": "Craft isn't available on this deployment"
+      },
+      "publishing": {
+        "title": "Skill Publishing",
+        "open": {
+          "label": "Open",
+          "description": "Skill authors publish to the organization at once."
+        },
+        "requiresReview": {
+          "label": "Requires review",
+          "description": "An admin approves each publish and each publish update."
+        },
+        "off": {
+          "label": "Off",
+          "description": "Only admins publish skills to the organization."
+        },
+        "saveSuccess": {
+          "message": "Setting saved."
+        },
+        "saveError": {
+          "message": "Couldn't save the setting."
+        },
+        "defaultAccess": {
+          "title": "Default Access",
+          "description": "Applies to every published skill that doesn't have its own setting, including skills published later.",
+          "loadFailed": "Could not load Default Access.",
+          "retry": "Try again"
+        },
+        "sharing": {
+          "title": "Sharing",
+          "description": "Members can share skills with people and groups. Skill managers can always share."
+        }
       }
     },
     "credentials": {
@@ -8626,6 +8617,48 @@
         "section": {
           "title": "Admin Controls"
         },
+        "queryHistory": {
+          "anonymized": {
+            "description": "Queries are visible to admins with user identity removed",
+            "label": "Anonymized"
+          },
+          "description": "Control how your organization's full chat history appears in the Admin Panel.",
+          "disabled": {
+            "description": "Query history reporting is disabled.",
+            "label": "Hidden"
+          },
+          "normal": {
+            "description": "All queries are visible to admins and linked to individual users.",
+            "label": "Show with User Info"
+          },
+          "title": "Query History Visibility"
+        },
+        "retention": {
+          "custom": {
+            "invalidError": "Enter a whole number of days between 1 and {max}.",
+            "label": "Custom Retention",
+            "moreTooltip": "More",
+            "placeholder": "In days",
+            "restoreTooltip": "Restore Default"
+          },
+          "description": "Specify how long {appName} should retain chats in your organization.",
+          "forever": {
+            "label": "Forever"
+          },
+          "presets": {
+            "days30": "30 days",
+            "days60": "60 days",
+            "days7": "7 days",
+            "days90": "90 days",
+            "year1": "1 year"
+          },
+          "reduceModal": {
+            "confirmLabel": "Reduce retention",
+            "message": "Chats with no activity for longer than {days, plural, one {# day} other {# days}} will be permanently deleted. This cannot be undone.",
+            "title": "Reduce chat retention?"
+          },
+          "title": "Keep Chat History"
+        },
         "userDirectory": {
           "adminsOnly": {
             "description": "Only admins can see the full user list.",
@@ -8644,6 +8677,10 @@
           "placeholder": "Add a domain (e.g. onyx.app)",
           "subDescription": "New users can only register new accounts with emails in this domain list.",
           "title": "Allowed Email Domains"
+        },
+        "anonymousUsers": {
+          "description": "Allow anyone to start chats **without logging in**. They do not see any other chats and cannot create agents or update settings.",
+          "title": "Allow Anonymous Users"
         },
         "emailDomains": {
           "description": "Limit new user registrations to specific email domains.",
@@ -10138,6 +10175,8 @@
         },
         "title": "Delete User",
         "toasts": {
+          "blockedBySkills": "Can't delete this user",
+          "openSkills": "Open skills to transfer them",
           "success": "User deleted"
         }
       },
@@ -11775,9 +11814,17 @@
         "loginBadCredentials": "This account can't sign in. It may be deactivated. Contact your workspace admin.",
         "loginRequired": "You need to log in with your identity provider first.",
         "oauthUserAlreadyExists": "An account with this email already exists under a different sign-in method. Sign in the way you first did, or ask your admin to link this provider.",
+        "playgroundActiveTenant": "A team from your company is already trying Onyx. Join your team, or start a new team?",
+        "playgroundAskAdmin": "Ask your admin to invite you.",
+        "playgroundCheckFailed": "We could not check your sign-up. Try again later.",
+        "playgroundEmailUsed": "You have used your playground access.",
+        "playgroundLimitReached": "Your company has used its playground access.",
         "serverError": "Your identity provider encountered an error. Please try again.",
         "staleSignIn": "This sign-in link has expired or is no longer valid. Please sign in again.",
         "temporarilyUnavailable": "Your identity provider is temporarily unavailable. Please try again later."
+      },
+      "contactSalesButton": {
+        "label": "Contact sales"
       },
       "credentialsIssue": {
         "description": "Incorrect or expired login credentials"
@@ -11785,6 +11832,12 @@
       "heading": {
         "description": "There was a problem with your login attempt.",
         "title": "Authentication Error"
+      },
+      "joinTeamButton": {
+        "label": "Join your team"
+      },
+      "playgroundHeading": {
+        "title": "Onyx Playground"
       },
       "possibleIssues": {
         "title": "Possible Issues:"
@@ -11794,6 +11847,9 @@
       },
       "selfHostedSupportPrompt": {
         "text": "If you continue to experience problems, please reach out to your system administrator for assistance."
+      },
+      "startNewTeamButton": {
+        "label": "Start a new team"
       },
       "systemDisruptionIssue": {
         "description": "Temporary authentication system disruption"
@@ -12153,6 +12209,10 @@
         },
         "organization": {
           "label": "Organization"
+        },
+        "unpublished": {
+          "label": "Unpublished changes",
+          "tooltip": "The organization still runs version {number}."
         }
       },
       "toggle": {
@@ -12434,6 +12494,7 @@
     },
     "input": {
       "appInputBar": {
+        "subagentsWorking": "Subagents working",
         "attachFilesButton": {
           "tooltip": "Attach Files"
         },
@@ -12442,6 +12503,7 @@
         },
         "deepResearchButton": {
           "disabledTooltip": "Deep Research is disabled in multi-model mode",
+          "incognitoTooltip": "Deep Research isn't available in incognito mode",
           "label": "Deep Research"
         },
         "incognitoNotice": {
@@ -12470,6 +12532,24 @@
         "voiceSetupButton": {
           "ariaLabel": "Set up voice",
           "tooltip": "Voice not configured. Set up in admin settings."
+        },
+        "pendingMessages": {
+          "keyboardHint": "Enter to send · Ctrl or Command + Enter to queue",
+          "multiModelHint": "Queueing is unavailable while comparing models. Choose one model to queue messages.",
+          "attachmentsHint": "Send attached files after this response finishes.",
+          "chooseResponseHint": "Choose a response before queueing a message.",
+          "incognitoHint": "Wait for the response to finish in incognito chat.",
+          "sendHint": "Send at the next step of this response",
+          "interruptHint": "Interrupt current work and send this message",
+          "sendLabel": "Send",
+          "queueLabel": "Queue",
+          "interruptKeyboardHint": "Enter to interrupt · Ctrl or Command + Enter to queue",
+          "interruptLabel": "Interrupt",
+          "waitHint": "Wait for the response to finish.",
+          "ctrlKey": "Ctrl"
+        },
+        "stopSubagentsButton": {
+          "label": "Stop subagents"
         }
       },
       "baseInputBar": {
@@ -12519,9 +12599,6 @@
         "content": {
           "ariaLabel": "Skill picker"
         },
-        "empty": {
-          "text": "No matching skills"
-        },
         "mcpServersGroup": {
           "label": "MCP servers"
         },
@@ -12560,6 +12637,19 @@
           "tooltip": "Replace this tile with its full text inline"
         }
       },
+      "richTile": {
+        "mentionTile": {
+          "removeButton": {
+            "ariaLabel": "Remove {name}"
+          }
+        },
+        "pasteTile": {
+          "ariaLabel": "Pasted text: {preview}, {meta}",
+          "removeButton": {
+            "ariaLabel": "Remove pasted text"
+          }
+        }
+      },
       "plusMenuButton": {
         "trigger": {
           "ariaLabel": "Open add menu",
@@ -12568,16 +12658,26 @@
       },
       "queuedMessageBar": {
         "discardButton": {
-          "tooltip": "Remove queued message"
+          "tooltip": "Remove queued message",
+          "ariaLabel": "Remove queued message: {message}"
         },
         "editHint": {
           "label": "edit ·"
         },
-        "item": {
-          "ariaLabel": "Toggle queued message"
-        },
         "removeHint": {
           "label": "remove"
+        },
+        "editButton": {
+          "tooltip": "Edit queued message",
+          "clearDraftTooltip": "Clear your draft to edit a queued message",
+          "ariaLabel": "Edit queued message: {message}"
+        },
+        "sendButton": {
+          "tooltip": "Interrupt current work and send this message",
+          "ariaLabel": "Send now: {message}"
+        },
+        "sendHint": {
+          "label": "send now ·"
         }
       },
       "sharedAppInputBar": {
@@ -12587,6 +12687,17 @@
         "startSessionButton": {
           "label": "Start New Session"
         }
+      },
+      "pendingMessages": {
+        "submitFailed": "Could not submit the message.",
+        "withdrawFailed": "Could not remove the pending message.",
+        "loadFailed": "Could not load pending messages.",
+        "alreadyAccepted": "This message was already accepted and is no longer pending.",
+        "interruptFailed": "Could not send this message now. It remains pending.",
+        "stopSubagentsFailed": "Could not stop the subagents."
+      },
+      "pendingToolApproval": {
+        "toast": "Approve or reject the pending tool calls first."
       }
     },
     "mcpApiKey": {
@@ -12692,6 +12803,9 @@
         },
         "toast": "New chat created from this message.",
         "toastFilesSkipped": "New chat created. {count, plural, one {# attachment} other {# attachments}} could not be re-attached."
+      },
+      "agentResults": {
+        "received": "Subagent results received"
       },
       "codeBlock": {
         "copyButton": {
@@ -13052,6 +13166,15 @@
           },
           "working": {
             "label": "Working"
+          },
+          "waitingForApproval": {
+            "label": "Waiting for your approval"
+          },
+          "runningCommand": {
+            "label": "Running command"
+          },
+          "editingFiles": {
+            "label": "Editing files"
           }
         },
         "internalSearch": {
@@ -13181,13 +13304,61 @@
           "researchAgent": "Research agent",
           "thinking": "Thinking",
           "tool": "Tool",
-          "webSearch": "Web Search"
+          "webSearch": "Web Search",
+          "terminal": "Terminal",
+          "applyPatch": "Apply Patch",
+          "editFile": "Edit File",
+          "writeFile": "Write File"
         },
         "webSearch": {
           "searching": {
             "status": "Searching the web"
           }
+        },
+        "sandbox": {
+          "exec": {
+            "status": "{phase, select, running {Running command} started {Started command} failed {Command failed} canceled {Canceled} done {Ran command} other {Ran command}}",
+            "workdir": {
+              "label": "In {workdir}"
+            }
+          },
+          "stdin": {
+            "status": "{kind, select, send {{phase, select, running {Sending input to session {sessionId}} failed {Could not send input to session {sessionId}} canceled {Canceled} done {Sent input to session {sessionId}} other {Sent input to session {sessionId}}}} check {{phase, select, running {Checking session {sessionId}} failed {Could not check session {sessionId}} canceled {Canceled} done {Checked session {sessionId}} other {Checked session {sessionId}}}} other {Session {sessionId}}}"
+          },
+          "output": {
+            "title": "Output"
+          },
+          "exitCode": {
+            "label": "Exit code {exitCode}"
+          },
+          "completion": {
+            "label": "{completion, select, signaled {Stopped by a signal} canceled {Canceled} deadline_exceeded {Stopped at its time limit} other {Ended}}"
+          },
+          "stillRunning": {
+            "label": "Still running (session {sessionId})"
+          },
+          "truncated": {
+            "label": "Output truncated"
+          },
+          "noOutput": {
+            "text": "No output"
+          },
+          "patch": {
+            "edited": {
+              "status": "{count, plural, one {Edited # file} other {Edited # files}}"
+            },
+            "failed": {
+              "status": "Edit failed"
+            },
+            "title": "Patch"
+          },
+          "stopped": {
+            "status": "Stopped"
+          }
         }
+      },
+      "toolApproval": {
+        "agentRequest": "{agent} wants to run {tool}"
       },
       "toolbar": {
         "branchButton": {
@@ -14409,6 +14580,54 @@
         "decision": "Decision",
         "vision": "Vision"
       }
+    },
+    "payloadView": {
+      "empty": {
+        "label": "No payload."
+      },
+      "showLess": {
+        "button": "Show less"
+      },
+      "showMore": {
+        "button": "Show more"
+      }
+    },
+    "approvalCard": {
+      "approveChat": {
+        "button": "Approve for this chat",
+        "tooltip": "Approve now and run this tool without asking again for the rest of this chat"
+      },
+      "approveOnce": {
+        "ariaLabel": "Approve this action once",
+        "button": "Approve once"
+      },
+      "approveSession": {
+        "button": "Approve for session",
+        "tooltip": "Approve matching actions for this session"
+      },
+      "deadline": "Approve by {time}",
+      "header": {
+        "required": "Approval requested: {headline}"
+      },
+      "headline": {
+        "multiAction": "{count, plural, one {# action} other {# actions}} in {app}",
+        "singleAction": "{action} in {app}"
+      },
+      "reject": {
+        "ariaLabel": "Reject this action",
+        "button": "Reject"
+      },
+      "record": {
+        "approved": "Approved: {headline}",
+        "closed": "No longer waiting: {headline}",
+        "disabled": "Disabled: {headline}",
+        "expired": "Timed out: {headline}",
+        "rejected": "Not approved: {headline}",
+        "approvedForChat": "Approved for this chat: {headline}",
+        "approvedForSession": "Approved for this session: {headline}"
+      },
+      "submitError": "Could not submit your decision. Try again.",
+      "actionWithDescription": "{action}: {description}"
     }
   },
   "craft": {
@@ -14421,50 +14640,6 @@
       },
       "switch": {
         "ariaLabel": "Switch agent"
-      }
-    },
-    "approvals": {
-      "approveOnce": {
-        "ariaLabel": "Approve this action once",
-        "button": "Approve once"
-      },
-      "approveSession": {
-        "button": "Approve for session",
-        "tooltip": "Approve matching actions for this session"
-      },
-      "details": {
-        "hideAriaLabel": "Hide details",
-        "showAriaLabel": "Show details"
-      },
-      "header": {
-        "required": "Approval required: {headline}"
-      },
-      "headline": {
-        "multiAction": "{count, plural, one {# action} other {# actions}} in {app}",
-        "singleAction": "{action} in {app}"
-      },
-      "payload": {
-        "empty": {
-          "label": "No payload."
-        },
-        "showLess": {
-          "button": "Show less"
-        },
-        "showMore": {
-          "button": "Show more"
-        }
-      },
-      "reject": {
-        "ariaLabel": "Reject this action",
-        "button": "Reject"
-      },
-      "status": {
-        "approved": "Approved",
-        "rejected": "Rejected",
-        "expired": "Expired"
-      },
-      "submit": {
-        "errorFallback": "Failed to submit decision"
       }
     },
     "apps": {
@@ -14602,7 +14777,7 @@
         "duplicateSkillName": "App “{appName}” already has an associated skill named “{skillName}”. Upload a skill with a different name."
       },
       "mcpPolicy": {
-        "description": "Configure what the Craft agent may do with this MCP server's tools.",
+        "description": "Choose which tools run automatically, ask for approval, or are disabled in chat and Craft.",
         "emptyPolicies": "No enabled tools on this server. Enable tools on the MCP actions page first.",
         "saveButton": "Save",
         "title": "Edit {name}"
@@ -15799,7 +15974,7 @@
     "actionPolicies": {
       "appTitle": "{name} Approval settings",
       "title": "Approval settings",
-      "personalDescription": "These settings control whether actions run automatically or require approval in Craft conversations and new tasks; existing tasks keep their own settings.",
+      "personalDescription": "These settings control whether actions run automatically or require approval in Craft conversations, new tasks, and MCP tool calls in chat; existing tasks keep their own settings.",
       "taskDescription": "Choose the plugins this task can use, then manage which actions run automatically. Changes apply only to this task.",
       "newTaskDescription": "Enable a plugin to use your current action settings as a starting point.",
       "workspace_disabled": "Disabled for the workspace",
@@ -15815,9 +15990,6 @@
       "saveError": "Could not save approval settings.",
       "emptyActions": "No known actions. Unknown actions require approval.",
       "emptyApps": "No apps available.",
-      "expired": "Approval timed out. The action did not run.",
-      "rejected": "Request rejected. This request did not run.",
-      "deadline": "Approve by {time}",
       "agentPermissionRequired": "This run stopped because an action needed approval. Review approval settings, then run the task again.",
       "enableForTask": "Enable for this task",
       "enableAppForTask": "Enable {app} for this task",
@@ -15841,6 +16013,12 @@
       "resetDefaults": "Reset all to defaults",
       "resetAll": "Reset all to workspace defaults",
       "workspaceDisabledTooltip": "An admin disabled this action for the workspace."
+    },
+    "skillRuntimeNotice": {
+      "title": "{count, plural, one {# skill did not load} other {# skills did not load}}",
+      "description": "This session cannot use {names}. Your skills must fit in {maxSize} and {maxFiles, number} files. Turn off skills you do not need to make room.",
+      "manage": "Manage skills",
+      "dismiss": "Dismiss"
     }
   },
   "knowledge": {
@@ -16452,6 +16630,12 @@
       "title": "Chats",
       "toasts": {
         "saveFailed": "Failed to save preferences"
+      },
+      "sendBehavior": {
+        "title": "Send Behavior While Working",
+        "description": "Choose what Enter and the send button do while an answer is in progress. Ctrl/Cmd+Enter always queues a follow-up.",
+        "afterStep": "After the current step",
+        "interrupt": "Interrupt current work"
       }
     },
     "connectors": {
@@ -17398,12 +17582,6 @@
         },
         "installation": {
           "title": "Installation",
-          "available": "Available to install",
-          "default": "Installed by default",
-          "required": "Required",
-          "availableDescription": "Users can install or uninstall anytime.",
-          "defaultDescription": "Installed automatically. Users can disable or uninstall anytime.",
-          "requiredDescription": "Installed automatically. Users cannot disable or uninstall.",
           "description": "Choose how this skill is installed for everyone with access."
         },
         "description": "Choose who can use this skill and how it is installed.",
@@ -17418,7 +17596,28 @@
         },
         "publishWarning": {
           "title": "Publishing cannot be undone",
-          "description": "After you save, everyone in the organization can use this skill. You cannot make it private again. Only an admin can delete it."
+          "description": "After you save, everyone in the organization can use this skill. You cannot make it private again. Only an admin can delete it.",
+          "reviewDescription": "The skill stays private until an admin approves the request. After approval, you cannot make it private again."
+        },
+        "reviewRequestedToast": {
+          "message": "Your publish request went to an admin for review."
+        },
+        "publishOff": {
+          "title": "Publishing is turned off",
+          "description": "An admin turned off publishing to the organization. Ask an admin to publish this skill."
+        },
+        "sharingOff": {
+          "title": "Sharing is turned off",
+          "description": "An admin turned off sharing with people and groups. Ask a skill manager to share this skill."
+        },
+        "groupAccess": {
+          "title": "Group Access",
+          "description": "By default, every group uses the organization setting. A group setting replaces it for the group's members, also when it is stricter.",
+          "add": "Add a group",
+          "select": "Setting for {name}",
+          "remove": "Remove {name}",
+          "shared": "Shared with this group",
+          "settingOnly": "Group setting only"
         }
       },
       "placeholders": {
@@ -17426,7 +17625,54 @@
       },
       "tabs": {
         "details": "Details",
-        "sharing": "Sharing"
+        "sharing": "Sharing",
+        "versions": "Versions"
+      },
+      "versions": {
+        "tableLabel": "Skill versions",
+        "columns": {
+          "version": "Version",
+          "madeBy": "Made by",
+          "date": "Date"
+        },
+        "versionLabel": "Version {number}",
+        "currentBadge": "Current",
+        "unknownAuthor": "Unknown",
+        "previewRow": {
+          "ariaLabel": "Preview version {number}"
+        },
+        "restore": {
+          "label": "Restore",
+          "ariaLabel": "Restore version {number}",
+          "successToast": "Restored version {number} as version {newNumber}.",
+          "unchangedToast": "Version {number} has the same files as the current version.",
+          "failedToast": "Couldn't restore this version.",
+          "unsavedChanges": {
+            "title": "Save your changes first",
+            "description": "Save or discard the changes in the editor before you restore a version."
+          }
+        },
+        "loadError": {
+          "title": "Couldn't load versions",
+          "description": "Try again later."
+        },
+        "preview": {
+          "back": "All versions",
+          "loadError": {
+            "title": "Couldn't load this version"
+          }
+        },
+        "status": {
+          "pending": "Pending review",
+          "published": "Published"
+        },
+        "publishUpdate": {
+          "label": "Publish update",
+          "successToast": "Published version {number} to the organization.",
+          "failedToast": "Couldn't publish this update.",
+          "sentForReviewToast": "Version {number} went to an admin for review.",
+          "offNotice": "Publishing is turned off. Ask an admin to publish this update."
+        }
       }
     },
     "page": {
@@ -17456,7 +17702,8 @@
       "empty": {
         "noMatches": {
           "description": "Try a different search.",
-          "title": "No matching skills"
+          "title": "No matching skills",
+          "groupDescription": "No skills in this group match. Try a different group or search."
         },
         "noSkills": {
           "title": "No custom skills yet",
@@ -17585,6 +17832,74 @@
       "publishWarning": {
         "title": "Publishing cannot be undone",
         "description": "After you apply, everyone in the organization can use the selected skills. Published skills cannot be made private again. Only an admin can delete them."
+      }
+    },
+    "reviewRequests": {
+      "title": "Publish Requests",
+      "description": "Approve or deny requests to publish skills to the organization.",
+      "columns": {
+        "skill": "Skill",
+        "version": "Version",
+        "author": "Author",
+        "saved": "Saved"
+      },
+      "unnamedSkill": "Unnamed skill",
+      "review": {
+        "label": "Review",
+        "ariaLabel": "Review {name}"
+      },
+      "approve": {
+        "label": "Approve"
+      },
+      "deny": {
+        "label": "Deny"
+      },
+      "approvedToast": "Published version {number} of {name}.",
+      "deniedToast": "Denied version {number} of {name}.",
+      "failedToast": "Couldn't update this request.",
+      "version": {
+        "firstPublish": "v{number} · First publish",
+        "update": "v{number} · Update from v{published}"
+      }
+    },
+    "installationPolicy": {
+      "REQUIRED": {
+        "label": "Required",
+        "description": "Installed and always on. Members can't turn it off."
+      },
+      "DEFAULT": {
+        "label": "Installed by default",
+        "description": "Installed for every member. Members can turn it off."
+      },
+      "AVAILABLE": {
+        "label": "Available to install",
+        "description": "Members find it and turn it on if they want it."
+      },
+      "NOT_AVAILABLE": {
+        "label": "Not available",
+        "description": "Hidden. Members can't find or turn it on."
+      },
+      "inherit": {
+        "label": "{scope, select, group {Organization setting} other {Default access}}",
+        "labelWithPolicy": "{scope, select, group {Organization setting ({policy})} other {Default access ({policy})}}",
+        "description": "{scope, select, group {No group setting. The group uses the organization setting.} other {No own setting. The skill uses Default access, also after an admin changes it.}}"
+      }
+    },
+    "groups": {
+      "filter": {
+        "placeholder": "Filter by group",
+        "all": "All groups"
+      },
+      "card": "Groups: {groups}",
+      "entry": "{name}: {policy}"
+    },
+    "limit": {
+      "refused": "This change puts you past the skill limit of {maxSize} or {maxFiles, number} files. Turn off skills you do not use, then try again.",
+      "banner": {
+        "title": "{count, plural, one {# user is past the skill limit} other {# users are past the skill limit}}",
+        "description": "Group settings and shares can put a user past {maxSize} or {maxFiles, number} files of skills. Some of their skills may then not load. Change group settings, or ask users to turn off skills.",
+        "user": "{email}: {size}, {files, plural, one {# file} other {# files}}, {notLoaded, plural, one {# skill did not load} other {# skills did not load}}",
+        "more": "And {count, number} more."
       }
     }
   },

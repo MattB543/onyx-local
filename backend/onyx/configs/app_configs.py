@@ -5,14 +5,13 @@ import urllib.parse
 from datetime import datetime, timezone
 from typing import cast
 
-from onyx.auth.schemas import AuthBackend
-from onyx.cache.interface import CacheBackendType
-from onyx.configs.constants import FileStoreType, QueryHistoryType
-from onyx.document_index.opensearch.constants import OpenSearchAuthMethod
-from onyx.file_processing.enums import HtmlBasedConnectorTransformLinksStrategy
-from onyx.prompts.image_analysis import (
-    DEFAULT_IMAGE_SUMMARIZATION_SYSTEM_PROMPT,
-    DEFAULT_IMAGE_SUMMARIZATION_USER_PROMPT,
+from onyx.configs.constants import (
+    AuthBackend,
+    CacheBackendType,
+    FileStoreType,
+    HtmlBasedConnectorTransformLinksStrategy,
+    OpenSearchAuthMethod,
+    QueryHistoryType,
 )
 from onyx.utils.logger import setup_logger
 from shared_configs.configs import MULTI_TENANT
@@ -119,11 +118,9 @@ USER_FILE_MAX_UPLOAD_SIZE_BYTES = USER_FILE_MAX_UPLOAD_SIZE_MB * 1024 * 1024
 QUERY_EMBEDDING_CACHE_ENABLED = (
     os.environ.get("QUERY_EMBEDDING_CACHE_ENABLED", "true").lower() == "true"
 )
-assert (
-    QUERY_EMBEDDING_CACHE_TTL_S := int(
-        os.environ.get("QUERY_EMBEDDING_CACHE_TTL_S", "900")
-    )
-) > 0, "QUERY_EMBEDDING_CACHE_TTL_S must be positive."
+QUERY_EMBEDDING_CACHE_TTL_S = int(os.environ.get("QUERY_EMBEDDING_CACHE_TTL_S", "900"))
+if QUERY_EMBEDDING_CACHE_TTL_S <= 0:
+    raise ValueError("QUERY_EMBEDDING_CACHE_TTL_S must be positive.")
 
 # Show extra/uncommon connectors in the "Other" category by default.
 # Can be disabled by setting SHOW_EXTRA_CONNECTORS=false.
@@ -1453,6 +1450,26 @@ GOOGLE_DRIVE_CONNECTOR_SIZE_THRESHOLD = int(
     os.environ.get("GOOGLE_DRIVE_CONNECTOR_SIZE_THRESHOLD", 10 * 1024 * 1024)
 )
 
+# Files the Google Drive connector converts at once in one docfetching
+# process. Each conversion makes one to three Google calls, so this sets the
+# requests in flight. Past about 32, parsing on one core limits a run.
+_GOOGLE_DRIVE_CONVERSION_WORKERS_DEFAULT = 32
+try:
+    GOOGLE_DRIVE_CONVERSION_WORKERS = max(
+        1,
+        int(
+            os.environ.get("GOOGLE_DRIVE_CONVERSION_WORKERS")
+            or _GOOGLE_DRIVE_CONVERSION_WORKERS_DEFAULT
+        ),
+    )
+except ValueError:
+    logger.warning(
+        "GOOGLE_DRIVE_CONVERSION_WORKERS=%r is not an integer; falling back to %d",
+        os.environ.get("GOOGLE_DRIVE_CONVERSION_WORKERS"),
+        _GOOGLE_DRIVE_CONVERSION_WORKERS_DEFAULT,
+    )
+    GOOGLE_DRIVE_CONVERSION_WORKERS = _GOOGLE_DRIVE_CONVERSION_WORKERS_DEFAULT
+
 # Max bytes buffered for the Google Docs advanced (Docs-API structural-JSON)
 # fetch. Native Docs report no `size`, so the fetch can't be checked from
 # metadata; larger Docs are indexed via the basic text export.
@@ -2179,6 +2196,19 @@ TENANT_WORK_GATING_FULL_FANOUT_INTERVAL_SECONDS = int(
 
 
 # Image summarization configuration
+# Used for creating embeddings of images for vector search
+DEFAULT_IMAGE_SUMMARIZATION_SYSTEM_PROMPT = """
+You are an assistant for summarizing images for retrieval.
+Summarize the content of the following image and be as precise as possible.
+The summary will be embedded and used to retrieve the original image.
+Therefore, write a concise summary of the image that is optimized for retrieval.
+"""
+
+# Prompt for generating image descriptions with filename context
+DEFAULT_IMAGE_SUMMARIZATION_USER_PROMPT = """
+Describe precisely and concisely what the image shows.
+"""
+
 IMAGE_SUMMARIZATION_SYSTEM_PROMPT = os.environ.get(
     "IMAGE_SUMMARIZATION_SYSTEM_PROMPT",
     DEFAULT_IMAGE_SUMMARIZATION_SYSTEM_PROMPT,

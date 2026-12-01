@@ -94,24 +94,24 @@ export function ScrollableTable({
   return (
     // The stamped table dir lifts onto the scroller so scrollLeft semantics
     // and the initial scroll edge follow the table's own direction.
-    <div className="markdown-table-frame">
-      <div ref={wrapRef} dir={dir} className="markdown-table-card">
-        <Hoverable.Root group="markdownTable">
-          <div ref={scrollRef} className="markdown-table-breakout">
-            <table
-              ref={tableRef}
-              className={cn(
-                className,
-                "min-w-full my-0! [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap"
-              )}
-              {...props}
-            >
-              {children}
-            </table>
-          </div>
-          {getCopyContent && (
-            <div className="markdown-table-copy">
-              <Hoverable.Item group="markdownTable" variant="appear-on-hover">
+    <div ref={wrapRef} dir={dir} className="markdown-table-card">
+      <Hoverable.Root group="markdownTable">
+        <div ref={scrollRef} className="markdown-table-breakout">
+          <table
+            ref={tableRef}
+            className={cn(
+              className,
+              "min-w-full my-0! [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap"
+            )}
+            {...props}
+          >
+            {children}
+          </table>
+        </div>
+        {getCopyContent && (
+          <div className="markdown-table-copy">
+            <Hoverable.Item group="markdownTable" variant="appear-on-hover">
+              <div className="markdown-table-copy-surface">
                 <CopyButton
                   size="sm"
                   getCopyText={() => getCopyContent().tsv}
@@ -120,11 +120,11 @@ export function ScrollableTable({
                   aria-label={t("markdownTable.copyButton.label")}
                   data-testid="markdown-table-copy-button"
                 />
-              </Hoverable.Item>
-            </div>
-          )}
-        </Hoverable.Root>
-      </div>
+              </div>
+            </Hoverable.Item>
+          </div>
+        )}
+      </Hoverable.Root>
     </div>
   );
 }

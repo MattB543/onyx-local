@@ -53,6 +53,12 @@ export function isToolPacket(packet: Packet, includeSectionEnd = true) {
     PacketType.CODING_AGENT_FINAL,
     PacketType.BASH_TOOL_START,
     PacketType.BASH_TOOL_DELTA,
+    PacketType.EXEC_COMMAND_START,
+    PacketType.WRITE_STDIN_START,
+    PacketType.EXEC_OUTPUT_DELTA,
+    PacketType.EXEC_END,
+    PacketType.APPLY_PATCH_START,
+    PacketType.APPLY_PATCH_END,
     PacketType.CODE_MODE_START,
     PacketType.CODE_MODE_DELTA,
     PacketType.IMAGE_GENERATION_TOOL_START,
@@ -79,7 +85,10 @@ export function isActualToolCallPacket(packet: Packet): boolean {
 }
 
 export function isDisplayPacket(packet: Packet) {
-  return packet.obj.type === PacketType.MESSAGE_START;
+  return (
+    packet.obj.type === PacketType.MESSAGE_START ||
+    packet.obj.type === PacketType.USER_MESSAGE
+  );
 }
 
 export function isSearchToolPacket(packet: Packet): boolean {

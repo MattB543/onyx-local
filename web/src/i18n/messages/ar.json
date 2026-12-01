@@ -122,6 +122,9 @@
       "authenticate": {
         "label": "مصادقة"
       },
+      "codingAgentIncognito": {
+        "tooltip": "وكيل البرمجة غير متاح في وضع التخفي"
+      },
       "configure": {
         "tooltip": "تكوين"
       },
@@ -817,6 +820,7 @@
       "search": {
         "placeholder": "البحث في الإجراءات..."
       },
+      "selectionSaveFailed": "تعذر حفظ اختيار الأدوات لهذه المحادثة.",
       "serverFallback": {
         "label": "الخادم"
       },
@@ -1766,7 +1770,6 @@
           "title": "فشل تحميل تقارير الاستخدام."
         },
         "pendingRow": {
-          "description": "{range} · يجهز عادةً في أقل من دقيقة",
           "slowDescription": "لا يزال العمل جاريًا. يمكنك مغادرة هذه الصفحة، وسيظهر التقرير هنا.",
           "title": "جارٍ تجهيز التقرير…"
         },
@@ -1804,8 +1807,11 @@
         "toasts": {
           "ready": "تقرير الاستخدام جاهز.",
           "startFailed": "فشل بدء إنشاء التقرير: {message}",
-          "timedOut": "إنشاء التقرير يستغرق وقتًا طويلًا. حاول مرة أخرى أو عد لاحقًا.",
           "unknownError": "خطأ غير معروف"
+        },
+        "failedRow": {
+          "title": "فشل إنشاء التقرير",
+          "description": "طُلب في {time}. أنشئ تقريرًا جديدًا للمحاولة مرة أخرى."
         }
       },
       "slackChannelChart": {
@@ -2260,10 +2266,6 @@
       "advanced": {
         "title": "خيارات متقدمة"
       },
-      "anonymousUsers": {
-        "description": "السماح لأي شخص ببدء محادثات **دون تسجيل الدخول**. لا يرون أي محادثات أخرى ولا يمكنهم إنشاء وكلاء أو تحديث الإعدادات.",
-        "title": "السماح بالمستخدمين المجهولين"
-      },
       "autoDetectFilters": {
         "description": "تطبيق مرشحات المصدر والوقت المستنتجة من استعلام البحث تلقائيًا.",
         "title": "الكشف التلقائي عن مرشحات البحث"
@@ -2334,48 +2336,6 @@
       "multiModel": {
         "description": "السماح لعدة نماذج بتوليد إجابات بالتوازي في المحادثة.",
         "title": "التوليد متعدد النماذج"
-      },
-      "queryHistory": {
-        "anonymized": {
-          "description": "الاستعلامات مرئية للمسؤولين مع إزالة هوية المستخدم",
-          "label": "مجهول الهوية"
-        },
-        "description": "تحكم في كيفية ظهور سجل المحادثات الكامل لمؤسستك في لوحة الإدارة.",
-        "disabled": {
-          "description": "تقارير سجل الاستعلامات معطّلة.",
-          "label": "مخفي"
-        },
-        "normal": {
-          "description": "جميع الاستعلامات مرئية للمسؤولين ومرتبطة بمستخدمين أفراد.",
-          "label": "عرض مع معلومات المستخدم"
-        },
-        "title": "ظهور سجل الاستعلامات"
-      },
-      "retention": {
-        "custom": {
-          "invalidError": "أدخل عددًا صحيحًا من الأيام بين 1 و{max}.",
-          "label": "احتفاظ مخصص",
-          "moreTooltip": "المزيد",
-          "placeholder": "بالأيام",
-          "restoreTooltip": "استعادة الافتراضي"
-        },
-        "description": "حدد مدة احتفاظ {appName} بالمحادثات في مؤسستك.",
-        "forever": {
-          "label": "إلى الأبد"
-        },
-        "presets": {
-          "days30": "30 يومًا",
-          "days60": "60 يومًا",
-          "days7": "7 أيام",
-          "days90": "90 يومًا",
-          "year1": "سنة واحدة"
-        },
-        "reduceModal": {
-          "confirmLabel": "تقليل مدة الاحتفاظ",
-          "message": "ستُحذف نهائيًا المحادثات التي لا نشاط فيها لأكثر من {days, plural, one {يوم واحد} other {# أيام}}. لا يمكن التراجع عن هذا.",
-          "title": "تقليل مدة الاحتفاظ بالمحادثات؟"
-        },
-        "title": "الاحتفاظ بسجل المحادثات"
       },
       "searchMode": {
         "description": "وضع واجهة للبحث السريع في المستندات عبر مؤسستك.",
@@ -5191,6 +5151,37 @@
       "unavailable": {
         "description": "يُفعَّل Craft لكل نشر بواسطة Onyx. تواصل مع ممثل Onyx الخاص بك للحصول على صلاحية الوصول.",
         "title": "Craft غير متاح في هذا النشر"
+      },
+      "publishing": {
+        "title": "نشر المهارات",
+        "open": {
+          "label": "مفتوح",
+          "description": "ينشر مؤلفو المهارات في المؤسسة فورًا."
+        },
+        "requiresReview": {
+          "label": "يتطلب مراجعة",
+          "description": "يوافق مسؤول على كل نشر وكل تحديث."
+        },
+        "off": {
+          "label": "متوقف",
+          "description": "المسؤولون فقط ينشرون المهارات في المؤسسة."
+        },
+        "saveSuccess": {
+          "message": "تم حفظ الإعداد."
+        },
+        "saveError": {
+          "message": "تعذر حفظ الإعداد."
+        },
+        "defaultAccess": {
+          "title": "الوصول الافتراضي",
+          "description": "ينطبق على كل مهارة منشورة ليس لها إعداد خاص، بما في ذلك المهارات المنشورة لاحقًا.",
+          "loadFailed": "تعذّر تحميل الوصول الافتراضي.",
+          "retry": "إعادة المحاولة"
+        },
+        "sharing": {
+          "title": "المشاركة",
+          "description": "يمكن للأعضاء مشاركة المهارات مع الأشخاص والمجموعات. يمكن لمديري المهارات المشاركة دائمًا."
+        }
       }
     },
     "credentials": {
@@ -8626,6 +8617,48 @@
         "section": {
           "title": "ضوابط المسؤول"
         },
+        "queryHistory": {
+          "anonymized": {
+            "description": "الاستعلامات مرئية للمسؤولين مع إزالة هوية المستخدم",
+            "label": "مجهول الهوية"
+          },
+          "description": "تحكم في كيفية ظهور سجل المحادثات الكامل لمؤسستك في لوحة الإدارة.",
+          "disabled": {
+            "description": "تقارير سجل الاستعلامات معطّلة.",
+            "label": "مخفي"
+          },
+          "normal": {
+            "description": "جميع الاستعلامات مرئية للمسؤولين ومرتبطة بمستخدمين أفراد.",
+            "label": "عرض مع معلومات المستخدم"
+          },
+          "title": "ظهور سجل الاستعلامات"
+        },
+        "retention": {
+          "custom": {
+            "invalidError": "أدخل عددًا صحيحًا من الأيام بين 1 و{max}.",
+            "label": "احتفاظ مخصص",
+            "moreTooltip": "المزيد",
+            "placeholder": "بالأيام",
+            "restoreTooltip": "استعادة الافتراضي"
+          },
+          "description": "حدد مدة احتفاظ {appName} بالمحادثات في مؤسستك.",
+          "forever": {
+            "label": "إلى الأبد"
+          },
+          "presets": {
+            "days30": "30 يومًا",
+            "days60": "60 يومًا",
+            "days7": "7 أيام",
+            "days90": "90 يومًا",
+            "year1": "سنة واحدة"
+          },
+          "reduceModal": {
+            "confirmLabel": "تقليل مدة الاحتفاظ",
+            "message": "ستُحذف نهائيًا المحادثات التي لا نشاط فيها لأكثر من {days, plural, one {يوم واحد} other {# أيام}}. لا يمكن التراجع عن هذا.",
+            "title": "تقليل مدة الاحتفاظ بالمحادثات؟"
+          },
+          "title": "الاحتفاظ بسجل المحادثات"
+        },
         "userDirectory": {
           "adminsOnly": {
             "description": "يمكن للمسؤولين فقط رؤية قائمة المستخدمين الكاملة.",
@@ -8644,6 +8677,10 @@
           "placeholder": "أضف نطاقًا (مثل onyx.app)",
           "subDescription": "لا يمكن للمستخدمين الجدد تسجيل حسابات جديدة إلا ببريد ضمن قائمة النطاقات هذه.",
           "title": "نطاقات البريد الإلكتروني المسموح بها"
+        },
+        "anonymousUsers": {
+          "description": "السماح لأي شخص ببدء محادثات **دون تسجيل الدخول**. لا يرون أي محادثات أخرى ولا يمكنهم إنشاء وكلاء أو تحديث الإعدادات.",
+          "title": "السماح بالمستخدمين المجهولين"
         },
         "emailDomains": {
           "description": "قصر تسجيلات المستخدمين الجدد على نطاقات بريد محددة.",
@@ -10138,6 +10175,8 @@
         },
         "title": "حذف المستخدم",
         "toasts": {
+          "blockedBySkills": "تعذر حذف هذا المستخدم",
+          "openSkills": "افتح المهارات لنقلها",
           "success": "تم حذف المستخدم"
         }
       },
@@ -11775,9 +11814,17 @@
         "loginBadCredentials": "لا يمكن لهذا الحساب تسجيل الدخول. قد يكون معطّلًا. تواصل مع مسؤول مساحة العمل.",
         "loginRequired": "يجب تسجيل الدخول عبر موفر الهوية أولًا.",
         "oauthUserAlreadyExists": "يوجد حساب بهذا البريد الإلكتروني بطريقة تسجيل دخول مختلفة. سجّل الدخول بالطريقة التي استخدمتها أول مرة، أو اطلب من المسؤول ربط هذا الموفر.",
+        "playgroundActiveTenant": "فريق من شركتك يجرّب Onyx بالفعل. هل تريد الانضمام إلى فريقك أم بدء فريق جديد؟",
+        "playgroundAskAdmin": "اطلب من مسؤولك دعوتك.",
+        "playgroundCheckFailed": "لم نتمكن من التحقق من تسجيلك. حاول مرة أخرى لاحقًا.",
+        "playgroundEmailUsed": "لقد استخدمت وصولك إلى الـ playground.",
+        "playgroundLimitReached": "لقد استخدمت شركتك وصولها إلى الـ playground.",
         "serverError": "واجه موفر الهوية خطأً. يرجى المحاولة مرة أخرى.",
         "staleSignIn": "انتهت صلاحية رابط تسجيل الدخول هذا أو لم يعد صالحًا. يرجى تسجيل الدخول مرة أخرى.",
         "temporarilyUnavailable": "موفر الهوية غير متاح مؤقتًا. يرجى المحاولة لاحقًا."
+      },
+      "contactSalesButton": {
+        "label": "تواصل مع المبيعات"
       },
       "credentialsIssue": {
         "description": "بيانات تسجيل دخول غير صحيحة أو منتهية الصلاحية"
@@ -11785,6 +11832,12 @@
       "heading": {
         "description": "حدثت مشكلة أثناء محاولة تسجيل الدخول.",
         "title": "خطأ في المصادقة"
+      },
+      "joinTeamButton": {
+        "label": "الانضمام إلى فريقي"
+      },
+      "playgroundHeading": {
+        "title": "Onyx Playground"
       },
       "possibleIssues": {
         "title": "المشكلات المحتملة:"
@@ -11794,6 +11847,9 @@
       },
       "selfHostedSupportPrompt": {
         "text": "إذا استمرت المشكلة، يرجى التواصل مع مسؤول النظام للمساعدة."
+      },
+      "startNewTeamButton": {
+        "label": "بدء فريق جديد"
       },
       "systemDisruptionIssue": {
         "description": "انقطاع مؤقت في نظام المصادقة"
@@ -12153,6 +12209,10 @@
         },
         "organization": {
           "label": "المؤسسة"
+        },
+        "unpublished": {
+          "label": "تغييرات غير منشورة",
+          "tooltip": "لا تزال المؤسسة تستخدم الإصدار {number}."
         }
       },
       "toggle": {
@@ -12434,6 +12494,7 @@
     },
     "input": {
       "appInputBar": {
+        "subagentsWorking": "الوكلاء الفرعيون يعملون",
         "attachFilesButton": {
           "tooltip": "إرفاق ملفات"
         },
@@ -12442,6 +12503,7 @@
         },
         "deepResearchButton": {
           "disabledTooltip": "البحث المعمق معطّل في وضع النماذج المتعددة",
+          "incognitoTooltip": "البحث المعمق غير متاح في وضع التخفي",
           "label": "بحث معمق"
         },
         "incognitoNotice": {
@@ -12470,6 +12532,24 @@
         "voiceSetupButton": {
           "ariaLabel": "إعداد الصوت",
           "tooltip": "الصوت غير مهيأ. قم بإعداده في إعدادات المسؤول."
+        },
+        "pendingMessages": {
+          "keyboardHint": "Enter للإرسال · Ctrl أو Command + Enter للإضافة إلى القائمة",
+          "multiModelHint": "لا يمكن إضافة الرسائل إلى قائمة الانتظار أثناء مقارنة النماذج. اختر نموذجًا واحدًا لاستخدام قائمة الانتظار.",
+          "attachmentsHint": "أرسل الملفات المرفقة بعد انتهاء هذا الرد.",
+          "chooseResponseHint": "اختر ردًا قبل إضافة رسالة إلى قائمة الانتظار.",
+          "incognitoHint": "انتظر انتهاء الرد في المحادثة المتخفية.",
+          "sendHint": "الإرسال في الخطوة التالية من هذه الاستجابة",
+          "interruptHint": "مقاطعة العمل الحالي وإرسال هذه الرسالة",
+          "sendLabel": "إرسال",
+          "queueLabel": "إضافة للقائمة",
+          "interruptKeyboardHint": "Enter للمقاطعة · Ctrl أو Command + Enter للإضافة إلى القائمة",
+          "interruptLabel": "مقاطعة",
+          "waitHint": "انتظر حتى ينتهي الرد.",
+          "ctrlKey": "Ctrl"
+        },
+        "stopSubagentsButton": {
+          "label": "إيقاف الوكلاء الفرعيين"
         }
       },
       "baseInputBar": {
@@ -12519,9 +12599,6 @@
         "content": {
           "ariaLabel": "منتقي المهارات"
         },
-        "empty": {
-          "text": "لا توجد مهارات مطابقة"
-        },
         "mcpServersGroup": {
           "label": "خوادم MCP"
         },
@@ -12560,6 +12637,19 @@
           "tooltip": "استبدال هذه البطاقة بنصها الكامل مباشرة"
         }
       },
+      "richTile": {
+        "mentionTile": {
+          "removeButton": {
+            "ariaLabel": "إزالة {name}"
+          }
+        },
+        "pasteTile": {
+          "ariaLabel": "نص ملصق: {preview}، {meta}",
+          "removeButton": {
+            "ariaLabel": "إزالة النص الملصق"
+          }
+        }
+      },
       "plusMenuButton": {
         "trigger": {
           "ariaLabel": "فتح قائمة الإضافة",
@@ -12568,16 +12658,26 @@
       },
       "queuedMessageBar": {
         "discardButton": {
-          "tooltip": "إزالة الرسالة من قائمة الانتظار"
+          "tooltip": "إزالة الرسالة من قائمة الانتظار",
+          "ariaLabel": "إزالة الرسالة من قائمة الانتظار: {message}"
         },
         "editHint": {
           "label": "تعديل ·"
         },
-        "item": {
-          "ariaLabel": "تبديل الرسالة في قائمة الانتظار"
-        },
         "removeHint": {
           "label": "إزالة"
+        },
+        "editButton": {
+          "tooltip": "تعديل رسالة في قائمة الانتظار",
+          "clearDraftTooltip": "امسح المسودة لتعديل رسالة في قائمة الانتظار",
+          "ariaLabel": "تعديل الرسالة في قائمة الانتظار: {message}"
+        },
+        "sendButton": {
+          "tooltip": "مقاطعة العمل الحالي وإرسال هذه الرسالة",
+          "ariaLabel": "إرسال الآن: {message}"
+        },
+        "sendHint": {
+          "label": "إرسال الآن ·"
         }
       },
       "sharedAppInputBar": {
@@ -12587,6 +12687,17 @@
         "startSessionButton": {
           "label": "بدء جلسة جديدة"
         }
+      },
+      "pendingMessages": {
+        "submitFailed": "تعذر إرسال الرسالة.",
+        "withdrawFailed": "تعذر إزالة الرسالة المعلقة.",
+        "loadFailed": "تعذر تحميل الرسائل المعلقة.",
+        "alreadyAccepted": "تم قبول هذه الرسالة بالفعل ولم تعد قيد الانتظار.",
+        "interruptFailed": "تعذر إرسال هذه الرسالة الآن. لا تزال قيد الانتظار.",
+        "stopSubagentsFailed": "تعذّر إيقاف الوكلاء الفرعيين."
+      },
+      "pendingToolApproval": {
+        "toast": "وافق على استدعاءات الأدوات المعلقة أو ارفضها أولاً."
       }
     },
     "mcpApiKey": {
@@ -12692,6 +12803,9 @@
         },
         "toast": "تم إنشاء محادثة جديدة من هذه الرسالة.",
         "toastFilesSkipped": "تم إنشاء محادثة جديدة. تعذّر إعادة إرفاق {count, plural, one {مرفق واحد} other {# مرفقات}}."
+      },
+      "agentResults": {
+        "received": "تم استلام نتائج الوكيل الفرعي"
       },
       "codeBlock": {
         "copyButton": {
@@ -13052,6 +13166,15 @@
           },
           "working": {
             "label": "قيد العمل"
+          },
+          "waitingForApproval": {
+            "label": "في انتظار موافقتك"
+          },
+          "runningCommand": {
+            "label": "جارٍ تشغيل الأمر"
+          },
+          "editingFiles": {
+            "label": "جارٍ تعديل الملفات"
           }
         },
         "internalSearch": {
@@ -13181,13 +13304,61 @@
           "researchAgent": "وكيل البحث",
           "thinking": "التفكير",
           "tool": "أداة",
-          "webSearch": "البحث في الويب"
+          "webSearch": "البحث في الويب",
+          "terminal": "الطرفية",
+          "applyPatch": "تطبيق التصحيح",
+          "editFile": "تعديل ملف",
+          "writeFile": "كتابة ملف"
         },
         "webSearch": {
           "searching": {
             "status": "جارٍ البحث في الويب"
           }
+        },
+        "sandbox": {
+          "exec": {
+            "status": "{phase, select, running {جارٍ تشغيل الأمر} started {تم بدء الأمر} failed {فشل الأمر} canceled {أُلغي} done {تم تشغيل الأمر} other {تم تشغيل الأمر}}",
+            "workdir": {
+              "label": "في {workdir}"
+            }
+          },
+          "stdin": {
+            "status": "{kind, select, send {{phase, select, running {جارٍ إرسال إدخال إلى الجلسة {sessionId}} failed {تعذر إرسال إدخال إلى الجلسة {sessionId}} canceled {أُلغي} done {تم إرسال إدخال إلى الجلسة {sessionId}} other {تم إرسال إدخال إلى الجلسة {sessionId}}}} check {{phase, select, running {جارٍ فحص الجلسة {sessionId}} failed {تعذر فحص الجلسة {sessionId}} canceled {أُلغي} done {تم فحص الجلسة {sessionId}} other {تم فحص الجلسة {sessionId}}}} other {الجلسة {sessionId}}}"
+          },
+          "output": {
+            "title": "المخرجات"
+          },
+          "exitCode": {
+            "label": "رمز الخروج {exitCode}"
+          },
+          "completion": {
+            "label": "{completion, select, signaled {أُوقف بإشارة} canceled {أُلغي} deadline_exceeded {أُوقف عند حده الزمني} other {انتهى}}"
+          },
+          "stillRunning": {
+            "label": "لا يزال قيد التشغيل (الجلسة {sessionId})"
+          },
+          "truncated": {
+            "label": "تم اقتطاع المخرجات"
+          },
+          "noOutput": {
+            "text": "لا توجد مخرجات"
+          },
+          "patch": {
+            "edited": {
+              "status": "{count, plural, zero {لم يتم تعديل أي ملف} one {تم تعديل ملف واحد} two {تم تعديل ملفين} few {تم تعديل # ملفات} many {تم تعديل # ملفًا} other {تم تعديل # ملف}}"
+            },
+            "failed": {
+              "status": "فشل التعديل"
+            },
+            "title": "التصحيح"
+          },
+          "stopped": {
+            "status": "تم الإيقاف"
+          }
         }
+      },
+      "toolApproval": {
+        "agentRequest": "يريد {agent} تشغيل {tool}"
       },
       "toolbar": {
         "branchButton": {
@@ -14409,6 +14580,54 @@
         "decision": "قرار",
         "vision": "رؤية"
       }
+    },
+    "payloadView": {
+      "empty": {
+        "label": "لا توجد بيانات."
+      },
+      "showLess": {
+        "button": "عرض أقل"
+      },
+      "showMore": {
+        "button": "عرض المزيد"
+      }
+    },
+    "approvalCard": {
+      "approveChat": {
+        "button": "موافقة لهذه المحادثة",
+        "tooltip": "وافق الآن وشغّل هذه الأداة دون السؤال مرة أخرى لبقية هذه المحادثة"
+      },
+      "approveOnce": {
+        "ariaLabel": "الموافقة على هذا الإجراء مرة واحدة",
+        "button": "الموافقة مرة واحدة"
+      },
+      "approveSession": {
+        "button": "الموافقة للجلسة",
+        "tooltip": "الموافقة على الإجراءات المطابقة لهذه الجلسة"
+      },
+      "deadline": "الموافقة قبل {time}",
+      "header": {
+        "required": "تم طلب الموافقة: {headline}"
+      },
+      "headline": {
+        "multiAction": "{count, plural, one {# إجراء} other {# إجراءات}} في {app}",
+        "singleAction": "{action} في {app}"
+      },
+      "reject": {
+        "ariaLabel": "رفض هذا الإجراء",
+        "button": "رفض"
+      },
+      "record": {
+        "approved": "تمت الموافقة: {headline}",
+        "closed": "لم يعد في الانتظار: {headline}",
+        "disabled": "معطّل: {headline}",
+        "expired": "انتهت المهلة: {headline}",
+        "rejected": "لم تتم الموافقة: {headline}",
+        "approvedForChat": "تمت الموافقة لهذه المحادثة: {headline}",
+        "approvedForSession": "تمت الموافقة لهذه الجلسة: {headline}"
+      },
+      "submitError": "تعذر إرسال قرارك. حاول مرة أخرى.",
+      "actionWithDescription": "{action}: {description}"
     }
   },
   "craft": {
@@ -14421,50 +14640,6 @@
       },
       "switch": {
         "ariaLabel": "تبديل الوكيل"
-      }
-    },
-    "approvals": {
-      "approveOnce": {
-        "ariaLabel": "الموافقة على هذا الإجراء مرة واحدة",
-        "button": "الموافقة مرة واحدة"
-      },
-      "approveSession": {
-        "button": "الموافقة للجلسة",
-        "tooltip": "الموافقة على الإجراءات المطابقة لهذه الجلسة"
-      },
-      "details": {
-        "hideAriaLabel": "إخفاء التفاصيل",
-        "showAriaLabel": "عرض التفاصيل"
-      },
-      "header": {
-        "required": "الموافقة مطلوبة: {headline}"
-      },
-      "headline": {
-        "multiAction": "{count, plural, one {# إجراء} other {# إجراءات}} في {app}",
-        "singleAction": "{action} في {app}"
-      },
-      "payload": {
-        "empty": {
-          "label": "لا توجد بيانات."
-        },
-        "showLess": {
-          "button": "عرض أقل"
-        },
-        "showMore": {
-          "button": "عرض المزيد"
-        }
-      },
-      "reject": {
-        "ariaLabel": "رفض هذا الإجراء",
-        "button": "رفض"
-      },
-      "status": {
-        "approved": "تمت الموافقة",
-        "rejected": "مرفوض",
-        "expired": "انتهت الصلاحية"
-      },
-      "submit": {
-        "errorFallback": "فشل إرسال القرار"
       }
     },
     "apps": {
@@ -14602,7 +14777,7 @@
         "duplicateSkillName": "التطبيق «{appName}» لديه بالفعل مهارة مرتبطة باسم «{skillName}». ارفع مهارة باسم مختلف."
       },
       "mcpPolicy": {
-        "description": "قم بإعداد ما يمكن لوكيل Craft فعله بأدوات خادم MCP هذا.",
+        "description": "اختر الأدوات التي تعمل تلقائيًا أو تطلب الموافقة أو تكون معطلة في المحادثة وفي Craft.",
         "emptyPolicies": "لا توجد أدوات مفعّلة على هذا الخادم. فعّل الأدوات أولًا من صفحة إجراءات MCP.",
         "saveButton": "حفظ",
         "title": "تعديل {name}"
@@ -15799,7 +15974,7 @@
     "actionPolicies": {
       "appTitle": "إعدادات الموافقة لـ {name}",
       "title": "إعدادات الموافقة",
-      "personalDescription": "تحدد هذه الإعدادات ما إذا كانت الإجراءات تُنفّذ تلقائيًا أو تتطلب موافقة في محادثات Craft والمهام الجديدة؛ وتحتفظ المهام الحالية بإعداداتها الخاصة.",
+      "personalDescription": "تحدد هذه الإعدادات ما إذا كانت الإجراءات تُنفّذ تلقائيًا أو تتطلب موافقة في محادثات Craft والمهام الجديدة واستدعاءات أدوات MCP في الدردشة؛ وتحتفظ المهام الحالية بإعداداتها الخاصة.",
       "taskDescription": "اختر الإضافات التي يمكن للمهمة استخدامها، ثم حدّد الإجراءات التي تعمل تلقائيًا. تنطبق التغييرات على هذه المهمة فقط.",
       "newTaskDescription": "فعّل إضافة للبدء بإعدادات الإجراءات الحالية.",
       "workspace_disabled": "معطل لمساحة العمل",
@@ -15815,9 +15990,6 @@
       "saveError": "تعذّر حفظ إعدادات الموافقة.",
       "emptyActions": "لا توجد إجراءات معروفة. تتطلب الإجراءات غير المعروفة الموافقة.",
       "emptyApps": "لا توجد تطبيقات متاحة.",
-      "expired": "انتهت مهلة الموافقة. لم يتم تنفيذ الإجراء.",
-      "rejected": "رُفض الطلب. لم يُنفذ هذا الطلب.",
-      "deadline": "الموافقة قبل {time}",
       "agentPermissionRequired": "توقف هذا التشغيل لأن إجراءً احتاج إلى موافقة. راجع الأذونات ثم شغّل المهمة مجددًا.",
       "enableForTask": "تفعيل لهذه المهمة",
       "enableAppForTask": "تفعيل {app} لهذه المهمة",
@@ -15841,6 +16013,12 @@
       "resetDefaults": "إعادة تعيين الكل إلى الإعدادات الافتراضية",
       "resetAll": "إعادة تعيين الكل إلى إعدادات مساحة العمل الافتراضية",
       "workspaceDisabledTooltip": "عطّل مسؤول هذا الإجراء لمساحة العمل."
+    },
+    "skillRuntimeNotice": {
+      "title": "{count, plural, zero {لم يتم تحميل أي مهارة} one {لم يتم تحميل مهارة واحدة} two {لم يتم تحميل مهارتين} few {لم يتم تحميل # مهارات} many {لم يتم تحميل # مهارة} other {لم يتم تحميل # مهارة}}",
+      "description": "لا يمكن لهذه الجلسة استخدام {names}. يجب أن تتسع مهاراتك في {maxSize} و{maxFiles, number} ملف. أوقف تشغيل المهارات التي لا تحتاجها لإفساح المجال.",
+      "manage": "إدارة المهارات",
+      "dismiss": "تجاهل"
     }
   },
   "knowledge": {
@@ -16452,6 +16630,12 @@
       "title": "المحادثات",
       "toasts": {
         "saveFailed": "فشل حفظ التفضيلات"
+      },
+      "sendBehavior": {
+        "title": "سلوك الإرسال أثناء العمل",
+        "description": "اختر إجراء Enter وزر الإرسال أثناء الرد. يضيف Ctrl/Cmd+Enter دائمًا رسالة متابعة إلى قائمة الانتظار.",
+        "afterStep": "بعد الخطوة الحالية",
+        "interrupt": "مقاطعة العمل الحالي"
       }
     },
     "connectors": {
@@ -17398,12 +17582,6 @@
         },
         "installation": {
           "title": "التثبيت",
-          "available": "متاح للتثبيت",
-          "default": "مثبت افتراضيًا",
-          "required": "إلزامي",
-          "availableDescription": "يمكن للمستخدمين التثبيت أو إلغاء التثبيت في أي وقت.",
-          "defaultDescription": "يتم التثبيت تلقائيًا. يمكن للمستخدمين التعطيل أو إلغاء التثبيت في أي وقت.",
-          "requiredDescription": "يتم التثبيت تلقائيًا. لا يمكن للمستخدمين التعطيل أو إلغاء التثبيت.",
           "description": "اختر كيفية تثبيت هذه المهارة لكل من لديه حق الوصول."
         },
         "description": "اختر من يمكنه استخدام هذه المهارة وكيفية تثبيتها.",
@@ -17418,7 +17596,28 @@
         },
         "publishWarning": {
           "title": "لا يمكن التراجع عن النشر",
-          "description": "بعد الحفظ، يمكن لكل شخص في المؤسسة استخدام هذه المهارة. لا يمكنك جعلها خاصة مرة أخرى. يمكن للمسؤول فقط حذفها."
+          "description": "بعد الحفظ، يمكن لكل شخص في المؤسسة استخدام هذه المهارة. لا يمكنك جعلها خاصة مرة أخرى. يمكن للمسؤول فقط حذفها.",
+          "reviewDescription": "تبقى المهارة خاصة حتى يوافق مسؤول على الطلب. بعد الموافقة، لا يمكنك جعلها خاصة مرة أخرى."
+        },
+        "reviewRequestedToast": {
+          "message": "تم إرسال طلب النشر إلى مسؤول للمراجعة."
+        },
+        "publishOff": {
+          "title": "النشر متوقف",
+          "description": "أوقف مسؤول النشر إلى المؤسسة. اطلب من مسؤول نشر هذه المهارة."
+        },
+        "sharingOff": {
+          "title": "المشاركة متوقفة",
+          "description": "أوقف أحد المسؤولين مشاركة المهارات مع الأشخاص والمجموعات. اطلب من مدير المهارات مشاركة هذه المهارة."
+        },
+        "groupAccess": {
+          "title": "وصول المجموعات",
+          "description": "بشكل افتراضي، تستخدم كل مجموعة إعداد المؤسسة. يحل إعداد المجموعة محله لأعضاء المجموعة، حتى عندما يكون أكثر صرامة.",
+          "add": "إضافة مجموعة",
+          "select": "إعداد {name}",
+          "remove": "إزالة {name}",
+          "shared": "تمت المشاركة مع هذه المجموعة",
+          "settingOnly": "إعداد المجموعة فقط"
         }
       },
       "placeholders": {
@@ -17426,7 +17625,54 @@
       },
       "tabs": {
         "details": "التفاصيل",
-        "sharing": "المشاركة"
+        "sharing": "المشاركة",
+        "versions": "الإصدارات"
+      },
+      "versions": {
+        "tableLabel": "إصدارات المهارة",
+        "columns": {
+          "version": "الإصدار",
+          "madeBy": "أنشأها",
+          "date": "التاريخ"
+        },
+        "versionLabel": "الإصدار {number}",
+        "currentBadge": "الحالي",
+        "unknownAuthor": "غير معروف",
+        "previewRow": {
+          "ariaLabel": "معاينة الإصدار {number}"
+        },
+        "restore": {
+          "label": "استعادة",
+          "ariaLabel": "استعادة الإصدار {number}",
+          "successToast": "تمت استعادة الإصدار {number} بصفته الإصدار {newNumber}.",
+          "unchangedToast": "الإصدار {number} له نفس ملفات الإصدار الحالي.",
+          "failedToast": "تعذّرت استعادة هذا الإصدار.",
+          "unsavedChanges": {
+            "title": "احفظ تغييراتك أولاً",
+            "description": "احفظ التغييرات في المحرر أو تجاهلها قبل استعادة إصدار."
+          }
+        },
+        "loadError": {
+          "title": "تعذّر تحميل الإصدارات",
+          "description": "حاول مرة أخرى لاحقًا."
+        },
+        "preview": {
+          "back": "كل الإصدارات",
+          "loadError": {
+            "title": "تعذّر تحميل هذا الإصدار"
+          }
+        },
+        "status": {
+          "pending": "بانتظار المراجعة",
+          "published": "منشور"
+        },
+        "publishUpdate": {
+          "label": "نشر التحديث",
+          "successToast": "تم نشر الإصدار {number} للمؤسسة.",
+          "failedToast": "تعذّر نشر هذا التحديث.",
+          "sentForReviewToast": "تم إرسال الإصدار {number} إلى مسؤول للمراجعة.",
+          "offNotice": "النشر متوقف. اطلب من مسؤول نشر هذا التحديث."
+        }
       }
     },
     "page": {
@@ -17456,7 +17702,8 @@
       "empty": {
         "noMatches": {
           "description": "جرّب بحثًا مختلفًا.",
-          "title": "لا توجد مهارات مطابقة"
+          "title": "لا توجد مهارات مطابقة",
+          "groupDescription": "لا توجد مهارات مطابقة في هذه المجموعة. جرّب مجموعة أو بحثًا مختلفًا."
         },
         "noSkills": {
           "title": "لا توجد مهارات مخصصة بعد",
@@ -17585,6 +17832,74 @@
       "publishWarning": {
         "title": "لا يمكن التراجع عن النشر",
         "description": "بعد التطبيق، يمكن لكل شخص في المؤسسة استخدام المهارات المحددة. لا يمكن جعل المهارات المنشورة خاصة مرة أخرى. يمكن للمسؤول فقط حذفها."
+      }
+    },
+    "reviewRequests": {
+      "title": "طلبات النشر",
+      "description": "وافق على طلبات نشر المهارات في المؤسسة أو ارفضها.",
+      "columns": {
+        "skill": "المهارة",
+        "version": "الإصدار",
+        "author": "المؤلف",
+        "saved": "تاريخ الحفظ"
+      },
+      "unnamedSkill": "مهارة بلا اسم",
+      "review": {
+        "label": "مراجعة",
+        "ariaLabel": "مراجعة {name}"
+      },
+      "approve": {
+        "label": "موافقة"
+      },
+      "deny": {
+        "label": "رفض"
+      },
+      "approvedToast": "تم نشر الإصدار {number} من {name}.",
+      "deniedToast": "تم رفض الإصدار {number} من {name}.",
+      "failedToast": "تعذّر تحديث هذا الطلب.",
+      "version": {
+        "firstPublish": "v{number} · أول نشر",
+        "update": "v{number} · تحديث من v{published}"
+      }
+    },
+    "installationPolicy": {
+      "REQUIRED": {
+        "label": "مطلوبة",
+        "description": "مثبتة ومفعلة دائمًا. لا يمكن للأعضاء إيقافها."
+      },
+      "DEFAULT": {
+        "label": "مثبتة افتراضيًا",
+        "description": "مثبتة لكل عضو. يمكن للأعضاء إيقافها."
+      },
+      "AVAILABLE": {
+        "label": "متاح للتثبيت",
+        "description": "يجدها الأعضاء ويفعّلونها إذا أرادوا."
+      },
+      "NOT_AVAILABLE": {
+        "label": "غير متاحة",
+        "description": "مخفية. لا يمكن للأعضاء العثور عليها أو تفعيلها."
+      },
+      "inherit": {
+        "label": "{scope, select, group {إعداد المؤسسة} other {الوصول الافتراضي}}",
+        "labelWithPolicy": "{scope, select, group {إعداد المؤسسة ({policy})} other {الوصول الافتراضي ({policy})}}",
+        "description": "{scope, select, group {لا يوجد إعداد للمجموعة. تستخدم المجموعة إعداد المؤسسة.} other {لا يوجد إعداد خاص. تستخدم المهارة الوصول الافتراضي، حتى بعد أن يغيره المسؤول.}}"
+      }
+    },
+    "groups": {
+      "filter": {
+        "placeholder": "التصفية حسب المجموعة",
+        "all": "كل المجموعات"
+      },
+      "card": "المجموعات: {groups}",
+      "entry": "{name}: {policy}"
+    },
+    "limit": {
+      "refused": "هذا التغيير يتجاوز بك حد المهارات البالغ {maxSize} أو {maxFiles, number} ملف. أوقف تشغيل المهارات التي لا تستخدمها، ثم حاول مرة أخرى.",
+      "banner": {
+        "title": "{count, plural, zero {لا يوجد مستخدمون فوق حد المهارات} one {مستخدم واحد فوق حد المهارات} two {مستخدمان فوق حد المهارات} few {# مستخدمين فوق حد المهارات} many {# مستخدمًا فوق حد المهارات} other {# مستخدم فوق حد المهارات}}",
+        "description": "قد تجعل إعدادات المجموعات والمشاركات مهارات المستخدم تتجاوز {maxSize} أو {maxFiles, number} ملفًا. قد لا يتم تحميل بعض مهاراته عندئذٍ. غيّر إعدادات المجموعات، أو اطلب من المستخدمين إيقاف تشغيل بعض المهارات.",
+        "user": "{email}: {size}، {files, plural, zero {لا ملفات} one {ملف واحد} two {ملفان} few {# ملفات} many {# ملفًا} other {# ملف}}، {notLoaded, plural, zero {لا مهارات غير محمّلة} one {مهارة واحدة لم تُحمَّل} two {مهارتان لم تُحمَّلا} few {# مهارات لم تُحمَّل} many {# مهارة لم تُحمَّل} other {# مهارة لم تُحمَّل}}",
+        "more": "و{count, number} آخرون."
       }
     }
   },

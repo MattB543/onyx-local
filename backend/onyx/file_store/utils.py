@@ -390,8 +390,13 @@ def verify_user_files(
     Raises:
         ValueError: If any file does not belong to the user or is not found
     """
-    from onyx.db.models import Project__UserFile
-    from onyx.db.projects import check_project_ownership
+    # Fork: imported here, not at module level. `onyx.db.chat` (chat fork)
+    # imports this module, and `onyx.db.projects` leads back to it through
+    # the connector routes.
+    from onyx.db.projects import (
+        check_project_ownership,
+        get_project_user_files_by_file_ids,
+    )
 
     project_file_ids_to_verify: list[str] = []
 
@@ -445,14 +450,9 @@ def verify_user_files(
     if not check_project_ownership(project_id, user_id, db_session):
         raise ValueError(f"User {user_id} does not have access to project {project_id}")
 
-    user_files_in_project = (
-        db_session.query(UserFile)
-        .join(Project__UserFile)
-        .filter(
-            Project__UserFile.project_id == project_id,
-            UserFile.file_id.in_(project_file_ids_to_verify),
-        )
-        .all()
+    # Verify all project files belong to the specified project
+    user_files_in_project = get_project_user_files_by_file_ids(
+        project_id, project_file_ids_to_verify, db_session
     )
 
     found_file_ids = {uf.file_id for uf in user_files_in_project}

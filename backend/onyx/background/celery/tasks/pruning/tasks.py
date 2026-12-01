@@ -23,7 +23,10 @@ from onyx.background.celery.celery_utils import (
     extract_ids_from_runnable_connector,
 )
 from onyx.background.celery.tasks.beat_schedule import CLOUD_BEAT_MULTIPLIER_DEFAULT
-from onyx.background.celery.tasks.docprocessing.utils import IndexingCallbackBase
+from onyx.background.celery.tasks.shared.indexing_callback import IndexingCallbackBase
+from onyx.background.celery.tasks.shared.prune_records import (
+    reset_prune_and_cancel_sync_record,
+)
 from onyx.configs.app_configs import ALLOW_SIMULTANEOUS_PRUNING, JOB_TIMEOUT
 from onyx.configs.constants import (
     CELERY_GENERIC_BEAT_LOCK_TIMEOUT,
@@ -70,7 +73,6 @@ from onyx.db.models import ConnectorCredentialPair
 from onyx.db.models import HierarchyNode as DBHierarchyNode
 from onyx.db.permission_sync_attempt import get_open_doc_permission_sync_attempt
 from onyx.db.sync_record import (
-    cleanup_sync_records,
     fail_in_progress_sync_records,
     insert_sync_record,
     record_sync_record_error,
@@ -93,7 +95,10 @@ from onyx.redis.redis_hierarchy import (
 from onyx.redis.redis_pool import get_redis_client, get_redis_replica_client
 from onyx.redis.redis_tenant_work_gating import maybe_mark_tenant_active
 from onyx.redis.tenant_redis_client import TenantRedisClient
-from onyx.server.metrics.pruning_metrics import observe_pruning_diff_duration
+from onyx.server.metrics.pruning_metrics import (
+    inc_pruning_failure,
+    observe_pruning_diff_duration,
+)
 from onyx.server.runtime.onyx_runtime import OnyxRuntime
 from onyx.server.utils import make_short_id
 from onyx.utils.logger import (
@@ -242,20 +247,6 @@ CC_PAIR_STATUSES_BLOCKING_PRUNE = {
     ConnectorCredentialPairStatus.PAUSED,
     ConnectorCredentialPairStatus.DELETING,
 }
-
-
-def reset_prune_and_cancel_sync_record(
-    redis_connector: RedisConnector, db_session: Session
-) -> None:
-    """Abandons the pair's prune: its open PRUNING sync record ends CANCELED and
-    the fence is reset. The pair's prune request stays, so a later prune
-    serves it. The record closes first, so a failed write keeps the fence up."""
-    cleanup_sync_records(
-        db_session=db_session,
-        entity_id=redis_connector.cc_pair_id,
-        sync_type=SyncType.PRUNING,
-    )
-    redis_connector.prune.reset()
 
 
 def _is_pruning_due(cc_pair: ConnectorCredentialPair) -> bool:
@@ -529,7 +520,9 @@ def try_creating_prune_generator_task(
         )
         redis_connector.prune.set_fence(payload)
 
-        result = celery_app.send_task(
+        # No expires=: the API sends a manual prune through this function and
+        # nothing sends it again. The fence allows one task per pair.
+        result = celery_app.send_task(  # celery-expires: allow (a manual prune is not sent again)
             OnyxCeleryTask.CONNECTOR_PRUNING_GENERATOR_TASK,
             kwargs={
                 "cc_pair_id": cc_pair.id,
@@ -660,12 +653,12 @@ def connector_pruning_generator_task(
         )
         return None
 
+    connector_type: str = ""
     try:
         # Session 1: pre-enumeration — load cc_pair and instantiate the connector.
         # The session is closed before enumeration so the DB connection is not held
         # open during the 10–30+ minute connector crawl.
         connector_source: DocumentSource | None = None
-        connector_type: str = ""
         is_connector_public: bool = False
         indexing_start: float | None = None
         runnable_connector: BaseConnector | None = None
@@ -883,6 +876,8 @@ def connector_pruning_generator_task(
         task_logger.exception(
             f"Pruning exceptioned: cc_pair={cc_pair_id} connector={connector_id} payload_id={payload_id}"
         )
+
+        inc_pruning_failure(tenant_id, connector_type)
 
         # Back off so a failing prune isn't re-dispatched on the next beat.
         redis_connector.prune.set_failure_backoff()

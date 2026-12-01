@@ -75,8 +75,7 @@ from onyx.connectors.onedrive.source_operations import (
     OneDriveSourceOperations,
 )
 from onyx.db.enums import HierarchyNodeType
-from onyx.file_processing.extract_file_text import get_file_ext
-from onyx.file_processing.file_types import OnyxFileExtensions
+from onyx.file_processing.file_types import is_indexable_file_type
 from onyx.indexing.indexing_heartbeat import IndexingHeartbeatInterface
 from onyx.utils.logger import setup_logger
 
@@ -141,7 +140,7 @@ def user_root_node(
         display_name=user.display_name or user.user_principal_name,
         link=drive.web_url,
         node_type=HierarchyNodeType.MY_DRIVE,
-        external_access=external_access or ExternalAccess.empty(),
+        external_access=external_access,
     )
 
 
@@ -178,7 +177,7 @@ def folder_node(
         display_name=item.name or "",
         link=item.web_url,
         node_type=HierarchyNodeType.FOLDER,
-        external_access=external_access or ExternalAccess.empty(),
+        external_access=external_access,
     )
 
 
@@ -509,10 +508,7 @@ class OneDriveConnector(
         start_at: datetime | None,
         end_at: datetime | None,
     ) -> bool:
-        if (
-            get_file_ext(item.name or "")
-            not in OnyxFileExtensions.ALL_ALLOWED_EXTENSIONS
-        ):
+        if not is_indexable_file_type(item.name or "", None, allow_images=True):
             return False
         graph_json = item.to_graph_json()
         if not drive_item_in_time_window(graph_json, start_at, end_at):
@@ -555,6 +551,8 @@ class OneDriveConnector(
     def _discover_delta_page(
         self,
         checkpoint: OneDriveCheckpoint,
+        user: OneDriveUser,
+        drive: OneDriveDrive,
         start: SecondsSinceUnixEpoch,
         end: SecondsSinceUnixEpoch,
         *,
@@ -563,9 +561,6 @@ class OneDriveConnector(
     ) -> Generator[
         OneDriveDiscoveredFile | HierarchyNode | ConnectorFailure, None, None
     ]:
-        user = checkpoint.current_user
-        drive = checkpoint.current_drive
-        assert user is not None and drive is not None
         start_at = datetime.fromtimestamp(start, tz=timezone.utc) if start else None
         end_at = datetime.fromtimestamp(end, tz=timezone.utc) if end else None
         page_url = checkpoint.delta_cursor or build_delta_start_url(
@@ -698,10 +693,16 @@ class OneDriveConnector(
                 yield from self._select_explicit_user(checkpoint)
             if checkpoint.current_user is not None and checkpoint.current_drive is None:
                 yield from self._open_current_drive(checkpoint)
-        if checkpoint.current_drive is None:
+        drive = checkpoint.current_drive
+        if drive is None:
             return checkpoint
+        user = checkpoint.current_user
+        if user is None:
+            raise RuntimeError("OneDrive checkpoint has a current drive but no user.")
         yield from self._discover_delta_page(
             checkpoint,
+            user,
+            drive,
             start,
             end,
             include_permissions=include_permissions,

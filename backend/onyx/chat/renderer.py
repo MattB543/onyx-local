@@ -5,8 +5,21 @@ from collections.abc import Mapping
 from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 from typing_extensions import override
 
+from onyx.agents.events import (
+    InputEndedEvent,
+    InputRequiredEvent,
+    ToolEndEvent,
+    ToolStartEvent,
+    ToolUpdateEvent,
+)
+from onyx.agents.tools import HumanToolAnswer, InputDecision
 from onyx.chat.citation_processor import DynamicCitationProcessor
-from onyx.chat.models import CitationMode, MessageRendering, PresentationMode
+from onyx.chat.models import (
+    CitationMode,
+    MessageRendering,
+    PresentationMode,
+    ToolApprovalDenial,
+)
 from onyx.chat.response import thinking_tool_text, tool_arguments_for_display
 from onyx.coding_agent.models import CodingAgentCallResult
 from onyx.coding_agent.tool_definitions import (
@@ -35,12 +48,16 @@ from onyx.llm.models import (
     ToolCallStartEvent,
     ToolResult,
 )
+from onyx.server.features.build.sandbox.models import (
+    ExecOutputDelta as SandboxOutputDelta,
+)
 from onyx.server.query_and_chat import streaming_models as packets
 from onyx.server.query_and_chat.placement import Placement
 from onyx.tools.constants import (
     CODE_MODE_TOOL_NAME,
     WAIT_CODE_TOOL_NAME,
 )
+from onyx.tools.interface import parse_tool_arguments
 from onyx.tools.models import (
     CustomToolCallSummary,
     CustomToolUserFileSnapshot,
@@ -49,6 +66,7 @@ from onyx.tools.models import (
     LlmPythonExecutionResult,
     MemoryUpdated,
     PythonExecutionDelta,
+    ToolCallException,
     ToolExecutionError,
     ToolExecutionException,
 )
@@ -74,6 +92,19 @@ from onyx.tools.tool_implementations.images.models import FinalImageGenerationRe
 from onyx.tools.tool_implementations.memory.memory_tool import MemoryTool
 from onyx.tools.tool_implementations.open_url.open_url_tool import OpenURLTool
 from onyx.tools.tool_implementations.python.python_tool import PythonTool
+from onyx.tools.tool_implementations.sandbox.models import (
+    ApplyPatchResult,
+    SandboxExecResult,
+    WriteStdinArguments,
+)
+from onyx.tools.tool_implementations.sandbox.patch import display_patch
+from onyx.tools.tool_implementations.sandbox.sandbox_tools import (
+    ApplyPatchTool,
+    EditTool,
+    ExecCommandTool,
+    WriteStdinTool,
+    WriteTool,
+)
 from onyx.tools.tool_implementations.search.search_tool import SearchTool
 from onyx.tools.tool_implementations.web_search.web_search_tool import WebSearchTool
 from onyx.utils.logger import setup_logger
@@ -92,8 +123,13 @@ HIDDEN_TOOLS = frozenset(
 CODE_ARGUMENT_TOOLS = frozenset({PythonTool.NAME, CODE_MODE_TOOL_NAME})
 # Tools whose calls observe a code mode cell; each call renders as one code mode card.
 CODE_MODE_TOOL_NAMES = frozenset({CODE_MODE_TOOL_NAME, WAIT_CODE_TOOL_NAME})
+# Tools whose calls end with exec_end.
+EXEC_TOOL_NAMES = frozenset({ExecCommandTool.NAME, WriteStdinTool.NAME})
+# Tools whose calls render as a patch card and end with apply_patch_end.
+PATCH_TOOL_NAMES = frozenset({ApplyPatchTool.NAME, EditTool.NAME, WriteTool.NAME})
 
 _STRING = TypeAdapter(str)
+_OPTIONAL_STRING = TypeAdapter(str | None)
 _INT = TypeAdapter(int)
 _STRINGS = TypeAdapter(list[str])
 logger = setup_logger()
@@ -466,15 +502,34 @@ class MessageRenderer:
         return result
 
 
+def approval_outcome(answer: HumanToolAnswer | None) -> packets.ToolApprovalOutcome:
+    """How an approval request ended, from the answer it gave its call; a
+    request without an answer stopped waiting."""
+    if answer is None:
+        return "cancelled"
+    if answer.standing:
+        return "approved_for_chat"
+    if answer.decision == InputDecision.APPROVE:
+        return "approved"
+    denial = answer.result.metadata if answer.result else None
+    return denial.outcome if isinstance(denial, ToolApprovalDenial) else "rejected"
+
+
 class ToolRenderer:
     """Project tool progress and final results without sending private tool state."""
 
     def __init__(
-        self, call: ToolCall, placement: Placement, tool_id: int | None = None
+        self,
+        call: ToolCall,
+        placement: Placement,
+        tool_id: int | None = None,
+        display_name: str | None = None,
     ) -> None:
         self.call = call
         self.placement = placement
         self.tool_id = tool_id
+        # The tool's own display name; calls of tools without one show their name.
+        self.display_name = display_name
         self._queries: set[str] = set()
         self._documents: set[str] = set()
         self._last_details: BaseModel | None = None
@@ -483,6 +538,43 @@ class ToolRenderer:
         self._files: set[str] = set()
         self._started = False
         self._finished = False
+
+    def consume(
+        self,
+        event: ToolStartEvent
+        | ToolUpdateEvent
+        | ToolEndEvent
+        | InputRequiredEvent
+        | InputEndedEvent,
+    ) -> list[packets.Packet]:
+        if isinstance(event, ToolStartEvent):
+            self.display_name = event.display_name
+            return self.start()
+        if isinstance(event, ToolUpdateEvent):
+            return self.update(event.progress.details, event.progress.content)
+        if isinstance(event, ToolEndEvent):
+            return self.complete(event.result)
+        # Only the requests of the chat's tool approvals have cards
+        # (onyx/chat/tool_approvals.py).
+        if not event.request.approval:
+            return []
+        obj: packets.ToolApprovalRequest | packets.ToolApprovalResolved
+        if isinstance(event, InputRequiredEvent):
+            # A program's call waits inside this call's card.
+            call = event.nested_call or self.call
+            obj = packets.ToolApprovalRequest(
+                approval_id=event.request.request_id,
+                tool_call_id=call.id,
+                tool_name=call.name,
+                display_name=event.request.display_name or call.name,
+                arguments=tool_arguments_for_display(call),
+            )
+        else:
+            obj = packets.ToolApprovalResolved(
+                approval_id=event.request.request_id,
+                outcome=approval_outcome(event.answer),
+            )
+        return [packets.Packet(placement=self.placement, obj=obj)]
 
     def start(self) -> list[packets.Packet]:
         if self._started:
@@ -493,14 +585,18 @@ class ToolRenderer:
         objects: list[packets.PacketObj]
         try:
             objects = self._start_objects(args)
-        except ValidationError:
+        except (ValidationError, ToolCallException):
             objects = []
             logger.debug(
                 "Tool arguments cannot use the specialized display", exc_info=True
             )
         if not objects:
             objects = [
-                packets.CustomToolStart(tool_name=name, tool_id=self.tool_id),
+                packets.CustomToolStart(
+                    tool_name=name,
+                    display_name=self.display_name or name,
+                    tool_id=self.tool_id,
+                ),
                 packets.CustomToolArgs(
                     tool_name=name,
                     tool_args={
@@ -524,7 +620,8 @@ class ToolRenderer:
     def _start_objects(self, args: dict[str, JsonValue]) -> list[packets.PacketObj]:
         """The tool's own start packets; empty for the generic tool display.
 
-        Raises ValidationError when the arguments do not fit the tool's display.
+        Raises ValidationError or ToolCallException when the arguments do not
+        fit the tool's display.
         """
         name = self.call.name
         objects: list[packets.PacketObj] = []
@@ -551,6 +648,53 @@ class ToolRenderer:
         elif name == BASH_TOOL_NAME:
             objects = [
                 packets.BashToolStart(cmd=_STRING.validate_python(args.get("cmd", "")))
+            ]
+        elif name == ExecCommandTool.NAME:
+            objects = [
+                packets.ExecCommandStart(
+                    cmd=_STRING.validate_python(args.get("cmd", "")),
+                    workdir=_OPTIONAL_STRING.validate_python(args.get("workdir")),
+                )
+            ]
+        elif name == WriteStdinTool.NAME:
+            # Interrupted arguments can lack the session ID.
+            write = parse_tool_arguments(
+                WriteStdinArguments, {"session_id": "", **args}
+            )
+            objects = [
+                packets.WriteStdinStart(session_id=write.session_id, chars=write.chars)
+            ]
+        elif name == ApplyPatchTool.NAME:
+            objects = [
+                packets.ApplyPatchStart(
+                    patch=_STRING.validate_python(args.get("input", "")),
+                    tool_name=ApplyPatchTool.NAME,
+                )
+            ]
+        elif name == EditTool.NAME:
+            # An empty old_string creates the file.
+            old = _STRING.validate_python(args.get("old_string", ""))
+            objects = [
+                packets.ApplyPatchStart(
+                    patch=display_patch(
+                        _STRING.validate_python(args.get("file_path", "")),
+                        old or None,
+                        _STRING.validate_python(args.get("new_string", "")),
+                    ),
+                    tool_name=EditTool.NAME,
+                )
+            ]
+        elif name == WriteTool.NAME:
+            # The end packet tells an added file from an updated one.
+            objects = [
+                packets.ApplyPatchStart(
+                    patch=display_patch(
+                        _STRING.validate_python(args.get("file_path", "")),
+                        None,
+                        _STRING.validate_python(args.get("content", "")),
+                    ),
+                    tool_name=WriteTool.NAME,
+                )
             ]
         elif name == FileReaderTool.NAME:
             objects = [packets.FileReaderStart()]
@@ -589,6 +733,10 @@ class ToolRenderer:
     ) -> list[packets.Packet]:
         """Render result details; content already rendered is skipped."""
         objects: list[packets.PacketObj] = []
+        if isinstance(
+            details, (SandboxOutputDelta, SandboxExecResult, ApplyPatchResult)
+        ):
+            return self._sandbox_packets(details)
         if isinstance(details, PythonExecutionDelta):
             self._has_python_output = True
             return [
@@ -755,6 +903,29 @@ class ToolRenderer:
         self._last_details = details
         return [packets.Packet(placement=self.placement, obj=obj) for obj in objects]
 
+    def _sandbox_packets(
+        self, details: SandboxOutputDelta | SandboxExecResult | ApplyPatchResult
+    ) -> list[packets.Packet]:
+        """Every output delta renders; a result renders once."""
+        if isinstance(details, SandboxOutputDelta):
+            obj: packets.PacketObj = packets.ExecOutputDelta(text=details.text)
+        elif details == self._last_details:
+            return []
+        elif isinstance(details, ApplyPatchResult):
+            self._last_details = details
+            obj = packets.ApplyPatchEnd(files=details.files)
+        else:
+            self._last_details = details
+            obj = packets.ExecEnd(
+                output=details.output,
+                exit_code=details.exit_code,
+                completion=details.completion,
+                session_id=details.session_id,
+                wall_time_seconds=details.wall_time_seconds,
+                truncated=details.truncated,
+            )
+        return [packets.Packet(placement=self.placement, obj=obj)]
+
     def complete(self, result: ToolResult | None) -> list[packets.Packet]:
         """Render the result and end the call's section.
 
@@ -802,6 +973,26 @@ class ToolRenderer:
                     ),
                 )
             ]
+        if (
+            result is not None
+            and result.is_error
+            and not isinstance(result.details, (SandboxExecResult, ApplyPatchResult))
+        ):
+            # A failed sandbox call has no process result or file changes.
+            if self.call.name in EXEC_TOOL_NAMES:
+                return [
+                    packets.Packet(
+                        placement=self.placement,
+                        obj=packets.ExecEnd(error=result.text),
+                    )
+                ]
+            if self.call.name in PATCH_TOOL_NAMES:
+                return [
+                    packets.Packet(
+                        placement=self.placement,
+                        obj=packets.ApplyPatchEnd(error=result.text),
+                    )
+                ]
         if result is not None:
             return self._detail_packets(
                 result.details, "" if result.is_error else result.text
@@ -848,9 +1039,13 @@ class CodeModeRenderer(ToolRenderer):
     """
 
     def __init__(
-        self, call: ToolCall, placement: Placement, tool_id: int | None = None
+        self,
+        call: ToolCall,
+        placement: Placement,
+        tool_id: int | None = None,
+        display_name: str | None = None,
     ) -> None:
-        super().__init__(call, placement, tool_id)
+        super().__init__(call, placement, tool_id, display_name)
         self._children: dict[int, ToolRenderer] = {}
         self._stdout = ""
 
@@ -901,11 +1096,16 @@ class CodeModeRenderer(ToolRenderer):
                 ),
                 self.placement.model_copy(update={"sub_turn_index": call.index}),
                 call.tool_id,
+                call.display_name,
             )
             self._children[call.index] = child
         return child
 
     def _complete_child(self, call: CodeModeCall) -> list[packets.Packet]:
+        if call.state == "unfinished":
+            # Stopped with its cell: no end packet, as a stopped top-level
+            # call has none.
+            return self._child(call).complete(None)
         return self._child(call).complete(call.as_result())
 
     def _complete_open_children(self) -> list[packets.Packet]:
@@ -1013,8 +1213,11 @@ class CodeModeRenderer(ToolRenderer):
 
 
 def tool_renderer(
-    call: ToolCall, placement: Placement, tool_id: int | None = None
+    call: ToolCall,
+    placement: Placement,
+    tool_id: int | None = None,
+    display_name: str | None = None,
 ) -> ToolRenderer:
     """The renderer of a tool call: a code mode card, or the generic tool display."""
     renderer = CodeModeRenderer if call.name in CODE_MODE_TOOL_NAMES else ToolRenderer
-    return renderer(call, placement, tool_id)
+    return renderer(call, placement, tool_id, display_name)

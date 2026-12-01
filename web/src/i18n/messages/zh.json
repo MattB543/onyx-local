@@ -122,6 +122,9 @@
       "authenticate": {
         "label": "身份验证"
       },
+      "codingAgentIncognito": {
+        "tooltip": "无痕模式下无法使用编码智能体"
+      },
       "configure": {
         "tooltip": "配置"
       },
@@ -817,6 +820,7 @@
       "search": {
         "placeholder": "搜索操作..."
       },
+      "selectionSaveFailed": "无法保存此聊天的工具选择。",
       "serverFallback": {
         "label": "服务器"
       },
@@ -1766,7 +1770,6 @@
           "title": "加载使用报告失败。"
         },
         "pendingRow": {
-          "description": "{range} · 通常在一分钟内完成",
           "slowDescription": "仍在处理。您可以离开此页面，报告完成后会显示在这里。",
           "title": "正在准备报告…"
         },
@@ -1804,8 +1807,11 @@
         "toasts": {
           "ready": "使用报告已就绪。",
           "startFailed": "启动报告生成失败：{message}",
-          "timedOut": "报告生成用时过长。请重试，或稍后再来查看。",
           "unknownError": "未知错误"
+        },
+        "failedRow": {
+          "title": "报告生成失败",
+          "description": "请求时间：{time}。请生成新报告以重试。"
         }
       },
       "slackChannelChart": {
@@ -2260,10 +2266,6 @@
       "advanced": {
         "title": "高级选项"
       },
-      "anonymousUsers": {
-        "description": "允许任何人**无需登录**即可开始聊天。他们看不到其他聊天，也无法创建智能体或更改设置。",
-        "title": "允许匿名用户"
-      },
       "autoDetectFilters": {
         "description": "自动应用从搜索查询中推断出的来源和时间过滤条件。",
         "title": "自动识别搜索过滤条件"
@@ -2334,48 +2336,6 @@
       "multiModel": {
         "description": "允许多个模型在对话中并行生成回复。",
         "title": "多模型生成"
-      },
-      "queryHistory": {
-        "anonymized": {
-          "description": "查询对管理员可见，但已移除用户身份信息",
-          "label": "匿名化"
-        },
-        "description": "控制组织的完整对话历史在管理面板中的显示方式。",
-        "disabled": {
-          "description": "查询历史报告已禁用。",
-          "label": "隐藏"
-        },
-        "normal": {
-          "description": "所有查询对管理员可见，并关联到具体用户。",
-          "label": "显示并附带用户信息"
-        },
-        "title": "查询历史可见性"
-      },
-      "retention": {
-        "custom": {
-          "invalidError": "请输入 1 到 {max} 之间的整数天数。",
-          "label": "自定义保留期",
-          "moreTooltip": "更多",
-          "placeholder": "以天为单位",
-          "restoreTooltip": "恢复默认"
-        },
-        "description": "指定 {appName} 在您的组织中保留对话的时长。",
-        "forever": {
-          "label": "永久"
-        },
-        "presets": {
-          "days30": "30 天",
-          "days60": "60 天",
-          "days7": "7 天",
-          "days90": "90 天",
-          "year1": "1 年"
-        },
-        "reduceModal": {
-          "confirmLabel": "缩短保留期",
-          "message": "超过 {days, plural, one {# 天} other {# 天}} 没有活动的对话将被永久删除。此操作无法撤销。",
-          "title": "缩短对话保留期？"
-        },
-        "title": "保留对话历史"
       },
       "searchMode": {
         "description": "用于在组织内快速搜索文档的界面模式。",
@@ -5191,6 +5151,37 @@
       "unavailable": {
         "description": "Craft 由 Onyx 按部署逐一启用。请联系您的 Onyx 客户代表以获取访问权限。",
         "title": "此部署不提供 Craft"
+      },
+      "publishing": {
+        "title": "技能发布",
+        "open": {
+          "label": "开放",
+          "description": "技能作者可以立即发布到组织。"
+        },
+        "requiresReview": {
+          "label": "需要审核",
+          "description": "管理员批准每次发布和每次更新。"
+        },
+        "off": {
+          "label": "关闭",
+          "description": "只有管理员可以将技能发布到组织。"
+        },
+        "saveSuccess": {
+          "message": "设置已保存。"
+        },
+        "saveError": {
+          "message": "无法保存设置。"
+        },
+        "defaultAccess": {
+          "title": "默认访问权限",
+          "description": "适用于每个没有自身设置的已发布技能，包括以后发布的技能。",
+          "loadFailed": "无法加载默认访问权限。",
+          "retry": "重试"
+        },
+        "sharing": {
+          "title": "共享",
+          "description": "成员可以与他人和群组共享技能。技能管理员始终可以共享。"
+        }
       }
     },
     "credentials": {
@@ -8626,6 +8617,48 @@
         "section": {
           "title": "管理员控制"
         },
+        "queryHistory": {
+          "anonymized": {
+            "description": "查询对管理员可见，但已移除用户身份信息",
+            "label": "匿名化"
+          },
+          "description": "控制组织的完整对话历史在管理面板中的显示方式。",
+          "disabled": {
+            "description": "查询历史报告已禁用。",
+            "label": "隐藏"
+          },
+          "normal": {
+            "description": "所有查询对管理员可见，并关联到具体用户。",
+            "label": "显示并附带用户信息"
+          },
+          "title": "查询历史可见性"
+        },
+        "retention": {
+          "custom": {
+            "invalidError": "请输入 1 到 {max} 之间的整数天数。",
+            "label": "自定义保留期",
+            "moreTooltip": "更多",
+            "placeholder": "以天为单位",
+            "restoreTooltip": "恢复默认"
+          },
+          "description": "指定 {appName} 在您的组织中保留对话的时长。",
+          "forever": {
+            "label": "永久"
+          },
+          "presets": {
+            "days30": "30 天",
+            "days60": "60 天",
+            "days7": "7 天",
+            "days90": "90 天",
+            "year1": "1 年"
+          },
+          "reduceModal": {
+            "confirmLabel": "缩短保留期",
+            "message": "超过 {days, plural, one {# 天} other {# 天}} 没有活动的对话将被永久删除。此操作无法撤销。",
+            "title": "缩短对话保留期？"
+          },
+          "title": "保留对话历史"
+        },
         "userDirectory": {
           "adminsOnly": {
             "description": "仅管理员可以查看完整用户列表。",
@@ -8644,6 +8677,10 @@
           "placeholder": "添加域名（例如 onyx.app）",
           "subDescription": "新用户只能使用此域名列表中的邮箱注册新账户。",
           "title": "允许的邮箱域名"
+        },
+        "anonymousUsers": {
+          "description": "允许任何人**无需登录**即可开始聊天。他们看不到其他聊天，也无法创建智能体或更改设置。",
+          "title": "允许匿名用户"
         },
         "emailDomains": {
           "description": "将新用户注册限制为特定的邮箱域名。",
@@ -10138,6 +10175,8 @@
         },
         "title": "删除用户",
         "toasts": {
+          "blockedBySkills": "无法删除此用户",
+          "openSkills": "打开技能以转移",
           "success": "用户已删除"
         }
       },
@@ -11775,9 +11814,17 @@
         "loginBadCredentials": "此账户无法登录，可能已被停用。请联系您的工作区管理员。",
         "loginRequired": "您需要先通过身份提供方登录。",
         "oauthUserAlreadyExists": "使用此邮箱的账户已通过其他登录方式存在。请使用您首次使用的方式登录，或请管理员关联此提供方。",
+        "playgroundActiveTenant": "您公司的团队已经在试用 Onyx。加入您的团队，还是创建新团队？",
+        "playgroundAskAdmin": "请让您的管理员邀请您。",
+        "playgroundCheckFailed": "我们无法核验您的注册。请稍后重试。",
+        "playgroundEmailUsed": "您已使用过 playground 访问权限。",
+        "playgroundLimitReached": "贵公司已使用过 playground 访问权限。",
         "serverError": "您的身份提供方遇到错误。请重试。",
         "staleSignIn": "此登录链接已过期或已失效。请重新登录。",
         "temporarilyUnavailable": "您的身份提供方暂时不可用。请稍后重试。"
+      },
+      "contactSalesButton": {
+        "label": "联系销售"
       },
       "credentialsIssue": {
         "description": "登录凭据不正确或已过期"
@@ -11785,6 +11832,12 @@
       "heading": {
         "description": "您的登录尝试出现问题。",
         "title": "身份验证错误"
+      },
+      "joinTeamButton": {
+        "label": "加入我的团队"
+      },
+      "playgroundHeading": {
+        "title": "Onyx Playground"
       },
       "possibleIssues": {
         "title": "可能的原因："
@@ -11794,6 +11847,9 @@
       },
       "selfHostedSupportPrompt": {
         "text": "如果问题持续存在，请联系您的系统管理员寻求帮助。"
+      },
+      "startNewTeamButton": {
+        "label": "创建新团队"
       },
       "systemDisruptionIssue": {
         "description": "身份验证系统临时中断"
@@ -12153,6 +12209,10 @@
         },
         "organization": {
           "label": "组织"
+        },
+        "unpublished": {
+          "label": "未发布的更改",
+          "tooltip": "组织仍在使用版本 {number}。"
         }
       },
       "toggle": {
@@ -12434,6 +12494,7 @@
     },
     "input": {
       "appInputBar": {
+        "subagentsWorking": "子代理正在工作",
         "attachFilesButton": {
           "tooltip": "附加文件"
         },
@@ -12442,6 +12503,7 @@
         },
         "deepResearchButton": {
           "disabledTooltip": "多模型模式下无法使用深度研究",
+          "incognitoTooltip": "无痕模式下无法使用深度研究",
           "label": "深度研究"
         },
         "incognitoNotice": {
@@ -12470,6 +12532,24 @@
         "voiceSetupButton": {
           "ariaLabel": "设置语音",
           "tooltip": "未配置语音。请在管理员设置中配置。"
+        },
+        "pendingMessages": {
+          "keyboardHint": "Enter 发送 · Ctrl 或 Command + Enter 加入队列",
+          "multiModelHint": "比较模型时无法加入队列。请选择一个模型以使用队列。",
+          "attachmentsHint": "请在此回复结束后发送附件。",
+          "chooseResponseHint": "请先选择回复，再将消息加入队列。",
+          "incognitoHint": "在无痕聊天中，请等待回复结束。",
+          "sendHint": "在此回复的下一步发送",
+          "interruptHint": "中断当前工作并发送此消息",
+          "sendLabel": "发送",
+          "queueLabel": "排队",
+          "interruptKeyboardHint": "Enter 中断 · Ctrl 或 Command + Enter 加入队列",
+          "interruptLabel": "中断",
+          "waitHint": "请等待回复完成。",
+          "ctrlKey": "Ctrl"
+        },
+        "stopSubagentsButton": {
+          "label": "停止子代理"
         }
       },
       "baseInputBar": {
@@ -12519,9 +12599,6 @@
         "content": {
           "ariaLabel": "技能选择器"
         },
-        "empty": {
-          "text": "没有匹配的技能"
-        },
         "mcpServersGroup": {
           "label": "MCP 服务器"
         },
@@ -12560,6 +12637,19 @@
           "tooltip": "在输入框中用完整文本替换此卡片"
         }
       },
+      "richTile": {
+        "mentionTile": {
+          "removeButton": {
+            "ariaLabel": "移除 {name}"
+          }
+        },
+        "pasteTile": {
+          "ariaLabel": "粘贴的文本：{preview}，{meta}",
+          "removeButton": {
+            "ariaLabel": "移除粘贴的文本"
+          }
+        }
+      },
       "plusMenuButton": {
         "trigger": {
           "ariaLabel": "打开添加菜单",
@@ -12568,16 +12658,26 @@
       },
       "queuedMessageBar": {
         "discardButton": {
-          "tooltip": "移除排队的消息"
+          "tooltip": "移除排队的消息",
+          "ariaLabel": "移除排队的消息：{message}"
         },
         "editHint": {
           "label": "编辑 ·"
         },
-        "item": {
-          "ariaLabel": "切换排队的消息"
-        },
         "removeHint": {
           "label": "移除"
+        },
+        "editButton": {
+          "tooltip": "编辑队列中的消息",
+          "clearDraftTooltip": "请清空草稿后再编辑队列中的消息",
+          "ariaLabel": "编辑排队的消息：{message}"
+        },
+        "sendButton": {
+          "tooltip": "中断当前工作并发送此消息",
+          "ariaLabel": "立即发送：{message}"
+        },
+        "sendHint": {
+          "label": "立即发送 ·"
         }
       },
       "sharedAppInputBar": {
@@ -12587,6 +12687,17 @@
         "startSessionButton": {
           "label": "开始新会话"
         }
+      },
+      "pendingMessages": {
+        "submitFailed": "无法提交消息。",
+        "withdrawFailed": "无法移除待处理消息。",
+        "loadFailed": "无法加载待处理消息。",
+        "alreadyAccepted": "此消息已被接受，不再处于待处理状态。",
+        "interruptFailed": "暂时无法发送此消息。消息仍处于待处理状态。",
+        "stopSubagentsFailed": "无法停止子代理。"
+      },
+      "pendingToolApproval": {
+        "toast": "请先批准或拒绝待处理的工具调用。"
       }
     },
     "mcpApiKey": {
@@ -12692,6 +12803,9 @@
         },
         "toast": "已根据此消息创建新聊天。",
         "toastFilesSkipped": "已创建新聊天。{count, plural, one {# 个附件} other {# 个附件}}无法重新附加。"
+      },
+      "agentResults": {
+        "received": "已收到子代理结果"
       },
       "codeBlock": {
         "copyButton": {
@@ -13052,6 +13166,15 @@
           },
           "working": {
             "label": "处理中"
+          },
+          "waitingForApproval": {
+            "label": "正在等待你的批准"
+          },
+          "runningCommand": {
+            "label": "正在运行命令"
+          },
+          "editingFiles": {
+            "label": "正在编辑文件"
           }
         },
         "internalSearch": {
@@ -13181,13 +13304,61 @@
           "researchAgent": "研究智能体",
           "thinking": "思考",
           "tool": "工具",
-          "webSearch": "网页搜索"
+          "webSearch": "网页搜索",
+          "terminal": "终端",
+          "applyPatch": "应用补丁",
+          "editFile": "编辑文件",
+          "writeFile": "写入文件"
         },
         "webSearch": {
           "searching": {
             "status": "正在搜索网页"
           }
+        },
+        "sandbox": {
+          "exec": {
+            "status": "{phase, select, running {正在运行命令} started {已启动命令} failed {命令失败} canceled {已取消} done {已运行命令} other {已运行命令}}",
+            "workdir": {
+              "label": "位于 {workdir}"
+            }
+          },
+          "stdin": {
+            "status": "{kind, select, send {{phase, select, running {正在向会话 {sessionId} 发送输入} failed {无法向会话 {sessionId} 发送输入} canceled {已取消} done {已向会话 {sessionId} 发送输入} other {已向会话 {sessionId} 发送输入}}} check {{phase, select, running {正在检查会话 {sessionId}} failed {无法检查会话 {sessionId}} canceled {已取消} done {已检查会话 {sessionId}} other {已检查会话 {sessionId}}}} other {会话 {sessionId}}}"
+          },
+          "output": {
+            "title": "输出"
+          },
+          "exitCode": {
+            "label": "退出代码 {exitCode}"
+          },
+          "completion": {
+            "label": "{completion, select, signaled {已被信号停止} canceled {已取消} deadline_exceeded {已达到时间限制而停止} other {已结束}}"
+          },
+          "stillRunning": {
+            "label": "仍在运行（会话 {sessionId}）"
+          },
+          "truncated": {
+            "label": "输出已截断"
+          },
+          "noOutput": {
+            "text": "无输出"
+          },
+          "patch": {
+            "edited": {
+              "status": "{count, plural, one {已编辑 # 个文件} other {已编辑 # 个文件}}"
+            },
+            "failed": {
+              "status": "编辑失败"
+            },
+            "title": "补丁"
+          },
+          "stopped": {
+            "status": "已停止"
+          }
         }
+      },
+      "toolApproval": {
+        "agentRequest": "{agent} 想要运行 {tool}"
       },
       "toolbar": {
         "branchButton": {
@@ -14409,6 +14580,54 @@
         "decision": "决策",
         "vision": "视觉"
       }
+    },
+    "payloadView": {
+      "empty": {
+        "label": "无载荷。"
+      },
+      "showLess": {
+        "button": "收起"
+      },
+      "showMore": {
+        "button": "展开"
+      }
+    },
+    "approvalCard": {
+      "approveChat": {
+        "button": "在此聊天中批准",
+        "tooltip": "立即批准，并在此聊天的剩余时间内运行此工具而不再询问"
+      },
+      "approveOnce": {
+        "ariaLabel": "仅批准此操作一次",
+        "button": "批准一次"
+      },
+      "approveSession": {
+        "button": "批准整个会话",
+        "tooltip": "批准此会话中的匹配操作"
+      },
+      "deadline": "请在 {time} 前批准",
+      "header": {
+        "required": "已请求批准：{headline}"
+      },
+      "headline": {
+        "multiAction": "{app} 中的 {count, plural, one {# 个操作} other {# 个操作}}",
+        "singleAction": "{app} 中的 {action}"
+      },
+      "reject": {
+        "ariaLabel": "拒绝此操作",
+        "button": "拒绝"
+      },
+      "record": {
+        "approved": "已批准：{headline}",
+        "closed": "不再等待：{headline}",
+        "disabled": "已禁用：{headline}",
+        "expired": "已超时：{headline}",
+        "rejected": "未批准：{headline}",
+        "approvedForChat": "已在此聊天中批准：{headline}",
+        "approvedForSession": "已在此会话中批准：{headline}"
+      },
+      "submitError": "无法提交你的决定。请重试。",
+      "actionWithDescription": "{action}：{description}"
     }
   },
   "craft": {
@@ -14421,50 +14640,6 @@
       },
       "switch": {
         "ariaLabel": "切换代理"
-      }
-    },
-    "approvals": {
-      "approveOnce": {
-        "ariaLabel": "仅批准此操作一次",
-        "button": "批准一次"
-      },
-      "approveSession": {
-        "button": "批准整个会话",
-        "tooltip": "批准此会话中的匹配操作"
-      },
-      "details": {
-        "hideAriaLabel": "隐藏详情",
-        "showAriaLabel": "显示详情"
-      },
-      "header": {
-        "required": "需要批准：{headline}"
-      },
-      "headline": {
-        "multiAction": "{app} 中的 {count, plural, one {# 个操作} other {# 个操作}}",
-        "singleAction": "{app} 中的 {action}"
-      },
-      "payload": {
-        "empty": {
-          "label": "无载荷。"
-        },
-        "showLess": {
-          "button": "收起"
-        },
-        "showMore": {
-          "button": "展开"
-        }
-      },
-      "reject": {
-        "ariaLabel": "拒绝此操作",
-        "button": "拒绝"
-      },
-      "status": {
-        "approved": "已批准",
-        "rejected": "已拒绝",
-        "expired": "已过期"
-      },
-      "submit": {
-        "errorFallback": "提交决定失败"
       }
     },
     "apps": {
@@ -14602,7 +14777,7 @@
         "duplicateSkillName": "应用“{appName}”已有名为“{skillName}”的关联技能。请上传其他名称的技能。"
       },
       "mcpPolicy": {
-        "description": "配置 Craft 智能体可以使用此 MCP 服务器的工具执行的操作。",
+        "description": "选择在聊天和 Craft 中哪些工具自动运行、请求批准或被禁用。",
         "emptyPolicies": "此服务器上没有已启用的工具。请先在 MCP 操作页面启用工具。",
         "saveButton": "保存",
         "title": "编辑 {name}"
@@ -15799,7 +15974,7 @@
     "actionPolicies": {
       "appTitle": "{name} 审批设置",
       "title": "审批设置",
-      "personalDescription": "这些设置决定 Craft 对话和新任务中的操作是自动运行还是需要批准；现有任务保留各自的设置。",
+      "personalDescription": "这些设置决定 Craft 对话、新任务和聊天中的 MCP 工具调用是自动运行还是需要批准；现有任务保留各自的设置。",
       "taskDescription": "选择此任务可使用的插件，并管理哪些操作可自动执行。更改仅适用于此任务。",
       "newTaskDescription": "启用插件后，将以您当前的操作设置为初始设置。",
       "workspace_disabled": "工作区已禁用",
@@ -15815,9 +15990,6 @@
       "saveError": "无法保存审批设置。",
       "emptyActions": "没有已知操作。未知操作需要审批。",
       "emptyApps": "没有可用应用。",
-      "expired": "审批已超时。操作未执行。",
-      "rejected": "请求已拒绝。此请求未执行。",
-      "deadline": "请在 {time} 前批准",
       "agentPermissionRequired": "某项操作需要审批，因此本次运行已停止。请检查权限，然后重新运行任务。",
       "enableForTask": "为此任务启用",
       "enableAppForTask": "为此任务启用 {app}",
@@ -15841,6 +16013,12 @@
       "resetDefaults": "全部重置为默认值",
       "resetAll": "全部重置为工作区默认值",
       "workspaceDisabledTooltip": "管理员已在工作区中禁用此操作。"
+    },
+    "skillRuntimeNotice": {
+      "title": "{count, plural, other {# 个技能未加载}}",
+      "description": "此会话无法使用 {names}。你的技能必须在 {maxSize} 和 {maxFiles, number} 个文件以内。关闭不需要的技能以腾出空间。",
+      "manage": "管理技能",
+      "dismiss": "关闭"
     }
   },
   "knowledge": {
@@ -16452,6 +16630,12 @@
       "title": "对话",
       "toasts": {
         "saveFailed": "保存偏好设置失败"
+      },
+      "sendBehavior": {
+        "title": "工作期间的发送行为",
+        "description": "选择在回答过程中按 Enter 键和发送按钮的行为。Ctrl/Cmd+Enter 始终将后续消息加入队列。",
+        "afterStep": "当前步骤完成后",
+        "interrupt": "中断当前工作"
       }
     },
     "connectors": {
@@ -17398,12 +17582,6 @@
         },
         "installation": {
           "title": "安装",
-          "available": "可供安装",
-          "default": "默认安装",
-          "required": "必需",
-          "availableDescription": "用户可以随时安装或卸载。",
-          "defaultDescription": "自动安装。用户可以随时禁用或卸载。",
-          "requiredDescription": "自动安装。用户无法禁用或卸载。",
           "description": "选择此技能对所有有访问权限的用户的安装方式。"
         },
         "description": "选择谁可以使用此技能及其安装方式。",
@@ -17418,7 +17596,28 @@
         },
         "publishWarning": {
           "title": "发布后无法撤销",
-          "description": "保存后，组织中的所有人都可以使用此技能。您无法再将其设为私有。只有管理员可以删除它。"
+          "description": "保存后，组织中的所有人都可以使用此技能。您无法再将其设为私有。只有管理员可以删除它。",
+          "reviewDescription": "在管理员批准请求之前，技能保持私有。批准后，您无法再将其设为私有。"
+        },
+        "reviewRequestedToast": {
+          "message": "你的发布请求已提交给管理员审核。"
+        },
+        "publishOff": {
+          "title": "发布已关闭",
+          "description": "管理员已关闭向组织发布。请让管理员发布此技能。"
+        },
+        "sharingOff": {
+          "title": "共享已关闭",
+          "description": "管理员已关闭与他人和群组共享。请让技能管理员共享此技能。"
+        },
+        "groupAccess": {
+          "title": "群组访问",
+          "description": "默认情况下，每个群组都使用组织设置。群组设置会为该群组的成员替换组织设置，即使它更严格。",
+          "add": "添加群组",
+          "select": "{name} 的设置",
+          "remove": "移除 {name}",
+          "shared": "已与此群组共享",
+          "settingOnly": "仅群组设置"
         }
       },
       "placeholders": {
@@ -17426,7 +17625,54 @@
       },
       "tabs": {
         "details": "详情",
-        "sharing": "共享"
+        "sharing": "共享",
+        "versions": "版本"
+      },
+      "versions": {
+        "tableLabel": "技能版本",
+        "columns": {
+          "version": "版本",
+          "madeBy": "创建者",
+          "date": "日期"
+        },
+        "versionLabel": "版本 {number}",
+        "currentBadge": "当前",
+        "unknownAuthor": "未知",
+        "previewRow": {
+          "ariaLabel": "预览版本 {number}"
+        },
+        "restore": {
+          "label": "恢复",
+          "ariaLabel": "恢复版本 {number}",
+          "successToast": "已将版本 {number} 恢复为版本 {newNumber}。",
+          "unchangedToast": "版本 {number} 的文件与当前版本相同。",
+          "failedToast": "无法恢复此版本。",
+          "unsavedChanges": {
+            "title": "请先保存更改",
+            "description": "在恢复版本之前，请保存或放弃编辑器中的更改。"
+          }
+        },
+        "loadError": {
+          "title": "无法加载版本",
+          "description": "请稍后重试。"
+        },
+        "preview": {
+          "back": "所有版本",
+          "loadError": {
+            "title": "无法加载此版本"
+          }
+        },
+        "status": {
+          "pending": "待审核",
+          "published": "已发布"
+        },
+        "publishUpdate": {
+          "label": "发布更新",
+          "successToast": "已将版本 {number} 发布到组织。",
+          "failedToast": "无法发布此更新。",
+          "sentForReviewToast": "版本 {number} 已提交给管理员审核。",
+          "offNotice": "发布已关闭。请让管理员发布此更新。"
+        }
       }
     },
     "page": {
@@ -17456,7 +17702,8 @@
       "empty": {
         "noMatches": {
           "description": "请尝试其他搜索。",
-          "title": "没有匹配的技能"
+          "title": "没有匹配的技能",
+          "groupDescription": "此群组中没有匹配的技能。请尝试其他群组或搜索。"
         },
         "noSkills": {
           "title": "暂无自定义技能",
@@ -17585,6 +17832,74 @@
       "publishWarning": {
         "title": "发布后无法撤销",
         "description": "应用后，组织中的所有人都可以使用所选技能。已发布的技能无法再设为私有。只有管理员可以删除它们。"
+      }
+    },
+    "reviewRequests": {
+      "title": "发布请求",
+      "description": "批准或拒绝将技能发布到组织的请求。",
+      "columns": {
+        "skill": "技能",
+        "version": "版本",
+        "author": "作者",
+        "saved": "保存时间"
+      },
+      "unnamedSkill": "未命名技能",
+      "review": {
+        "label": "审核",
+        "ariaLabel": "审核 {name}"
+      },
+      "approve": {
+        "label": "批准"
+      },
+      "deny": {
+        "label": "拒绝"
+      },
+      "approvedToast": "已发布 {name} 的版本 {number}。",
+      "deniedToast": "已拒绝 {name} 的版本 {number}。",
+      "failedToast": "无法更新此请求。",
+      "version": {
+        "firstPublish": "v{number} · 首次发布",
+        "update": "v{number} · 从 v{published} 更新"
+      }
+    },
+    "installationPolicy": {
+      "REQUIRED": {
+        "label": "必需",
+        "description": "已安装且始终开启。成员无法关闭。"
+      },
+      "DEFAULT": {
+        "label": "默认安装",
+        "description": "为每位成员安装。成员可以关闭。"
+      },
+      "AVAILABLE": {
+        "label": "可供安装",
+        "description": "成员可以找到它，并按需开启。"
+      },
+      "NOT_AVAILABLE": {
+        "label": "不可用",
+        "description": "已隐藏。成员无法找到或开启。"
+      },
+      "inherit": {
+        "label": "{scope, select, group {组织设置} other {默认访问权限}}",
+        "labelWithPolicy": "{scope, select, group {组织设置（{policy}）} other {默认访问权限（{policy}）}}",
+        "description": "{scope, select, group {没有群组设置。群组使用组织设置。} other {没有自己的设置。即使管理员更改了默认访问，技能也会使用它。}}"
+      }
+    },
+    "groups": {
+      "filter": {
+        "placeholder": "按群组筛选",
+        "all": "所有群组"
+      },
+      "card": "群组：{groups}",
+      "entry": "{name}：{policy}"
+    },
+    "limit": {
+      "refused": "此更改会使你超出 {maxSize} 或 {maxFiles, number} 个文件的技能上限。关闭不使用的技能，然后重试。",
+      "banner": {
+        "title": "{count, plural, other {# 位用户超出技能上限}}",
+        "description": "群组设置和共享可能使用户的技能超过 {maxSize} 或 {maxFiles, number} 个文件。此时其部分技能可能无法加载。请更改群组设置，或请用户关闭技能。",
+        "user": "{email}：{size}，{files, plural, other {# 个文件}}，{notLoaded, plural, other {# 个技能未加载}}",
+        "more": "另有 {count, number} 人。"
       }
     }
   },

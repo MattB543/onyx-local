@@ -72,18 +72,20 @@ def _with_deferred(count: int) -> ToolStubs:
 
 
 def test_a_program_type_checks_against_only_the_functions_it_names() -> None:
-    code = "print(await acme__remote_3(value='x'))\n"
+    code = "print(await mcp__1__acme__remote_3(value='x'))\n"
     stubs = _with_deferred(300)
     text = stubs.program_text(code)
     # The text does not grow with the deferred functions that the code does
     # not name.
     assert text == _with_deferred(10).program_text(code)
-    assert "async def listed(" in text and "async def acme__remote_3(" in text
+    assert "async def listed(" in text and "async def mcp__1__acme__remote_3(" in text
     assert "field_3: NotRequired[str]" in text
     assert "remote_4" not in text and "field_4" not in text
     assert PRELUDE_STUBS in text and PRELUDE_STUBS not in stubs.listed_text
     # Python reads names in NFKC form.
-    assert "def acme__remote_5(" in stubs.program_text("await \uff41cme__remote_5()")
+    assert "def mcp__1__acme__remote_5(" in stubs.program_text(
+        "await mcp__1__\uff41cme__remote_5()"
+    )
 
 
 @pytest.mark.parametrize(
@@ -93,15 +95,12 @@ def test_a_program_type_checks_against_only_the_functions_it_names() -> None:
         ("3d_render", "tool_3d_render"),
         ("print", "print_tool"),
         ("class", "class_tool"),
-        ("json", "json_tool"),
-        ("typing", "typing_tool"),
-        ("os", "os_tool"),
-        ("store", "store_tool"),
-        ("load", "load_tool"),
+        # Methods of `class tools` can take the names of the program's globals.
+        ("json", "json"),
+        ("store", "store"),
+        ("tool_search", "tool_search"),
+        ("tools", "tools"),
         ("TypedDict", "TypedDict_tool"),
-        ("tool_search", "tool_search_tool"),
-        ("functions", "functions_tool"),
-        ("yield_control", "yield_control_tool"),
         ("SearchResults", "SearchResults"),
     ],
 )
@@ -159,8 +158,9 @@ class _BatchedSearchTool(FakeWebSearchTool):
 
 def test_usage_note_reaches_the_docstring() -> None:
     stubs = build_tool_stubs([_BatchedSearchTool(_unused)])
-    assert "snippets.\n\n    Pass all queries in one call.\n\n    Args:" in _full_text(
-        stubs
+    assert (
+        "snippets.\n\n        Pass all queries in one call.\n\n        Args:"
+        in _full_text(stubs)
     )
 
 
@@ -344,7 +344,7 @@ def test_argument_names_are_python_identifiers_in_normal_form() -> None:
         [FakeTool("fetch", _unused, parameters=parameters)]
     ).functions["fetch"]
     assert function.argument_names == {"file": "ﬁle", "version2": "version²"}
-    ast.parse(function.stub)
+    ast.parse(f"class tools:\n{function.stub}")
 
 
 def test_required_entries_that_are_not_names_are_ignored() -> None:
@@ -362,7 +362,7 @@ def test_required_entries_that_are_not_names_are_ignored() -> None:
             "required": [[]],
         },
     )
-    function = build_tool_stubs([tool]).functions["acme__list_tickets"]
+    function = build_tool_stubs([tool]).functions["mcp__1__acme__list_tickets"]
     assert function.required_arguments == {"filter"}
     assert "tickets: NotRequired[list[Any]]" in "\n".join(function.declarations)
 
@@ -401,9 +401,12 @@ def test_result_declarations_count_toward_the_stub_limit() -> None:
             },
         },
     )
-    function = build_tool_stubs([tool]).functions["acme__report"]
+    function = build_tool_stubs([tool]).functions["mcp__1__acme__report"]
     assert function.declarations == ()
-    assert "async def acme__report(*, id: str | None = None) -> Any:" in function.stub
+    assert (
+        "async def mcp__1__acme__report(*, id: str | None = None) -> Any:"
+        in function.stub
+    )
     assert len(function.stub) <= MAX_STUB_CHARS
 
 
@@ -457,16 +460,21 @@ def test_control_characters_in_a_tool_name_keep_the_stubs_valid(
 
     module = ast.parse(_full_text(stubs))
 
+    [tools_class] = [
+        node
+        for node in module.body
+        if isinstance(node, ast.ClassDef) and node.name == "tools"
+    ]
     docstrings = [
         ast.get_docstring(node, clean=False)
-        for node in module.body
+        for node in tools_class.body
         if isinstance(node, ast.AsyncFunctionDef)
     ]
     assert any(f"Tool name: {name}\n" in (text or "") for text in docstrings)
 
     # The sandbox's type checker reads the same stubs: a wrong argument to the
     # ordinary tool is its only diagnostic.
-    code = "await plain(value=1)\n"
+    code = "await tools.plain(value=1)\n"
     with (
         type_checker.checkout(
             type_check=True,
@@ -477,9 +485,26 @@ def test_control_characters_in_a_tool_name_keep_the_stubs_valid(
     ):
         session.feed_run(code)
     assert str(error.value).strip().splitlines() == [
-        "main.py:1:13: error[invalid-argument-type] Argument to function `plain` "
-        "is incorrect: Expected `str`, found `Literal[1]`"
+        "main.py:1:19: error[invalid-argument-type] Argument to function "
+        "`tools.plain` is incorrect: Expected `str`, found `Literal[1]`"
     ]
+
+
+def test_a_function_named_like_a_global_keeps_the_global(
+    type_checker: Monty,
+) -> None:
+    stubs = build_tool_stubs([FakeTool("json", _unused), FakeTool("store", _unused)])
+    code = (
+        "await tools.json(value='a')\nawait tools.store(value='b')\n"
+        "store('k', json.dumps(1))\n"
+    )
+    with type_checker.checkout(
+        type_check=True,
+        type_check_stubs=stubs.program_text(code),
+        type_check_format="concise",
+    ) as session:
+        snapshot = session.feed_start(code)
+    assert snapshot is not None
 
 
 @pytest.mark.parametrize("description", ["\x00", "a\rb", "\ud800"])
@@ -632,11 +657,11 @@ def test_mcp_output_schema_types_the_result() -> None:
             "required": ["tickets"],
         },
     )
-    function = build_tool_stubs([tool]).functions["acme__list_tickets"]
+    function = build_tool_stubs([tool]).functions["mcp__1__acme__list_tickets"]
     declarations = "\n".join(function.declarations)
-    assert "class AcmeListTicketsResult(TypedDict):" in declarations
+    assert "class Mcp1AcmeListTicketsResult(TypedDict):" in declarations
     assert "next_page: NotRequired[str]" in declarations
-    assert "-> AcmeListTicketsResult:" in function.stub
+    assert "-> Mcp1AcmeListTicketsResult:" in function.stub
 
 
 def test_mcp_result_types_are_python_names_that_match_their_keys() -> None:
@@ -655,7 +680,7 @@ def test_mcp_result_types_are_python_names_that_match_their_keys() -> None:
     }
     stubs = build_tool_stubs([tool(items)])
     [function] = stubs.functions.values()
-    assert "class Tool3dListItemsResult(TypedDict):" in function.declarations[0]
+    assert "class Mcp13dListItemsResult(TypedDict):" in function.declarations[0]
     ast.parse(_full_text(stubs))
 
     # Python reads the field `ﬁle` as `file`, which is not the JSON key.
@@ -709,12 +734,43 @@ def test_soft_keywords_keep_their_names_as_arguments_and_fields() -> None:
         "required": ["type"],
     }
     tool = FakeMCPTool("list_items", _unused, schema, output_schema=schema)
-    function = build_tool_stubs([tool]).functions["acme__list_items"]
-    assert "async def acme__list_items(*, type: str) -> AcmeListItemsResult:" in (
-        function.stub
+    function = build_tool_stubs([tool]).functions["mcp__1__acme__list_items"]
+    assert (
+        "async def mcp__1__acme__list_items(*, type: str) -> Mcp1AcmeListItemsResult:"
+        in (function.stub)
     )
     assert (
-        "class AcmeListItemsResult(TypedDict):\n    type: str"
+        "class Mcp1AcmeListItemsResult(TypedDict):\n    type: str"
         in (function.declarations[0])
     )
     assert function.argument_names == {"type": "type"}
+
+
+class _Status(BaseModel):
+    state: str = Field(alias="status")
+    exit_code: int | None = None
+
+
+class _LiveStatus(_Status):
+    stream: str
+
+
+class _StatusTool(FakeTool):
+    @property
+    def code_mode_result(self) -> CodeModeResultSpec:
+        return CodeModeResultSpec(kind=CodeModeResultKind.DETAILS, model=_Status)
+
+
+def test_details_results_give_the_program_the_declared_details() -> None:
+    """The program gets the details as the declared model has them, also from
+    a subclass with an aliased field; the model reads the content."""
+    function = build_tool_stubs([_StatusTool("status", _unused)]).functions["status"]
+    assert ") -> _Status:" in function.stub
+
+    details = _LiveStatus(status="ok", exit_code=0, stream="out")
+    result = ToolResult(content="Process exited with code 0", details=details)
+    assert program_value(function, result) == {"state": "ok", "exit_code": 0}
+    with pytest.raises(RuntimeError, match="no details"):
+        program_value(function, ToolResult(content=""))
+    with pytest.raises(ValueError, match="needs the model"):
+        CodeModeResultSpec(kind=CodeModeResultKind.DETAILS)

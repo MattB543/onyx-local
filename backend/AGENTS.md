@@ -5,14 +5,34 @@ tests. Additive to the root `AGENTS.md`.
 
 ## Key Rules
 
-- Use explicit validation in application code. Reserve `assert` for tests.
+- Use explicit validation in application code. Reserve `assert` for tests. `python -O` removes
+  asserts, and a failed one gives the caller no useful error. Ruff rule `S101` checks this on
+  pre-commit for `backend/onyx`, `backend/ee`, `backend/shared_configs` and `backend/model_server`.
+  Write an explicit check that raises:
+  - Type narrowing: `if x is None: raise RuntimeError("why x is always set")`.
+  - Internal invariant: `if not ok: raise RuntimeError("Bug: ...")`, or `ValueError` for a bad
+    argument.
+  - Input validation: `raise OnyxError(OnyxErrorCode.INVALID_INPUT, "...")` on a request path
+    (see "Error Handling"). Use `ValueError` for configuration and
+    `ConnectorMissingCredentialError` for missing connector credentials.
+
+  A deliberate exception goes on the line as `# noqa: S101 - <reason>`. Do not add a file to
+  `[tool.ruff.lint.per-file-ignores]` in `pyproject.toml` for `S101`.
 - Declare owned protocol implementations through explicit inheritance.
 
 - Put ALL db operations under the `backend/onyx/db` / `backend/ee/onyx/db` directories. Don't run
   queries outside of those directories. Exception: `backend/onyx/cache/postgres_backend.py` is the
   PostgreSQL implementation of `CacheBackend`, so its queries belong there.
+  `lint/check_db_ops_outside_db.py` enforces this on commit. It fails when a file outside
+  those directories gains a query, a statement or a session write. The existing ones are frozen
+  in `lint/db_ops_outside_db_baseline.txt`, and a count there can only go down. A deliberate
+  exception needs `# db-ops-outside-db: allow <reason>` on its line, or on a comment line above
+  the statement.
 - When creating new FastAPI APIs, do NOT use the `response_model` field. Instead, just type the
-  function.
+  function. `lint/check_no_response_model.py` enforces this on commit. `response_model=None`
+  is allowed. `# no-response-model: allow <reason>` on the decorator marks a deliberate exception.
+  `lint/no_response_model_baseline.txt` counts the older uses in each file. After you remove
+  one, regenerate it with `--write-baseline`.
 - OpenSearch is the only document index backend for search and indexing. Onyx no longer uses
   Vespa. Some live Celery names still say "vespa" (the `vespa_metadata_sync` queue, the
   `check_for_vespa_sync_task` task, the `onyx.background.celery.tasks.vespa` module); they sync
@@ -27,11 +47,49 @@ tests. Additive to the root `AGENTS.md`.
   PostgreSQL as its cache (`CACHE_BACKEND=postgres`, for example Onyx Lite), so direct Redis
   code breaks those deployments. If `CacheBackend` does not have an operation you need, add it
   to the interface with both the Redis and PostgreSQL implementations.
+  `lint/check_no_direct_redis.py` enforces this on commit: it fails when a file gains a
+  direct use of Redis above the count in `lint/no_direct_redis_baseline.txt`. Do not raise a
+  count. `# no-direct-redis: allow <reason>` on the line, or on a comment line directly above
+  it, marks a deliberate exception. After you move code to `CacheBackend`, run the script with
+  `--write-baseline` to lower the counts.
 - Do not use functions as constants. A value that depends only on startup configuration (env
   vars, `app_configs`) is a module-level constant computed once, not a zero-argument function
   that recomputes it on every call. If the configuration can be invalid, the loader returns
   `None` and logs instead of raising, so a bad value disables the feature rather than breaking
   imports. Tests patch the module constant.
+
+## Import Boundaries
+
+`lint/check_import_boundaries.py` (pre-commit hook `import-boundaries`) fails a commit that
+adds an import across one of these boundaries. The contracts are in `lint/import_boundaries.toml`.
+
+| Code | Must not import |
+| --- | --- |
+| `shared_configs` | Any other backend package |
+| `model_server` | `ee`, `scripts`, `lint`, `tests`, and `onyx` except the modules that `Dockerfile.model_server` copies |
+| `onyx`, `ee` | `model_server`, `scripts`, `lint` |
+| `ee`, `model_server`, `shared_configs`, `scripts`, `lint`, `alembic` | `tests` |
+| `onyx/server/features/build/sandbox/image` (sandbox daemon) | Any backend package |
+| `onyx/skills/builtin` | Any backend package. `onyx` and `ee` must not import it |
+| `onyx`, `ee` | The entry points `onyx.main`, `ee.onyx.main`, `onyx.mcp_server_main`, `onyx.webhook_server_main` |
+| `onyx`, `ee` | `onyx.mcp_server` and `onyx.webhook_server`, except from their entry points |
+| `onyx`, `ee`, `scripts`, `model_server` | `onyx.db._deprecated`. Only `alembic` migrations use it |
+| `onyx` | `ee`. Use `fetch_versioned_implementation` or `fetch_ee_implementation_or_noop` |
+| `onyx` | `tests` |
+| The `onyx` modules that `Dockerfile.model_server` copies | Any `onyx` module that the image does not copy |
+| `alembic` migrations | `ee` |
+| `onyx/configs` | Any `onyx` package except `configs` and `utils` |
+| `onyx`, `ee` outside `server` and `background` | `onyx.background`, except the Celery client app |
+| A connector in `onyx/connectors` | Another connector. Shared code goes in `cross_connector_utils`, `google_utils` or `microsoft_utils` |
+| A source in `ee/onyx/external_permissions` | Another source. Shared code goes in `microsoft_utils` |
+| A task package in `onyx/background/celery/tasks` | Another task package. Shared code goes in `shared` |
+
+- Every `import` statement counts: module level, inside a function, and under `TYPE_CHECKING`.
+- The failure message gives the contract and where the code goes. Move the code. Do not move the
+  import into a function to hide it.
+- A deliberate import needs a `[[contract.exception]]` entry with a reason.
+- Run all contracts with `python3 backend/lint/check_import_boundaries.py`.
+- A tree without Enterprise code, such as the FOSS mirror, skips the paths under `ee/`.
 
 ## Background Workers (Celery)
 
@@ -65,10 +123,17 @@ Key facts:
 
 - Always use `@shared_task` rather than `@celery_app`
 - Put tasks under `background/celery/tasks/` or `ee/background/celery/tasks`
+- Add a task only for work that runs again: a periodic check, a step of a pipeline, or a
+  user-started job that is heavy, long, or must survive an API restart. A run-once backfill or
+  migration is not a task. `lint/check_celery_task_allowlist.py` fails a task or beat entry that
+  is not in `lint/celery_task_allowlist.txt`, where each line gives a one-line reason.
 - Never enqueue a task without an expiration. Always supply `expires=` when
   sending tasks, either from the beat schedule or directly from another task. It
   should never be acceptable to submit code which enqueues tasks without an
   expiration, as doing so can lead to unbounded task queue growth.
+  `lint/check_celery_task_expires.py` enforces this on commit for `send_task`, `apply_async`,
+  `delay` and beat schedule entries. `# celery-expires: allow (<reason>)` on the line that opens
+  the call marks a deliberate exception.
 
 ### Task Time Limits
 
@@ -112,6 +177,19 @@ into new tenants and compared with a fresh build on deploy, so a run-dependent v
 comparison. Schema defaults and updates to existing rows are fine.
 `scripts/check_migration_determinism.py` enforces this on commit for revisions newer than the
 rule, and `# migration-determinism: allow` marks a deliberate exception.
+
+A deploy runs every pending revision in one transaction (`alembic/env.py`).
+
+- Do not add deferrable constraints. Their checks wait until commit, so an `ALTER TABLE` on the
+  table in a later revision of the same deploy fails with "pending trigger events".
+  `tests/integration/tests/migrations/test_no_deferrable_constraints.py` enforces this.
+- Add a CHECK constraint only when a race or another writer can break the rule that application
+  code keeps. Name that case in a comment.
+- A new CHECK or FK on a large table scans every row under a lock that blocks the table. Add it
+  with `postgresql_not_valid=True`. Commit, then validate it, as `9d8f310ac672` does. A later
+  revision is not enough, because it runs in the same transaction and keeps the lock.
+- Test a backfill with seeded rows and a single upgrade to `head`, as
+  `tests/integration/tests/migrations/test_plugin_backfill_single_run_upgrade.py` does.
 
 ## Testing Strategy
 
@@ -231,6 +309,11 @@ raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied
 
 Available error codes are defined in `backend/onyx/error_handling/error_codes.py`. If a new error
 category is needed, add it there first — do not invent ad-hoc codes.
+
+`lint/check_no_http_exception.py` enforces this on commit for `backend/onyx` and `backend/ee`.
+Violations that predate the check are counted per file in `lint/no_http_exception_baseline.txt`,
+and a file fails when its count rises. A deliberate exception carries
+`# http-exception: allow <reason>` on or directly above the line.
 
 **Upstream service errors:** When forwarding errors from an upstream service where the HTTP
 status code is dynamic (comes from the upstream response), use `status_code_override`:

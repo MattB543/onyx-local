@@ -1,16 +1,10 @@
 import { Message } from "@/app/app/types";
 import {
-  applyPreferredResponse,
   chooseImplicitPreferred,
-  getErrorTipMultiModelGroup,
-  getErrorTurnFallbackReply,
   getMultiModelChildren,
   getUnresolvedMultiModelTurn,
 } from "@/app/app/message/multiModel";
-import {
-  getLastSuccessfulMessageId,
-  getLatestMessageChain,
-} from "@/app/app/services/messageTree";
+import { getLatestMessageChain } from "@/app/app/services/messageTree";
 
 let nextNodeId = 1;
 
@@ -268,6 +262,24 @@ describe("getUnresolvedMultiModelTurn", () => {
     buildTurn(tree, ["gpt-6-sol"]);
     expect(getUnresolvedMultiModelTurn(chainOf(tree), tree)).toBeNull();
   });
+
+  it("returns null when the chain continues past the turn", () => {
+    const tree = new Map<number, Message>();
+    const { responses } = buildTurn(tree, ["gpt-6-sol", "claude-opus-5"]);
+    const answered = responses.at(-1)!;
+    const results = buildMessage({
+      type: "agent_results",
+      parentNodeId: answered.nodeId,
+    });
+    const followUp = buildMessage({ parentNodeId: results.nodeId });
+    answered.childrenNodeIds = [results.nodeId];
+    answered.latestChildNodeId = results.nodeId;
+    results.childrenNodeIds = [followUp.nodeId];
+    results.latestChildNodeId = followUp.nodeId;
+    tree.set(results.nodeId, results);
+    tree.set(followUp.nodeId, followUp);
+    expect(getUnresolvedMultiModelTurn(chainOf(tree), tree)).toBeNull();
+  });
 });
 
 describe("chooseImplicitPreferred", () => {
@@ -356,131 +368,5 @@ describe("chooseImplicitPreferred", () => {
     ]);
     const turn = getUnresolvedMultiModelTurn(chainOf(tree), tree)!;
     expect(chooseImplicitPreferred(chainOf(tree), tree, turn)).toBeNull();
-  });
-});
-
-// A multi-model turn, a retry with another model that failed, then a new
-// send. The send must continue from a panel of the original group.
-describe("sending after a failed retry of a multi-model turn", () => {
-  const T1 = "2026-09-23T21:30:00.123456+00:00";
-  const T2 = "2026-09-23T21:31:10.654321+00:00";
-
-  // The parent message id the next send uses, after the implicit pick.
-  function nextSendParentId(tree: Map<number, Message>): number | null {
-    const turn = getUnresolvedMultiModelTurn(chainOf(tree), tree);
-    if (!turn) return getLastSuccessfulMessageId(tree);
-    const chosen = chooseImplicitPreferred(chainOf(tree), tree, turn);
-    const updated = chosen
-      ? applyPreferredResponse(tree, turn.userMessage.nodeId, chosen)
-      : null;
-    return getLastSuccessfulMessageId(updated ?? tree);
-  }
-
-  it("continues from a panel after reload", () => {
-    const tree = new Map<number, Message>();
-    const { userMessage, responses } = buildTurn(tree, ["gpt-5", "gemini-3"], {
-      timeSent: T1,
-    });
-    addRetry(tree, userMessage, {
-      type: "error",
-      modelDisplayName: "claude-opus-5",
-      timeSent: T2,
-    });
-    // The failed retry still renders alone.
-    expect(getMultiModelChildren(userMessage, tree)).toBeNull();
-    expect(getErrorTipMultiModelGroup(userMessage, tree)).toEqual(responses);
-    // Without the pick, the send would use the user message as parent.
-    expect(getLastSuccessfulMessageId(tree)).toBe(userMessage.messageId);
-    expect(nextSendParentId(tree)).toBe(responses[1]!.messageId);
-  });
-
-  it("continues from a panel without reload", () => {
-    const tree = new Map<number, Message>();
-    const { userMessage, responses } = buildTurn(tree, ["gpt-5", "gemini-3"]);
-    // A live single-model error has no model tag and no time_sent.
-    addRetry(tree, userMessage, { type: "error" });
-    expect(getMultiModelChildren(userMessage, tree)).toBeNull();
-    expect(getErrorTipMultiModelGroup(userMessage, tree)).toEqual(responses);
-    expect(nextSendParentId(tree)).toBe(responses[1]!.messageId);
-  });
-
-  it("keeps the turn's earlier pick", () => {
-    const tree = new Map<number, Message>();
-    const { userMessage, responses } = buildTurn(tree, ["gpt-5", "gemini-3"], {
-      timeSent: T1,
-      preferredModel: "gpt-5",
-    });
-    addRetry(tree, userMessage, {
-      type: "error",
-      modelDisplayName: "claude-opus-5",
-      timeSent: T2,
-    });
-    expect(nextSendParentId(tree)).toBe(responses[0]!.messageId);
-  });
-
-  it("finds no group after a failed retry of a single-model turn", () => {
-    const tree = new Map<number, Message>();
-    const { userMessage } = buildTurn(tree, ["gpt-5"], { timeSent: T1 });
-    addRetry(tree, userMessage, {
-      type: "error",
-      modelDisplayName: "claude-opus-5",
-      timeSent: T2,
-    });
-    expect(getErrorTipMultiModelGroup(userMessage, tree)).toBeNull();
-    expect(getUnresolvedMultiModelTurn(chainOf(tree), tree)).toBeNull();
-  });
-});
-
-describe("getErrorTurnFallbackReply", () => {
-  const T1 = "2026-09-24T14:56:00.000000+00:00";
-  const T2 = "2026-09-24T14:56:40.000000+00:00";
-
-  it("returns the answer before a failed retry of a single-model turn", () => {
-    const tree = new Map<number, Message>();
-    const { userMessage, responses } = buildTurn(tree, ["opus-4-6"], {
-      timeSent: T1,
-    });
-    addRetry(tree, userMessage, {
-      type: "error",
-      modelDisplayName: "opus-5-5",
-      timeSent: T2,
-    });
-    expect(getErrorTurnFallbackReply(userMessage, tree)).toBe(responses[0]);
-  });
-
-  it("returns the newest usable reply after several retries", () => {
-    const tree = new Map<number, Message>();
-    const { userMessage } = buildTurn(tree, ["opus-4-6"], { timeSent: T1 });
-    const goodRetry = addRetry(tree, userMessage, {
-      modelDisplayName: "sonnet-4-6",
-    });
-    addRetry(tree, userMessage, { type: "error" });
-    expect(getErrorTurnFallbackReply(userMessage, tree)).toBe(goodRetry);
-  });
-
-  it("returns the preferred response when one is set", () => {
-    const tree = new Map<number, Message>();
-    const { userMessage, responses } = buildTurn(tree, ["gpt-5", "gemini-3"], {
-      timeSent: T1,
-      preferredModel: "gpt-5",
-    });
-    addRetry(tree, userMessage, { type: "error" });
-    expect(getErrorTurnFallbackReply(userMessage, tree)).toBe(responses[0]);
-  });
-
-  it("returns null after a failed send", () => {
-    const tree = new Map<number, Message>();
-    const { userMessage } = buildTurn(tree, [
-      { model: "opus-5-5", type: "error" },
-    ]);
-    expect(getErrorTurnFallbackReply(userMessage, tree)).toBeNull();
-  });
-
-  it("never returns a reply without a saved id", () => {
-    const tree = new Map<number, Message>();
-    const { userMessage } = buildTurn(tree, []);
-    addRetry(tree, userMessage, { messageId: undefined });
-    addRetry(tree, userMessage, { type: "error" });
-    expect(getErrorTurnFallbackReply(userMessage, tree)).toBeNull();
   });
 });

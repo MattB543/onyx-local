@@ -6,7 +6,6 @@ import {
   CitationInfo,
   SearchToolDocumentsDelta,
   FetchToolDocuments,
-  Stop,
   GeneratedImage,
   MessageStart,
   ToolCallArgumentDelta,
@@ -40,9 +39,15 @@ export { parseToolKey };
 // Types
 // ============================================================================
 
+export interface PlacedImage extends GeneratedImage {
+  turnIndex: number;
+}
+
 export interface ProcessorState {
   nodeId: number;
   nextPacketIndex: number;
+  // Packets through the latest accepted user message
+  acceptedPacketCount: number;
 
   // Citations
   citations: StreamingCitation[];
@@ -74,7 +79,7 @@ export interface ProcessorState {
 
   // Images from every image generation call, nested calls included, in
   // arrival order and unique by file_id
-  generatedImages: GeneratedImage[];
+  generatedImages: PlacedImage[];
 
   // Streaming status
   finalAnswerComing: boolean;
@@ -112,6 +117,7 @@ export function createInitialState(nodeId: number): ProcessorState {
   return {
     nodeId,
     nextPacketIndex: 0,
+    acceptedPacketCount: 0,
     citations: [],
     seenCitationDocIds: new Set(),
     citationMap: {},
@@ -162,6 +168,7 @@ function injectSectionEnd(state: ProcessorState, groupKey: string): void {
  * Content packet types that indicate a group has meaningful content to display
  */
 const CONTENT_PACKET_TYPES_SET = new Set<PacketType>([
+  PacketType.USER_MESSAGE,
   PacketType.MESSAGE_START,
   PacketType.SEARCH_TOOL_START,
   PacketType.IMAGE_GENERATION_TOOL_START,
@@ -183,6 +190,9 @@ const CONTENT_PACKET_TYPES_SET = new Set<PacketType>([
   PacketType.DEEP_RESEARCH_PLAN_START,
   PacketType.RESEARCH_AGENT_START,
   PacketType.CODING_AGENT_START,
+  PacketType.EXEC_COMMAND_START,
+  PacketType.WRITE_STDIN_START,
+  PacketType.APPLY_PATCH_START,
 ]);
 
 function hasContentPackets(packets: Packet[]): boolean {
@@ -278,11 +288,11 @@ function handleImagePacket(state: ProcessorState, packet: Packet): void {
   }
   const delta = packet.obj;
   const seenFileIds = new Set(state.generatedImages.map((i) => i.file_id));
-  const newImages: GeneratedImage[] = [];
+  const newImages: PlacedImage[] = [];
   for (const image of delta.images) {
     if (seenFileIds.has(image.file_id)) continue;
     seenFileIds.add(image.file_id);
-    newImages.push(image);
+    newImages.push({ ...image, turnIndex: packet.placement.turn_index });
   }
   if (newImages.length > 0) {
     // A new array, so memoized consumers see the change
@@ -310,15 +320,29 @@ function handleStreamingStatusPacket(
 }
 
 function handleStopPacket(state: ProcessorState, packet: Packet): void {
-  if (packet.obj.type !== PacketType.STOP || state.stopPacketSeen) {
+  // An approval wait pauses the response: it continues after the decisions.
+  if (
+    packet.obj.type !== PacketType.STOP ||
+    packet.obj.stop_reason === StopReason.AWAITING_APPROVAL ||
+    state.stopPacketSeen
+  ) {
     return;
   }
 
   state.stopPacketSeen = true;
+  state.stopReason = packet.obj.stop_reason;
 
-  // Extract and store the stop reason
-  const stopPacket = packet.obj as Stop;
-  state.stopReason = stopPacket.stop_reason;
+  // Nothing follows Stop, so the latest text is the answer, even when its
+  // step also called a tool.
+  const latestDisplayKey = Array.from(state.displayGroupKeys).at(-1);
+  if (
+    latestDisplayKey !== undefined &&
+    !state.groupedPacketsMap
+      .get(latestDisplayKey)
+      ?.some((p) => p.obj.type === PacketType.USER_MESSAGE)
+  ) {
+    state.finalAnswerComing = true;
+  }
 
   // Inject SECTION_END for all group keys that don't have one
   state.seenGroupKeys.forEach((groupKey) => {
@@ -328,16 +352,19 @@ function handleStopPacket(state: ProcessorState, packet: Packet): void {
   });
 
   // Nothing follows Stop, so each open nested call ends with the response.
-  state.nestedCallsMap.forEach((calls) =>
-    calls.forEach((call) => {
-      if (!call.some(isGroupEndPacket)) {
-        call.push({
-          placement: call[0]!.placement,
-          obj: { type: PacketType.SECTION_END },
-        });
-      }
-    })
-  );
+  state.nestedCallsMap.forEach(endOpenNestedCalls);
+}
+
+// A call that its parent ended gets no end packet of its own: it was stopped.
+function endOpenNestedCalls(calls: Map<number, Packet[]>): void {
+  calls.forEach((call) => {
+    if (!call.some(isGroupEndPacket)) {
+      call.push({
+        placement: call[0]!.placement,
+        obj: { type: PacketType.SECTION_END },
+      });
+    }
+  });
 }
 
 function handleToolAfterMessagePacket(
@@ -420,6 +447,14 @@ function processPacket(state: ProcessorState, packet: Packet): void {
       running: false,
     };
     state.codeModePrograms.set(groupKey, nextCodeModeProgram(program, packet));
+    // The cell's end (any final status but a yield) cuts off its open calls.
+    if (
+      packet.obj.type === PacketType.CODE_MODE_DELTA &&
+      packet.obj.status != null &&
+      packet.obj.status !== "running"
+    ) {
+      endOpenNestedCalls(state.nestedCallsMap.get(groupKey) ?? new Map());
+    }
   }
 
   // Debug and control packets can precede the first rendered packet.
@@ -461,6 +496,8 @@ export function processPackets(
     const packet = rawPackets[i];
     if (packet) {
       processPacket(state, packet);
+      if (packet.obj.type === PacketType.USER_MESSAGE)
+        state.acceptedPacketCount = i + 1;
     }
   }
 

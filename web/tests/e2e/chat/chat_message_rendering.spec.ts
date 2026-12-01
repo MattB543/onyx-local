@@ -74,18 +74,12 @@ The chat system uses a **Retrieval-Augmented Generation (RAG)** pipeline:
 
 When documents contain conflicting information, the system presents the most relevant and recent information first, and includes citations so users can verify the source material themselves.`;
 
-const WIDE_TABLE_COLUMNS = Array.from(
-  { length: 12 },
-  (_, i) => `Column header number ${i + 1}`
-);
+const TABLE_COPY_AI_RESPONSE = `Here is a table:
 
-const WIDE_TABLE_AI_RESPONSE = `Here is a wide table:
-
-| ${WIDE_TABLE_COLUMNS.join(" | ")} |
-| ${WIDE_TABLE_COLUMNS.map(() => "---").join(" | ")} |
-| [Onyx](https://onyx.app) | ${WIDE_TABLE_COLUMNS.slice(1)
-  .map((_, i) => `value ${i + 2}`)
-  .join(" | ")} |`;
+| Tool | Status |
+| --- | --- |
+| [Onyx](https://onyx.app) | Available |
+| Search | Beta |`;
 
 const MARKDOWN_AI_RESPONSE = `Here's a quick overview with various formatting:
 
@@ -270,30 +264,19 @@ for (const theme of THEMES) {
         await chat.screenshotContainer(`chat-markdown-code-response-${theme}`);
       });
 
-      test("wide table grows past the prose column and copies as TSV", async ({
-        page,
-      }) => {
-        await page.setViewportSize({ width: 1800, height: 900 });
+      test("table copy button writes the table as TSV", async ({ page }) => {
         await page
           .context()
           .grantPermissions(["clipboard-read", "clipboard-write"]);
         await chat.goto();
-        await mockChatEndpoint(page, buildMockStream(WIDE_TABLE_AI_RESPONSE));
+        await mockChatEndpoint(page, buildMockStream(TABLE_COPY_AI_RESPONSE));
 
-        await sendMessage(page, "Show me a wide table");
-        await chat.expectAnswerTable(WIDE_TABLE_COLUMNS, 2);
-
-        await chat.expectAnswerTableBrokenOut();
+        await sendMessage(page, "Show me a table");
+        await chat.expectAnswerTable(["Tool", "Status"], 3);
 
         await chat.copyAnswerTable();
         await chat.expectClipboardText(
-          [
-            WIDE_TABLE_COLUMNS.join("\t"),
-            [
-              "Onyx (https://onyx.app)",
-              ...WIDE_TABLE_COLUMNS.slice(1).map((_, i) => `value ${i + 2}`),
-            ].join("\t"),
-          ].join("\n")
+          "Tool\tStatus\nOnyx (https://onyx.app)\tAvailable\nSearch\tBeta"
         );
       });
 

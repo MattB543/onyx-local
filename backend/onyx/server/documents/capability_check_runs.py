@@ -8,9 +8,6 @@ from uuid import UUID, uuid4
 from pydantic_core import to_jsonable_python
 from sqlalchemy.orm import Session
 
-from onyx.background.celery.tasks.capability_checks.enqueue import (
-    send_capability_check_run_task,
-)
 from onyx.background.celery.versioned_apps.client import app as client_app
 from onyx.configs.constants import (
     DocumentSource,
@@ -43,6 +40,7 @@ from onyx.connectors.capability_checks.draft_runs import (
     stop_blocked_draft_checks,
     wait_for_dependencies,
 )
+from onyx.connectors.capability_checks.enqueue import send_capability_check_run_task
 from onyx.connectors.capability_checks.form_state import (
     FormState,
     validate_form_state,
@@ -191,7 +189,8 @@ def start_capability_check_run(
     if row is None:
         return None
     run_id = row.run_id
-    assert run_id is not None, "The RUNNING mark always stamps a run_id."
+    if run_id is None:
+        raise RuntimeError("The RUNNING mark did not stamp a run_id.")
     db_session.commit()
     try:
         send_capability_check_run_task(

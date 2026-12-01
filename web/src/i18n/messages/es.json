@@ -122,6 +122,9 @@
       "authenticate": {
         "label": "Autenticar"
       },
+      "codingAgentIncognito": {
+        "tooltip": "El agente de código no está disponible en modo incógnito"
+      },
       "configure": {
         "tooltip": "Configurar"
       },
@@ -817,6 +820,7 @@
       "search": {
         "placeholder": "Buscar acciones..."
       },
+      "selectionSaveFailed": "No se pudo guardar la selección de herramientas de este chat.",
       "serverFallback": {
         "label": "servidor"
       },
@@ -1766,7 +1770,6 @@
           "title": "No se pudieron cargar los informes de uso."
         },
         "pendingRow": {
-          "description": "{range} · normalmente está listo en menos de un minuto",
           "slowDescription": "Sigue en curso. Puedes salir de esta página; el informe aparecerá aquí.",
           "title": "Preparando el informe…"
         },
@@ -1804,8 +1807,11 @@
         "toasts": {
           "ready": "Informe de uso listo.",
           "startFailed": "No se pudo iniciar la generación del informe: {message}",
-          "timedOut": "La generación del informe está tardando demasiado. Inténtalo de nuevo o vuelve más tarde.",
           "unknownError": "error desconocido"
+        },
+        "failedRow": {
+          "title": "No se pudo generar el informe",
+          "description": "Solicitado el {time}. Genere un nuevo informe para volver a intentarlo."
         }
       },
       "slackChannelChart": {
@@ -2260,10 +2266,6 @@
       "advanced": {
         "title": "Opciones avanzadas"
       },
-      "anonymousUsers": {
-        "description": "Permite que cualquiera inicie chats **sin iniciar sesión**. No ven otros chats y no pueden crear agentes ni cambiar la configuración.",
-        "title": "Permitir usuarios anónimos"
-      },
       "autoDetectFilters": {
         "description": "Aplica automáticamente los filtros de fuente y de fecha deducidos de la consulta de búsqueda.",
         "title": "Detectar los filtros de búsqueda automáticamente"
@@ -2334,48 +2336,6 @@
       "multiModel": {
         "description": "Permite que varios modelos generen respuestas en paralelo en el chat.",
         "title": "Generación multimodelo"
-      },
-      "queryHistory": {
-        "anonymized": {
-          "description": "Los administradores ven las consultas sin la identidad del usuario",
-          "label": "Anonimizado"
-        },
-        "description": "Controla cómo aparece el historial completo de chats de tu organización en el panel de administración.",
-        "disabled": {
-          "description": "Los informes del historial de consultas están desactivados.",
-          "label": "Oculto"
-        },
-        "normal": {
-          "description": "Todas las consultas son visibles para los administradores y están vinculadas a cada usuario.",
-          "label": "Mostrar con la información del usuario"
-        },
-        "title": "Visibilidad del historial de consultas"
-      },
-      "retention": {
-        "custom": {
-          "invalidError": "Introduce un número entero de días entre 1 y {max}.",
-          "label": "Retención personalizada",
-          "moreTooltip": "Más",
-          "placeholder": "En días",
-          "restoreTooltip": "Restaurar el valor predeterminado"
-        },
-        "description": "Indica cuánto tiempo debe conservar {appName} los chats de tu organización.",
-        "forever": {
-          "label": "Para siempre"
-        },
-        "presets": {
-          "days30": "30 días",
-          "days60": "60 días",
-          "days7": "7 días",
-          "days90": "90 días",
-          "year1": "1 año"
-        },
-        "reduceModal": {
-          "confirmLabel": "Reducir la retención",
-          "message": "Los chats sin actividad durante más de {days, plural, one {# día} other {# días}} se eliminarán de forma permanente. Esta acción no se puede deshacer.",
-          "title": "¿Reducir la retención de chats?"
-        },
-        "title": "Conservar el historial de chats"
       },
       "searchMode": {
         "description": "Modo de interfaz para buscar documentos rápidamente en tu organización.",
@@ -5191,6 +5151,37 @@
       "unavailable": {
         "description": "Onyx activa Craft en cada instalación. Contacta con tu representante de Onyx para obtener acceso.",
         "title": "Craft no está disponible en esta instalación"
+      },
+      "publishing": {
+        "title": "Publicación de habilidades",
+        "open": {
+          "label": "Abierta",
+          "description": "Los autores publican en la organización al instante."
+        },
+        "requiresReview": {
+          "label": "Requiere revisión",
+          "description": "Un administrador aprueba cada publicación y cada actualización."
+        },
+        "off": {
+          "label": "Desactivada",
+          "description": "Solo los administradores publican habilidades en la organización."
+        },
+        "saveSuccess": {
+          "message": "Configuración guardada."
+        },
+        "saveError": {
+          "message": "No se pudo guardar la configuración."
+        },
+        "defaultAccess": {
+          "title": "Acceso predeterminado",
+          "description": "Se aplica a cada skill publicado que no tiene su propia configuración, incluidos los que se publiquen después.",
+          "loadFailed": "No se pudo cargar el acceso predeterminado.",
+          "retry": "Reintentar"
+        },
+        "sharing": {
+          "title": "Compartir",
+          "description": "Los miembros pueden compartir skills con personas y grupos. Los administradores de skills siempre pueden compartir."
+        }
       }
     },
     "credentials": {
@@ -8626,6 +8617,48 @@
         "section": {
           "title": "Controles de administración"
         },
+        "queryHistory": {
+          "anonymized": {
+            "description": "Los administradores ven las consultas sin la identidad del usuario",
+            "label": "Anonimizado"
+          },
+          "description": "Controla cómo aparece el historial completo de chats de tu organización en el panel de administración.",
+          "disabled": {
+            "description": "Los informes del historial de consultas están desactivados.",
+            "label": "Oculto"
+          },
+          "normal": {
+            "description": "Todas las consultas son visibles para los administradores y están vinculadas a cada usuario.",
+            "label": "Mostrar con la información del usuario"
+          },
+          "title": "Visibilidad del historial de consultas"
+        },
+        "retention": {
+          "custom": {
+            "invalidError": "Introduce un número entero de días entre 1 y {max}.",
+            "label": "Retención personalizada",
+            "moreTooltip": "Más",
+            "placeholder": "En días",
+            "restoreTooltip": "Restaurar el valor predeterminado"
+          },
+          "description": "Indica cuánto tiempo debe conservar {appName} los chats de tu organización.",
+          "forever": {
+            "label": "Para siempre"
+          },
+          "presets": {
+            "days30": "30 días",
+            "days60": "60 días",
+            "days7": "7 días",
+            "days90": "90 días",
+            "year1": "1 año"
+          },
+          "reduceModal": {
+            "confirmLabel": "Reducir la retención",
+            "message": "Los chats sin actividad durante más de {days, plural, one {# día} other {# días}} se eliminarán de forma permanente. Esta acción no se puede deshacer.",
+            "title": "¿Reducir la retención de chats?"
+          },
+          "title": "Conservar el historial de chats"
+        },
         "userDirectory": {
           "adminsOnly": {
             "description": "Solo los administradores pueden ver la lista completa de usuarios.",
@@ -8644,6 +8677,10 @@
           "placeholder": "Añade un dominio (p. ej., onyx.app)",
           "subDescription": "Los usuarios nuevos solo pueden registrar cuentas con correos de esta lista de dominios.",
           "title": "Dominios de correo permitidos"
+        },
+        "anonymousUsers": {
+          "description": "Permite que cualquiera inicie chats **sin iniciar sesión**. No ven otros chats y no pueden crear agentes ni cambiar la configuración.",
+          "title": "Permitir usuarios anónimos"
         },
         "emailDomains": {
           "description": "Limita el registro de usuarios nuevos a dominios de correo concretos.",
@@ -10138,6 +10175,8 @@
         },
         "title": "Eliminar al usuario",
         "toasts": {
+          "blockedBySkills": "No se puede eliminar este usuario",
+          "openSkills": "Abrir habilidades para transferirlas",
           "success": "Usuario eliminado"
         }
       },
@@ -11775,9 +11814,17 @@
         "loginBadCredentials": "Esta cuenta no puede iniciar sesión. Puede estar desactivada. Contacta al administrador de tu espacio de trabajo.",
         "loginRequired": "Primero debes iniciar sesión con tu proveedor de identidad.",
         "oauthUserAlreadyExists": "Ya existe una cuenta con este correo con otro método de inicio de sesión. Inicia sesión como lo hiciste la primera vez, o pide a tu administrador que vincule este proveedor.",
+        "playgroundActiveTenant": "Un equipo de tu empresa ya está probando Onyx. ¿Unirte a tu equipo o crear un equipo nuevo?",
+        "playgroundAskAdmin": "Pide a tu administrador que te invite.",
+        "playgroundCheckFailed": "No pudimos comprobar tu registro. Inténtalo de nuevo más tarde.",
+        "playgroundEmailUsed": "Ya has usado tu acceso al playground.",
+        "playgroundLimitReached": "Tu empresa ya ha usado su acceso al playground.",
         "serverError": "Tu proveedor de identidad encontró un error. Inténtalo de nuevo.",
         "staleSignIn": "Este enlace de inicio de sesión caducó o ya no es válido. Vuelve a iniciar sesión.",
         "temporarilyUnavailable": "Tu proveedor de identidad no está disponible temporalmente. Inténtalo de nuevo más tarde."
+      },
+      "contactSalesButton": {
+        "label": "Contactar con ventas"
       },
       "credentialsIssue": {
         "description": "Credenciales de acceso incorrectas o caducadas"
@@ -11785,6 +11832,12 @@
       "heading": {
         "description": "Hubo un problema con tu intento de inicio de sesión.",
         "title": "Error de autenticación"
+      },
+      "joinTeamButton": {
+        "label": "Unirme a mi equipo"
+      },
+      "playgroundHeading": {
+        "title": "Onyx Playground"
       },
       "possibleIssues": {
         "title": "Posibles causas:"
@@ -11794,6 +11847,9 @@
       },
       "selfHostedSupportPrompt": {
         "text": "Si el problema continúa, contacta al administrador del sistema para obtener ayuda."
+      },
+      "startNewTeamButton": {
+        "label": "Crear un equipo nuevo"
       },
       "systemDisruptionIssue": {
         "description": "Interrupción temporal del sistema de autenticación"
@@ -12153,6 +12209,10 @@
         },
         "organization": {
           "label": "Organización"
+        },
+        "unpublished": {
+          "label": "Cambios sin publicar",
+          "tooltip": "La organización todavía usa la versión {number}."
         }
       },
       "toggle": {
@@ -12434,6 +12494,7 @@
     },
     "input": {
       "appInputBar": {
+        "subagentsWorking": "Subagentes trabajando",
         "attachFilesButton": {
           "tooltip": "Adjuntar archivos"
         },
@@ -12442,6 +12503,7 @@
         },
         "deepResearchButton": {
           "disabledTooltip": "La investigación profunda está deshabilitada en el modo multimodelo",
+          "incognitoTooltip": "La investigación profunda no está disponible en modo incógnito",
           "label": "Investigación profunda"
         },
         "incognitoNotice": {
@@ -12470,6 +12532,24 @@
         "voiceSetupButton": {
           "ariaLabel": "Configurar voz",
           "tooltip": "La voz no está configurada. Actívala en la configuración de administración."
+        },
+        "pendingMessages": {
+          "keyboardHint": "Enter para enviar · Ctrl o Command + Enter para poner en cola",
+          "multiModelHint": "No se pueden poner mensajes en cola al comparar modelos. Elige un modelo para usar la cola.",
+          "attachmentsHint": "Envía los archivos adjuntos cuando termine esta respuesta.",
+          "chooseResponseHint": "Elige una respuesta antes de poner un mensaje en cola.",
+          "incognitoHint": "Espera a que termine la respuesta en el chat de incógnito.",
+          "sendHint": "Enviar en el siguiente paso de esta respuesta",
+          "interruptHint": "Interrumpir el trabajo actual y enviar este mensaje",
+          "sendLabel": "Enviar",
+          "queueLabel": "En cola",
+          "interruptKeyboardHint": "Enter para interrumpir · Ctrl o Command + Enter para poner en cola",
+          "interruptLabel": "Interrumpir",
+          "waitHint": "Espera a que termine la respuesta.",
+          "ctrlKey": "Ctrl"
+        },
+        "stopSubagentsButton": {
+          "label": "Detener subagentes"
         }
       },
       "baseInputBar": {
@@ -12519,9 +12599,6 @@
         "content": {
           "ariaLabel": "Selector de habilidades"
         },
-        "empty": {
-          "text": "No hay habilidades que coincidan"
-        },
         "mcpServersGroup": {
           "label": "Servidores MCP"
         },
@@ -12560,6 +12637,19 @@
           "tooltip": "Reemplazar esta tarjeta por su texto completo en línea"
         }
       },
+      "richTile": {
+        "mentionTile": {
+          "removeButton": {
+            "ariaLabel": "Quitar {name}"
+          }
+        },
+        "pasteTile": {
+          "ariaLabel": "Texto pegado: {preview}, {meta}",
+          "removeButton": {
+            "ariaLabel": "Quitar texto pegado"
+          }
+        }
+      },
       "plusMenuButton": {
         "trigger": {
           "ariaLabel": "Abrir el menú de añadir",
@@ -12568,16 +12658,26 @@
       },
       "queuedMessageBar": {
         "discardButton": {
-          "tooltip": "Quitar mensaje en cola"
+          "tooltip": "Quitar mensaje en cola",
+          "ariaLabel": "Quitar mensaje en cola: {message}"
         },
         "editHint": {
           "label": "editar ·"
         },
-        "item": {
-          "ariaLabel": "Alternar mensaje en cola"
-        },
         "removeHint": {
           "label": "quitar"
+        },
+        "editButton": {
+          "tooltip": "Editar mensaje en cola",
+          "clearDraftTooltip": "Borra tu borrador para editar un mensaje en cola",
+          "ariaLabel": "Editar mensaje en cola: {message}"
+        },
+        "sendButton": {
+          "tooltip": "Interrumpir el trabajo actual y enviar este mensaje",
+          "ariaLabel": "Enviar ahora: {message}"
+        },
+        "sendHint": {
+          "label": "enviar ahora ·"
         }
       },
       "sharedAppInputBar": {
@@ -12587,6 +12687,17 @@
         "startSessionButton": {
           "label": "Iniciar nueva sesión"
         }
+      },
+      "pendingMessages": {
+        "submitFailed": "No se pudo enviar el mensaje.",
+        "withdrawFailed": "No se pudo eliminar el mensaje pendiente.",
+        "loadFailed": "No se pudieron cargar los mensajes pendientes.",
+        "alreadyAccepted": "Este mensaje ya fue aceptado y ya no está pendiente.",
+        "interruptFailed": "No se pudo enviar este mensaje ahora. Sigue pendiente.",
+        "stopSubagentsFailed": "No se pudieron detener los subagentes."
+      },
+      "pendingToolApproval": {
+        "toast": "Primero aprueba o rechaza las llamadas a herramientas pendientes."
       }
     },
     "mcpApiKey": {
@@ -12692,6 +12803,9 @@
         },
         "toast": "Nuevo chat creado a partir de este mensaje.",
         "toastFilesSkipped": "Nuevo chat creado. {count, plural, one {# archivo adjunto} other {# archivos adjuntos}} no se pudieron volver a adjuntar."
+      },
+      "agentResults": {
+        "received": "Resultados de subagentes recibidos"
       },
       "codeBlock": {
         "copyButton": {
@@ -13052,6 +13166,15 @@
           },
           "working": {
             "label": "Trabajando"
+          },
+          "waitingForApproval": {
+            "label": "Esperando tu aprobación"
+          },
+          "runningCommand": {
+            "label": "Ejecutando comando"
+          },
+          "editingFiles": {
+            "label": "Editando archivos"
           }
         },
         "internalSearch": {
@@ -13181,13 +13304,61 @@
           "researchAgent": "Agente de investigación",
           "thinking": "Pensando",
           "tool": "Herramienta",
-          "webSearch": "Búsqueda web"
+          "webSearch": "Búsqueda web",
+          "terminal": "Terminal",
+          "applyPatch": "Aplicar parche",
+          "editFile": "Editar archivo",
+          "writeFile": "Escribir archivo"
         },
         "webSearch": {
           "searching": {
             "status": "Buscando en la web"
           }
+        },
+        "sandbox": {
+          "exec": {
+            "status": "{phase, select, running {Ejecutando comando} started {Comando iniciado} failed {El comando falló} canceled {Cancelado} done {Comando ejecutado} other {Comando ejecutado}}",
+            "workdir": {
+              "label": "En {workdir}"
+            }
+          },
+          "stdin": {
+            "status": "{kind, select, send {{phase, select, running {Enviando entrada a la sesión {sessionId}} failed {No se pudo enviar la entrada a la sesión {sessionId}} canceled {Cancelado} done {Entrada enviada a la sesión {sessionId}} other {Entrada enviada a la sesión {sessionId}}}} check {{phase, select, running {Revisando la sesión {sessionId}} failed {No se pudo revisar la sesión {sessionId}} canceled {Cancelado} done {Sesión {sessionId} revisada} other {Sesión {sessionId} revisada}}} other {Sesión {sessionId}}}"
+          },
+          "output": {
+            "title": "Salida"
+          },
+          "exitCode": {
+            "label": "Código de salida {exitCode}"
+          },
+          "completion": {
+            "label": "{completion, select, signaled {Detenido por una señal} canceled {Cancelado} deadline_exceeded {Detenido al alcanzar su límite de tiempo} other {Finalizado}}"
+          },
+          "stillRunning": {
+            "label": "Sigue en ejecución (sesión {sessionId})"
+          },
+          "truncated": {
+            "label": "Salida truncada"
+          },
+          "noOutput": {
+            "text": "Sin salida"
+          },
+          "patch": {
+            "edited": {
+              "status": "{count, plural, one {# archivo editado} other {# archivos editados}}"
+            },
+            "failed": {
+              "status": "La edición falló"
+            },
+            "title": "Parche"
+          },
+          "stopped": {
+            "status": "Detenido"
+          }
         }
+      },
+      "toolApproval": {
+        "agentRequest": "{agent} quiere ejecutar {tool}"
       },
       "toolbar": {
         "branchButton": {
@@ -14409,6 +14580,54 @@
         "decision": "Decisión",
         "vision": "Visión"
       }
+    },
+    "payloadView": {
+      "empty": {
+        "label": "Sin contenido."
+      },
+      "showLess": {
+        "button": "Mostrar menos"
+      },
+      "showMore": {
+        "button": "Mostrar más"
+      }
+    },
+    "approvalCard": {
+      "approveChat": {
+        "button": "Aprobar para este chat",
+        "tooltip": "Aprueba ahora y ejecuta esta herramienta sin volver a preguntar durante el resto de este chat"
+      },
+      "approveOnce": {
+        "ariaLabel": "Aprobar esta acción una vez",
+        "button": "Aprobar una vez"
+      },
+      "approveSession": {
+        "button": "Aprobar para la sesión",
+        "tooltip": "Aprobar acciones coincidentes para esta sesión"
+      },
+      "deadline": "Aprobar antes de {time}",
+      "header": {
+        "required": "Aprobación solicitada: {headline}"
+      },
+      "headline": {
+        "multiAction": "{count, plural, one {# acción} other {# acciones}} en {app}",
+        "singleAction": "{action} en {app}"
+      },
+      "reject": {
+        "ariaLabel": "Rechazar esta acción",
+        "button": "Rechazar"
+      },
+      "record": {
+        "approved": "Aprobado: {headline}",
+        "closed": "Ya no espera: {headline}",
+        "disabled": "Desactivado: {headline}",
+        "expired": "Tiempo agotado: {headline}",
+        "rejected": "No aprobado: {headline}",
+        "approvedForChat": "Aprobado para este chat: {headline}",
+        "approvedForSession": "Aprobado para esta sesión: {headline}"
+      },
+      "submitError": "No se pudo enviar tu decisión. Inténtalo de nuevo.",
+      "actionWithDescription": "{action}: {description}"
     }
   },
   "craft": {
@@ -14421,50 +14640,6 @@
       },
       "switch": {
         "ariaLabel": "Cambiar de agente"
-      }
-    },
-    "approvals": {
-      "approveOnce": {
-        "ariaLabel": "Aprobar esta acción una vez",
-        "button": "Aprobar una vez"
-      },
-      "approveSession": {
-        "button": "Aprobar para la sesión",
-        "tooltip": "Aprobar acciones coincidentes para esta sesión"
-      },
-      "details": {
-        "hideAriaLabel": "Ocultar detalles",
-        "showAriaLabel": "Mostrar detalles"
-      },
-      "header": {
-        "required": "Se requiere aprobación: {headline}"
-      },
-      "headline": {
-        "multiAction": "{count, plural, one {# acción} other {# acciones}} en {app}",
-        "singleAction": "{action} en {app}"
-      },
-      "payload": {
-        "empty": {
-          "label": "Sin contenido."
-        },
-        "showLess": {
-          "button": "Mostrar menos"
-        },
-        "showMore": {
-          "button": "Mostrar más"
-        }
-      },
-      "reject": {
-        "ariaLabel": "Rechazar esta acción",
-        "button": "Rechazar"
-      },
-      "status": {
-        "approved": "Aprobado",
-        "rejected": "Rechazado",
-        "expired": "Caducada"
-      },
-      "submit": {
-        "errorFallback": "No se pudo enviar la decisión"
       }
     },
     "apps": {
@@ -14602,7 +14777,7 @@
         "duplicateSkillName": "La app «{appName}» ya tiene una habilidad asociada llamada «{skillName}». Sube una habilidad con otro nombre."
       },
       "mcpPolicy": {
-        "description": "Configura qué puede hacer el agente de Craft con las herramientas de este servidor MCP.",
+        "description": "Elige qué herramientas se ejecutan automáticamente, piden aprobación o están deshabilitadas en el chat y en Craft.",
         "emptyPolicies": "No hay herramientas habilitadas en este servidor. Habilita primero las herramientas en la página de acciones MCP.",
         "saveButton": "Guardar",
         "title": "Editar {name}"
@@ -15799,7 +15974,7 @@
     "actionPolicies": {
       "appTitle": "Ajustes de aprobación de {name}",
       "title": "Ajustes de aprobación",
-      "personalDescription": "Estos ajustes determinan si las acciones se ejecutan automáticamente o requieren aprobación en las conversaciones de Craft y las tareas nuevas; las tareas existentes conservan sus propios ajustes.",
+      "personalDescription": "Estos ajustes determinan si las acciones se ejecutan automáticamente o requieren aprobación en las conversaciones de Craft, las tareas nuevas y las llamadas a herramientas MCP en el chat; las tareas existentes conservan sus propios ajustes.",
       "taskDescription": "Elige los plugins que puede usar esta tarea y qué acciones se ejecutan automáticamente. Los cambios solo afectan a esta tarea.",
       "newTaskDescription": "Activa un plugin para comenzar con tu configuración actual de acciones.",
       "workspace_disabled": "Desactivada para el espacio de trabajo",
@@ -15815,9 +15990,6 @@
       "saveError": "No se pudieron guardar las ajustes de aprobación.",
       "emptyActions": "No hay acciones conocidas. Las acciones desconocidas requieren aprobación.",
       "emptyApps": "No hay aplicaciones disponibles.",
-      "expired": "Se agotó el tiempo para aprobar. La acción no se ejecutó.",
-      "rejected": "Solicitud rechazada. Esta solicitud no se ejecutó.",
-      "deadline": "Aprobar antes de {time}",
       "agentPermissionRequired": "Esta ejecución se detuvo porque una acción requería aprobación. Revisa los permisos y vuelve a ejecutar la tarea.",
       "enableForTask": "Activar para esta tarea",
       "enableAppForTask": "Activar {app} para esta tarea",
@@ -15841,6 +16013,12 @@
       "resetDefaults": "Restablecer todos los valores predeterminados",
       "resetAll": "Restablecer todo a los valores del espacio de trabajo",
       "workspaceDisabledTooltip": "Un administrador desactivó esta acción para el espacio de trabajo."
+    },
+    "skillRuntimeNotice": {
+      "title": "{count, plural, one {# skill no se cargó} other {# skills no se cargaron}}",
+      "description": "Esta sesión no puede usar {names}. Tus skills deben caber en {maxSize} y {maxFiles, number} archivos. Desactiva los skills que no necesites para liberar espacio.",
+      "manage": "Gestionar skills",
+      "dismiss": "Descartar"
     }
   },
   "knowledge": {
@@ -16452,6 +16630,12 @@
       "title": "Chats",
       "toasts": {
         "saveFailed": "No se pudieron guardar las preferencias"
+      },
+      "sendBehavior": {
+        "title": "Comportamiento de Envío Durante el Trabajo",
+        "description": "Elige qué hacen Enter y el botón de envío durante una respuesta. Ctrl/Cmd+Enter siempre pone el mensaje en cola.",
+        "afterStep": "Después del paso actual",
+        "interrupt": "Interrumpir el trabajo actual"
       }
     },
     "connectors": {
@@ -17398,12 +17582,6 @@
         },
         "installation": {
           "title": "Instalación",
-          "available": "Disponible para instalar",
-          "default": "Instalado de forma predeterminada",
-          "required": "Obligatorio",
-          "availableDescription": "Los usuarios pueden instalar o desinstalar en cualquier momento.",
-          "defaultDescription": "Se instala automáticamente. Los usuarios pueden desactivar o desinstalar en cualquier momento.",
-          "requiredDescription": "Se instala automáticamente. Los usuarios no pueden desactivar ni desinstalar.",
           "description": "Elige cómo se instala esta habilidad para quienes tienen acceso."
         },
         "description": "Elige quién puede usar esta habilidad y cómo se instala.",
@@ -17418,7 +17596,28 @@
         },
         "publishWarning": {
           "title": "La publicación no se puede deshacer",
-          "description": "Después de guardar, todos en la organización pueden usar esta habilidad. No podrás volver a hacerla privada. Solo un administrador puede eliminarla."
+          "description": "Después de guardar, todos en la organización pueden usar esta habilidad. No podrás volver a hacerla privada. Solo un administrador puede eliminarla.",
+          "reviewDescription": "La habilidad sigue privada hasta que un administrador apruebe la solicitud. Después de la aprobación, no podrás volver a hacerla privada."
+        },
+        "reviewRequestedToast": {
+          "message": "Tu solicitud de publicación se envió a un administrador para revisión."
+        },
+        "publishOff": {
+          "title": "La publicación está desactivada",
+          "description": "Un administrador desactivó la publicación en la organización. Pide a un administrador que publique esta habilidad."
+        },
+        "sharingOff": {
+          "title": "El uso compartido está desactivado",
+          "description": "Un administrador desactivó el uso compartido con personas y grupos. Pide a un administrador de skills que comparta este skill."
+        },
+        "groupAccess": {
+          "title": "Acceso de grupos",
+          "description": "De forma predeterminada, cada grupo usa la configuración de la organización. Una configuración de grupo la reemplaza para los miembros del grupo, también cuando es más estricta.",
+          "add": "Agregar un grupo",
+          "select": "Configuración para {name}",
+          "remove": "Quitar {name}",
+          "shared": "Compartido con este grupo",
+          "settingOnly": "Solo configuración del grupo"
         }
       },
       "placeholders": {
@@ -17426,7 +17625,54 @@
       },
       "tabs": {
         "details": "Detalles",
-        "sharing": "Compartir"
+        "sharing": "Compartir",
+        "versions": "Versiones"
+      },
+      "versions": {
+        "tableLabel": "Versiones de la habilidad",
+        "columns": {
+          "version": "Versión",
+          "madeBy": "Creada por",
+          "date": "Fecha"
+        },
+        "versionLabel": "Versión {number}",
+        "currentBadge": "Actual",
+        "unknownAuthor": "Desconocido",
+        "previewRow": {
+          "ariaLabel": "Vista previa de la versión {number}"
+        },
+        "restore": {
+          "label": "Restaurar",
+          "ariaLabel": "Restaurar la versión {number}",
+          "successToast": "Se restauró la versión {number} como versión {newNumber}.",
+          "unchangedToast": "La versión {number} tiene los mismos archivos que la versión actual.",
+          "failedToast": "No se pudo restaurar esta versión.",
+          "unsavedChanges": {
+            "title": "Guarda primero tus cambios",
+            "description": "Guarda o descarta los cambios del editor antes de restaurar una versión."
+          }
+        },
+        "loadError": {
+          "title": "No se pudieron cargar las versiones",
+          "description": "Inténtalo de nuevo más tarde."
+        },
+        "preview": {
+          "back": "Todas las versiones",
+          "loadError": {
+            "title": "No se pudo cargar esta versión"
+          }
+        },
+        "status": {
+          "pending": "Revisión pendiente",
+          "published": "Publicada"
+        },
+        "publishUpdate": {
+          "label": "Publicar actualización",
+          "successToast": "Se publicó la versión {number} para la organización.",
+          "failedToast": "No se pudo publicar esta actualización.",
+          "sentForReviewToast": "La versión {number} se envió a un administrador para revisión.",
+          "offNotice": "La publicación está desactivada. Pide a un administrador que publique esta actualización."
+        }
       }
     },
     "page": {
@@ -17456,7 +17702,8 @@
       "empty": {
         "noMatches": {
           "description": "Prueba con otra búsqueda.",
-          "title": "No hay habilidades coincidentes"
+          "title": "No hay habilidades coincidentes",
+          "groupDescription": "Ningún skill de este grupo coincide. Prueba otro grupo u otra búsqueda."
         },
         "noSkills": {
           "title": "Aún no hay habilidades personalizadas",
@@ -17585,6 +17832,74 @@
       "publishWarning": {
         "title": "La publicación no se puede deshacer",
         "description": "Después de aplicar, todos en la organización pueden usar las habilidades seleccionadas. Las habilidades publicadas no se pueden volver a hacer privadas. Solo un administrador puede eliminarlas."
+      }
+    },
+    "reviewRequests": {
+      "title": "Solicitudes de publicación",
+      "description": "Aprueba o rechaza solicitudes para publicar habilidades en la organización.",
+      "columns": {
+        "skill": "Habilidad",
+        "version": "Versión",
+        "author": "Autor",
+        "saved": "Guardada"
+      },
+      "unnamedSkill": "Habilidad sin nombre",
+      "review": {
+        "label": "Revisar",
+        "ariaLabel": "Revisar {name}"
+      },
+      "approve": {
+        "label": "Aprobar"
+      },
+      "deny": {
+        "label": "Rechazar"
+      },
+      "approvedToast": "Se publicó la versión {number} de {name}.",
+      "deniedToast": "Se rechazó la versión {number} de {name}.",
+      "failedToast": "No se pudo actualizar esta solicitud.",
+      "version": {
+        "firstPublish": "v{number} · Primera publicación",
+        "update": "v{number} · Actualización de v{published}"
+      }
+    },
+    "installationPolicy": {
+      "REQUIRED": {
+        "label": "Obligatorio",
+        "description": "Instalado y siempre activo. Los miembros no pueden desactivarlo."
+      },
+      "DEFAULT": {
+        "label": "Instalado de forma predeterminada",
+        "description": "Instalado para cada miembro. Los miembros pueden desactivarlo."
+      },
+      "AVAILABLE": {
+        "label": "Disponible para instalar",
+        "description": "Los miembros lo encuentran y lo activan si lo quieren."
+      },
+      "NOT_AVAILABLE": {
+        "label": "No disponible",
+        "description": "Oculto. Los miembros no pueden encontrarlo ni activarlo."
+      },
+      "inherit": {
+        "label": "{scope, select, group {Configuración de la organización} other {Acceso predeterminado}}",
+        "labelWithPolicy": "{scope, select, group {Configuración de la organización ({policy})} other {Acceso predeterminado ({policy})}}",
+        "description": "{scope, select, group {Sin configuración de grupo. El grupo usa la configuración de la organización.} other {Sin configuración propia. El skill usa el acceso predeterminado, también después de que un administrador lo cambie.}}"
+      }
+    },
+    "groups": {
+      "filter": {
+        "placeholder": "Filtrar por grupo",
+        "all": "Todos los grupos"
+      },
+      "card": "Grupos: {groups}",
+      "entry": "{name}: {policy}"
+    },
+    "limit": {
+      "refused": "Este cambio te lleva por encima del límite de skills de {maxSize} o {maxFiles, number} archivos. Desactiva los skills que no uses y vuelve a intentarlo.",
+      "banner": {
+        "title": "{count, plural, one {# usuario supera el límite de skills} other {# usuarios superan el límite de skills}}",
+        "description": "La configuración de grupos y los elementos compartidos pueden llevar a un usuario por encima de {maxSize} o {maxFiles, number} archivos de habilidades. Es posible que algunas de sus habilidades no se carguen. Cambie la configuración de los grupos o pida a los usuarios que desactiven habilidades.",
+        "user": "{email}: {size}, {files, plural, one {# archivo} other {# archivos}}, {notLoaded, plural, one {# skill no se cargó} other {# skills no se cargaron}}",
+        "more": "Y {count, number} más."
       }
     }
   },

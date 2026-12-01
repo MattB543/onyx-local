@@ -6,16 +6,12 @@ import {
   forkChatSession,
   getAvailableContextTokens,
   nameChatSession,
-  patchMessageToBeLatest,
   setPreferredResponse,
   updateLlmOverrideForChatSession,
 } from "@/app/app/services/lib";
-import { getConfiguredSources } from "@/lib/connectors/utils";
-import { type SourceMetadata } from "@/lib/connectors/types/source";
 import {
   applyPreferredResponse,
   chooseImplicitPreferred,
-  getErrorTurnFallbackReply,
   getMostVisibleResponseId,
   getUnresolvedMultiModelTurn,
 } from "@/app/app/message/multiModel";
@@ -28,10 +24,8 @@ import { StreamStopInfo } from "@/lib/search/types";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Route } from "next";
 import {
-  getLastSuccessfulMessageId,
   getLatestMessageChain,
   MessageTreeState,
-  setMessageAsLatest,
   upsertMessages,
   SYSTEM_NODE_ID,
   buildImmediateMessages,
@@ -46,6 +40,7 @@ import {
   BackendMessage,
   ChatFileType,
   CitationMap,
+  ChatStream,
   FileChatDisplay,
   FileDescriptor,
   Message,
@@ -73,12 +68,7 @@ import {
   enqueueBranchSelection,
 } from "@/app/app/services/branchSelection";
 import { getUnfinishedModelIndices } from "@/app/app/services/streamEnd";
-import {
-  agentDeclaresOwnSources,
-  buildFilters,
-  effectiveAvailableSourcesFor,
-  selectedSourcesFrom,
-} from "@/lib/searchFilters/utils";
+import { useChatSearchFiltersRequest } from "@/lib/searchFilters/hooks";
 import { toast } from "@opal/layouts";
 import {
   isStillOnLocation,
@@ -90,6 +80,7 @@ import { getExtensionContext } from "@/lib/extension/utils";
 import useChatSessions from "@/hooks/useChatSessions";
 import { usePinnedAgents } from "@/lib/agents/hooks";
 import {
+  SessionError,
   useChatSessionStore,
   useCurrentMessageTree,
   useCurrentMessageHistory,
@@ -106,17 +97,25 @@ import { ProjectFile, useProjectsContext } from "@/lib/projects/providers";
 import { useActiveProject } from "@/lib/projects/hooks";
 import { useIncognito } from "@/providers/IncognitoProvider";
 import { projectFilesToFileDescriptors } from "@/lib/projects/utils";
-import { useAvailableSources } from "@/lib/connectors/hooks";
-import { settleChatSession } from "@/lib/chat/settleChatSession";
+import {
+  claimStreamReader,
+  releaseStreamReader,
+  writesAnswer,
+  settleChatSession,
+} from "@/lib/chat/settleChatSession";
+import type { ComposedMessage, UnsentMessage } from "@/lib/chat/types";
 import {
   stopChatSession,
   STOP_BEFORE_DISPATCH,
 } from "@/lib/chat/stopChatSession";
+import { useShowPendingApproval } from "@/lib/chat/hooks";
 
 const SYSTEM_MESSAGE_ID = -3;
 
-export interface OnSubmitProps {
-  message: string;
+// `mentions` is what the question tagged. An edit sends the recorded mentions
+// its new text still has; a resend or regeneration sends the question's
+// recorded mentions.
+export interface OnSubmitProps extends ComposedMessage {
   //from chat input bar
   currentMessageFiles: ProjectFile[];
   // from the chat bar???
@@ -151,8 +150,8 @@ interface UseChatControllerProps {
   selectedDocuments: OnyxDocument[];
   searchParams: URLSearchParams;
   resetInputBar: () => void;
-  /** Puts a message and its files back after a send fails before it starts. */
-  restoreInputBar: (message: string, files: ProjectFile[]) => void;
+  /** Puts a question back after a send fails before it starts. */
+  restoreInputBar: (unsent: UnsentMessage) => void;
 }
 
 // Maps a branch's prefill attachments to the ProjectFile rows the input bar
@@ -214,24 +213,10 @@ export default function useChatController({
 }: UseChatControllerProps) {
   const t = useTranslations("chat.messages");
   const tApp = useTranslations("chat.app");
-  // The chat's search filters ride the tool configuration, resolved against
-  // the sources the active agent can reach. An explicit selection resolves
-  // only against a complete roster — `settled` allows stale data (a failed
-  // revalidation must not drop a restriction) but never a partial first
-  // load, which would narrow the send wrongly. An agent declaring its own
-  // knowledge_sources carries its complete roster and never waits.
-  const { availableSources, settled: sourcesSettled } = useAvailableSources();
-  const selectedSearchSources = useMemo<SourceMetadata[] | null>(
-    () =>
-      activeAgent && (sourcesSettled || agentDeclaresOwnSources(activeAgent))
-        ? selectedSourcesFrom(
-            toolConfiguration.filters,
-            getConfiguredSources(
-              effectiveAvailableSourcesFor(activeAgent, availableSources)
-            )
-          )
-        : null,
-    [activeAgent, sourcesSettled, availableSources, toolConfiguration.filters]
+  // The chat's search filters ride the tool configuration.
+  const searchFilters = useChatSearchFiltersRequest(
+    activeAgent,
+    toolConfiguration.filters
   );
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -256,9 +241,6 @@ export default function useChatController({
   // Store actions - these don't cause re-renders
   const updateChatStateAction = useChatSessionStore(
     (state) => state.updateChatState
-  );
-  const setLatestMessageRenderComplete = useChatSessionStore(
-    (state) => state.setLatestMessageRenderComplete
   );
   const updateRegenerationStateAction = useChatSessionStore(
     (state) => state.updateRegenerationState
@@ -298,6 +280,7 @@ export default function useChatController({
   const currentMessageTree = useCurrentMessageTree();
   const currentMessageHistory = useCurrentMessageHistory();
   const tReadiness = useTranslations("chat.readiness");
+  const showPendingApproval = useShowPendingApproval();
 
   const navigatingAway = useRef(false);
 
@@ -451,6 +434,7 @@ export default function useChatController({
       message,
       currentMessageFiles,
       deepResearch,
+      mentions,
       messageIdToResend,
       queryOverride,
       isSeededChat,
@@ -469,9 +453,6 @@ export default function useChatController({
       const submissionSessionId = getCurrentSessionId();
       if (submissionSessionId) {
         submissionStore.setAbortController(submissionSessionId, controller);
-        submissionStore.updateSessionData(submissionSessionId, {
-          queuedMessagesPaused: false,
-        });
       }
       // Read at submit time so no caller can capture a stale value.
       const incognito = incognitoEnabledRef.current ?? false;
@@ -498,76 +479,9 @@ export default function useChatController({
       setUncaughtError(frozenSessionId, null);
       setLoadingError(frozenSessionId, null);
 
-      // Check if the last message was an error and remove it before proceeding with a new message
-      // Ensure this isn't a regeneration or resend, as those operations should preserve the history leading up to the point of regeneration/resend.
       let currentMessageTreeLocal =
         currentMessageTree || new Map<number, Message>();
-      let currentHistory = getLatestMessageChain(currentMessageTreeLocal);
-      let lastMessage = currentHistory[currentHistory.length - 1];
-
-      // A chain-tip error from a failed panel or a failed retry leaves the
-      // turn's earlier usable replies. Keep the turn (the user message is
-      // saved and owns them) so the send below continues through one.
-      const errorTurnUserMsg =
-        lastMessage?.type === "error" && lastMessage.parentNodeId != null
-          ? currentMessageTreeLocal.get(lastMessage.parentNodeId)
-          : undefined;
-      const errorTurnFallback = errorTurnUserMsg
-        ? getErrorTurnFallbackReply(errorTurnUserMsg, currentMessageTreeLocal)
-        : null;
-
-      if (
-        lastMessage &&
-        lastMessage.type === "error" &&
-        !messageIdToResend &&
-        !regenerationRequest &&
-        !errorTurnFallback
-      ) {
-        const newMessageTree = new Map(currentMessageTreeLocal);
-        const parentNodeId = lastMessage.parentNodeId;
-
-        // Remove the error message itself
-        newMessageTree.delete(lastMessage.nodeId);
-
-        // Remove the parent message + update the parent of the parent to no longer
-        // link to the parent
-        if (parentNodeId !== null && parentNodeId !== undefined) {
-          const parentOfError = newMessageTree.get(parentNodeId);
-          if (parentOfError) {
-            const grandparentNodeId = parentOfError.parentNodeId;
-            if (grandparentNodeId !== null && grandparentNodeId !== undefined) {
-              const grandparent = newMessageTree.get(grandparentNodeId);
-              if (grandparent) {
-                // Update grandparent to no longer link to parent
-                const updatedGrandparent = {
-                  ...grandparent,
-                  childrenNodeIds: (grandparent.childrenNodeIds || []).filter(
-                    (id: number) => id !== parentNodeId
-                  ),
-                  latestChildNodeId:
-                    grandparent.latestChildNodeId === parentNodeId
-                      ? null
-                      : grandparent.latestChildNodeId,
-                };
-                newMessageTree.set(grandparentNodeId, updatedGrandparent);
-              }
-            }
-            // Remove the parent message
-            newMessageTree.delete(parentNodeId);
-          }
-        }
-        // Update the state immediately so subsequent logic uses the cleaned map
-        updateSessionMessageTree(frozenSessionId, newMessageTree);
-        console.log(
-          "Removed previous error message ID:",
-          lastMessage.messageId
-        );
-
-        // update state for the new world (with the error message removed)
-        currentHistory = getLatestMessageChain(newMessageTree);
-        currentMessageTreeLocal = newMessageTree;
-        lastMessage = currentHistory[currentHistory.length - 1];
-      }
+      const currentHistory = getLatestMessageChain(currentMessageTreeLocal);
 
       // Auto-pin the agent to sidebar when sending a message if not already pinned
       if (activeAgent) {
@@ -625,7 +539,11 @@ export default function useChatController({
               scroll: false,
             });
           }
-          restoreInputBar(message, currentMessageFiles);
+          restoreInputBar({
+            message,
+            mentions,
+            files: currentMessageFiles,
+          });
           return;
         }
 
@@ -753,9 +671,7 @@ export default function useChatController({
       );
 
       updateChatStateAction(frozenSessionId, "loading");
-      setLatestMessageRenderComplete(frozenSessionId, false);
 
-      // find the parent
       const currMessageHistory =
         messageToResendIndex !== null
           ? currentHistory.slice(0, messageToResendIndex)
@@ -763,9 +679,7 @@ export default function useChatController({
 
       // Sending into an unresolved multi-model turn must not block: assume a
       // preference, persist it, and continue the chain from it. An explicit
-      // pick already set preferredResponseId, making this a no-op, unless the
-      // chain ends in an error: then the pick is persisted again to move the
-      // chain back from the error.
+      // pick already set preferredResponseId, making this a no-op.
       let implicitPreference: {
         message: Message;
         persist: Promise<Response | null>;
@@ -813,8 +727,7 @@ export default function useChatController({
                 return;
               }
               // Clear only the preference so the retry re-runs the PUT. The
-              // chain tip stays on the assumed response, keeping the failed
-              // follow-up reachable in the rendered chat.
+              // chain tip stays on the assumed response.
               const reverted = applyPreferredResponse(
                 currentMessageTreeLocal,
                 originalUserMessage.nodeId,
@@ -837,36 +750,15 @@ export default function useChatController({
         }
       }
 
-      // Any other chain-tip error with a usable sibling is a failed retry of
-      // a single-model turn. Continue from the earlier answer, as above for a
-      // multi-model turn. The error stays one pager step away.
-      // The send below waits for the switch.
-      let errorTurnSwitch: Message | null = null;
-      if (
-        !implicitPreference &&
-        !regenerationRequest &&
-        !messageToResend &&
-        lastMessage?.type === "error" &&
-        errorTurnFallback?.messageId != null
-      ) {
-        const fallbackMessageId = errorTurnFallback.messageId;
-        currentMessageTreeLocal = setMessageAsLatest(
-          currentMessageTreeLocal,
-          errorTurnFallback.nodeId
-        );
-        void enqueueBranchSelection(frozenSessionId, () =>
-          patchMessageToBeLatest(fallbackMessageId)
-        );
-        errorTurnSwitch = errorTurnFallback;
-      }
-
+      // A failed turn the server saved stays in the conversation, so the next
+      // message continues after it. A turn the server rejected before saving
+      // has no row to continue from.
       let parentMessage =
         messageToResendParent ||
         implicitPreference?.message ||
-        errorTurnSwitch ||
-        (currMessageHistory.length > 0
-          ? currMessageHistory[currMessageHistory.length - 1]
-          : null) ||
+        currMessageHistory.findLast(
+          (message) => message.messageId !== undefined
+        ) ||
         (currentMessageTreeLocal.size === 1
           ? Array.from(currentMessageTreeLocal.values())[0]
           : null);
@@ -911,7 +803,8 @@ export default function useChatController({
           effectiveFileDescriptors,
           messageToResend
         );
-        initialUserNode = result.initialUserNode;
+        // The chips show at once; the server's record replaces them.
+        initialUserNode = { ...result.initialUserNode, mentions };
         initialAgentNode = result.initialAgentNode;
 
         // In multi-model mode, create N assistant placeholder nodes (one per model).
@@ -948,22 +841,54 @@ export default function useChatController({
         chatSessionId: frozenSessionId,
       });
       resetInputBar();
-      const discardUnsentTurn = () => {
+      // The server saved nothing for this turn: drop its nodes, restore the
+      // links of the node they hung from, and give the text back for a retry.
+      // Other live changes, such as a preference pick, stay.
+      const restoreTreeBeforeSend = () => {
         const store = useChatSessionStore.getState();
-        if (
-          controller.signal.reason !== STOP_BEFORE_DISPATCH ||
-          store.sessions.get(frozenSessionId)?.abortController !== controller
-        )
-          return;
-        // No request reached the server; restore the branch before its placeholders.
-        currentMessageTreeLocal = historyBeforeSend;
-        store.updateSessionMessageTree(frozenSessionId, historyBeforeSend);
+        const live =
+          store.sessions.get(frozenSessionId)?.messageTree ??
+          currentMessageTreeLocal;
+        const restored = new Map(
+          [...live].filter(([nodeId]) => historyBeforeSend.has(nodeId))
+        );
+        const anchorNodeId = regenerationRequest
+          ? initialUserNode.nodeId
+          : initialUserNode.parentNodeId;
+        const anchorBefore =
+          anchorNodeId == null
+            ? undefined
+            : historyBeforeSend.get(anchorNodeId);
+        const anchorLive =
+          anchorNodeId == null ? undefined : restored.get(anchorNodeId);
+        if (anchorBefore && anchorLive) {
+          restored.set(anchorBefore.nodeId, {
+            ...anchorLive,
+            childrenNodeIds: anchorBefore.childrenNodeIds,
+            latestChildNodeId: anchorBefore.latestChildNodeId,
+          });
+        }
+        currentMessageTreeLocal = restored;
+        store.updateSessionMessageTree(frozenSessionId, restored);
         if (
           store.currentSessionId === frozenSessionId &&
           !regenerationRequest
         ) {
-          restoreInputBar(message, currentMessageFiles);
+          restoreInputBar({
+            message,
+            mentions,
+            files: currentMessageFiles,
+          });
         }
+      };
+      const discardUnsentTurn = () => {
+        if (
+          controller.signal.reason !== STOP_BEFORE_DISPATCH ||
+          useChatSessionStore.getState().sessions.get(frozenSessionId)
+            ?.abortController !== controller
+        )
+          return;
+        restoreTreeBeforeSend();
       };
       controller.signal.addEventListener("abort", discardUnsentTurn, {
         once: true,
@@ -994,6 +919,8 @@ export default function useChatController({
 
       let newUserMessageId: number | null = null;
       let newAgentMessageId: number | null = null;
+      // What the saved question mentioned, as the server recorded it.
+      let recordedMentions = initialUserNode.mentions;
 
       // Multi-model per-model state (indexed by model_index from backend)
       const numModels = selectedModels?.length ?? 0;
@@ -1089,22 +1016,18 @@ export default function useChatController({
         });
         erroredModelIndices.add(idx);
         dirtyModelIndices.delete(idx);
-        currentMessageTreeLocal = upsertToCompleteMessageTree({
-          messages: [
-            {
-              ...buildAssistantNodeUpdate(idx),
-              errorMessage: streamingError.error,
-              type: "error",
-              stackTrace: streamingError.stack_trace || null,
-              errorCode: streamingError.error_code || null,
-              isRetryable: streamingError.is_retryable ?? true,
-              errorDetails: streamingError.details || null,
-              is_generating: false,
-            },
-          ],
-          completeMessageTreeOverride: currentMessageTreeLocal,
-          chatSessionId: frozenSessionId,
-        });
+        writeAnswers([
+          {
+            ...buildAssistantNodeUpdate(idx),
+            errorMessage: streamingError.error,
+            type: "error",
+            stackTrace: streamingError.stack_trace || null,
+            errorCode: streamingError.error_code || null,
+            isRetryable: streamingError.is_retryable ?? true,
+            errorDetails: streamingError.details || null,
+            is_generating: false,
+          },
+        ]);
       }
 
       /** Flush accumulated packet state into the tree as one Zustand
@@ -1136,6 +1059,7 @@ export default function useChatController({
               ...currentUserNode,
               messageId: newUserMessageId ?? undefined,
               files: files,
+              mentions: recordedMentions,
             };
             messagesToUpsert = [updatedUserNode, ...dirtyNodes];
           } else {
@@ -1158,6 +1082,7 @@ export default function useChatController({
               ...liveUserNode,
               messageId: newUserMessageId ?? liveUserNode.messageId,
               files: regenerationRequest ? liveUserNode.files : files,
+              mentions: recordedMentions,
             },
             {
               ...initialAgentNode,
@@ -1193,10 +1118,24 @@ export default function useChatController({
           ];
         }
 
+        writeAnswers(messagesToUpsert);
+      }
+
+      /** Merges the send's updates into the chat's current tree. An answer
+       *  that a newer stream writes, such as its continuation, keeps its
+       *  rows, and rows that others added stay. */
+      function writeAnswers(messages: Message[]) {
+        const streamId = claimedStream?.stream_id ?? null;
         currentMessageTreeLocal = upsertToCompleteMessageTree({
-          messages: messagesToUpsert,
-          completeMessageTreeOverride: currentMessageTreeLocal,
-          chatSessionId: frozenSessionId!,
+          messages: messages.filter(
+            (message) =>
+              message.type === "user" ||
+              writesAnswer(streamId, message.messageId)
+          ),
+          completeMessageTreeOverride:
+            useChatSessionStore.getState().sessions.get(frozenSessionId)
+              ?.messageTree ?? currentMessageTreeLocal,
+          chatSessionId: frozenSessionId,
         });
       }
 
@@ -1221,12 +1160,17 @@ export default function useChatController({
       }
 
       let streamSucceeded = false;
-      let streamCutShort = false;
       let saveFailed = false;
+      let stack: CurrentMessageFIFO | null = null;
+      let rejectedSendError: SessionError | null = null;
       let resolveReaderFinished: () => void = () => {};
       const readerFinished = new Promise<void>((resolve) => {
         resolveReaderFinished = resolve;
       });
+      // The send reads its own stream, so a decision that names it as the
+      // continuation does not start a second reader.
+      let claimedStream: ChatStream | null = null;
+      let readerDone = false;
 
       try {
         // Selection-time override writes are best-effort. Await confirmation
@@ -1253,16 +1197,13 @@ export default function useChatController({
         // lands before the send, so none can move the mainline off it.
         await branchSelectionsSettled(currChatSessionId);
 
-        const lastSuccessfulMessageId = getLastSuccessfulMessageId(
-          currentMessageTreeLocal
-        );
-
         const effectivePreferredToolId = deepResearch
           ? null
           : effectiveChatPreferredToolId({
               requestedToolId: toolConfiguration.preferredToolId,
               agent: activeAgent,
               plugins: memberPlugins ?? [],
+              incognito,
             });
 
         // Determine origin for telemetry tracking (also used for frontend PostHog tracking below)
@@ -1271,39 +1212,37 @@ export default function useChatController({
         const messageOrigin = isExtension ? "chrome_extension" : "webapp";
 
         if (controller.signal.aborted || !ownsStream()) return;
-        const stack = new CurrentMessageFIFO();
+        stack = new CurrentMessageFIFO();
         useChatSessionStore.getState().updateSessionData(frozenSessionId, {
           sendAcknowledged: stack.acknowledged,
           readerFinished,
         });
+        stack.acknowledged.then(
+          (stream) => {
+            if (stream && !readerDone && claimStreamReader(stream))
+              claimedStream = stream;
+          },
+          () => {}
+        );
         updateCurrentMessageFIFO(stack, {
           signal: controller.signal,
           message: currMessage,
           fileDescriptors: effectiveFileDescriptors,
           indexForLaterFileIds,
+          mentions,
           parentMessageId: (() => {
             // The parent the tree above placed the new message under. A
             // regeneration names its user message instead.
             const parentId =
-              regenerationRequest?.parentMessage.messageId ||
-              messageToResendParent?.messageId ||
-              (parentMessage?.type !== "error"
-                ? parentMessage?.messageId
-                : undefined) ||
-              lastSuccessfulMessageId;
+              regenerationRequest?.parentMessage.messageId ??
+              parentMessage?.messageId ??
+              null;
             // Don't send SYSTEM_MESSAGE_ID (-3) as parent, use null instead
             // The backend expects null for "the first message in the chat"
             return parentId === SYSTEM_MESSAGE_ID ? null : parentId;
           })(),
           chatSessionId: currChatSessionId,
-          filters: buildFilters(
-            selectedSearchSources,
-            toolConfiguration.filters.documentSets,
-            toolConfiguration.filters.timeRange
-              ? { from: toolConfiguration.filters.timeRange.from }
-              : null,
-            toolConfiguration.filters.tags
-          ),
+          filters: searchFilters,
           modelProvider: isMultiModel
             ? undefined
             : modelOverride?.name || llmManager.currentLlm.name || undefined,
@@ -1403,6 +1342,9 @@ export default function useChatController({
             if ((packet as MessageResponseIDInfo).user_message_id) {
               newUserMessageId = (packet as MessageResponseIDInfo)
                 .user_message_id;
+              // SAFETY: only ID info lines carry user_message_id.
+              recordedMentions =
+                (packet as MessageResponseIDInfo).mentions ?? recordedMentions;
               userNodeDirty = true;
 
               // Track extension queries in PostHog (reuses isExtension/extensionContext from above)
@@ -1624,102 +1566,104 @@ export default function useChatController({
         // could get stranded in local state.
         flushPendingUpdates();
 
-        // Surface FIFO errors (e.g. 429 before any packets arrive) so the
-        // catch block replaces the thinking placeholder with an error message.
-        if (stack.error) {
-          throw new Error(stack.error);
+        if (stack.approvalPending) {
+          restoreTreeBeforeSend();
+          showPendingApproval();
+        } else {
+          // Surface FIFO errors (e.g. 429 before any packets arrive) so the
+          // catch block replaces the thinking placeholder with an error message.
+          if (stack.error) {
+            throw new Error(stack.error);
+          }
+          streamSucceeded = true;
         }
-        // Fork: a stream can close cleanly but early (e.g. a proxy cut the
-        // connection), leaving a model with neither a STOP nor an error of
-        // its own. The server still finishes and saves the turn, so settle
-        // below waits for it and loads the saved result instead of leaving
-        // the cut-off text on screen.
-        streamCutShort =
-          getUnfinishedModelIndices(
-            isMultiModel ? packetsPerModel : [packets],
-            erroredModelIndices
-          ).length > 0;
-        streamSucceeded = true;
       } catch (e: any) {
         if (controller.signal.aborted || !ownsStream()) return;
         console.log("Error:", e);
         const errorMsg = e.message;
-        for (const output of isMultiModel
-          ? packetsPerModel.filter(
-              (_, index) => !erroredModelIndices.has(index)
-            )
-          : [packets]) {
-          if (!output.some((packet) => packet.obj.type === "stop")) {
-            output.push({
-              placement: { turn_index: 0, tab_index: 0 },
-              obj: { type: "stop" },
-            });
-          }
-        }
-        // Keep the user node as the tree has it. A rebuild would drop its
-        // saved id (Resubmit needs it to find the message and its files),
-        // its files and its other replies. The id may still be unflushed.
-        const existingUserNode = currentMessageTreeLocal.get(
-          initialUserNode.nodeId
-        );
-        const userErrorNode: Message = existingUserNode
-          ? {
-              ...existingUserNode,
-              messageId: newUserMessageId ?? existingUserNode.messageId,
+        // Null: the server answered without admitting the turn.
+        const admission = stack
+          ? await stack.acknowledged.catch(() => undefined)
+          : null;
+        if (controller.signal.aborted || !ownsStream()) return;
+        if (admission === null) {
+          restoreTreeBeforeSend();
+          rejectedSendError = {
+            error: errorMsg,
+            errorCode: errorCode ?? undefined,
+            isRetryable,
+            details: errorDetails ?? undefined,
+            stackTrace,
+          };
+        } else {
+          // Without a server error, the server can still run the turn.
+          const lostOutputs = new Set<Packet[]>();
+          for (const output of isMultiModel
+            ? packetsPerModel.filter(
+                (_, index) => !erroredModelIndices.has(index)
+              )
+            : [packets]) {
+            if (!output.some((packet) => packet.obj.type === "stop")) {
+              output.push({
+                placement: { turn_index: 0, tab_index: 0 },
+                obj: { type: "stop" },
+              });
+              if (error === null) lostOutputs.add(output);
             }
-          : {
-              nodeId: initialUserNode.nodeId,
-              messageId: newUserMessageId ?? undefined,
-              message: currMessage,
-              type: "user",
-              files: effectiveFileDescriptors,
-              toolCall: null,
-              parentNodeId: parentMessage?.nodeId || SYSTEM_NODE_ID,
-              packets: [],
-              packetCount: 0,
-            };
+          }
+          // Keep the live question node: a regenerated question keeps its
+          // other answers, and a new one gets its saved ID.
+          const liveUserNode =
+            currentMessageTreeLocal.get(initialUserNode.nodeId) ??
+            initialUserNode;
+          const userErrorNode: Message = {
+            ...liveUserNode,
+            messageId: newUserMessageId ?? liveUserNode.messageId,
+            mentions: recordedMentions,
+          };
 
-        // In multi-model mode, mark non-errored assistant nodes as errors.
-        // Skip models that already have their own per-model error state.
-        // In single-model mode, mark the one agent node.
-        const errorAssistantNodes: Message[] = isMultiModel
-          ? buildNonErroredNodes({
-              errorMessage: errorMsg,
-              type: "error" as const,
-              stackTrace,
-              errorCode,
-              isRetryable,
-              errorDetails,
-              is_generating: false,
-            })
-          : [
-              {
-                ...(currentMessageTreeLocal.get(initialAgentNode.nodeId) ??
-                  initialAgentNode),
-                messageId: newAgentMessageId ?? undefined,
-                message: answer,
+          // In multi-model mode, mark non-errored assistant nodes as errors.
+          // Skip models that already have their own per-model error state.
+          // In single-model mode, mark the one agent node.
+          const errorAssistantNodes: Message[] = isMultiModel
+            ? buildNonErroredNodes({
                 errorMessage: errorMsg,
                 type: "error" as const,
-                files: aiMessageImages || [],
-                documents,
-                citations,
-                toolCall,
-                parentNodeId: initialUserNode.nodeId,
+                stackTrace,
+                errorCode,
+                isRetryable,
+                errorDetails,
                 is_generating: false,
-                packets,
-                packetCount: packets.length,
-                stackTrace: stackTrace,
-                errorCode: errorCode,
-                isRetryable: isRetryable,
-                errorDetails: errorDetails,
-              },
-            ];
+              }).map((node) => ({
+                ...node,
+                streamLost: lostOutputs.has(node.packets),
+              }))
+            : [
+                {
+                  ...(currentMessageTreeLocal.get(initialAgentNode.nodeId) ??
+                    initialAgentNode),
+                  messageId: newAgentMessageId ?? undefined,
+                  message: answer,
+                  errorMessage: errorMsg,
+                  type: "error" as const,
+                  files: aiMessageImages || [],
+                  documents,
+                  citations,
+                  toolCall,
+                  parentNodeId: initialUserNode.nodeId,
+                  is_generating: false,
+                  packets,
+                  packetCount: packets.length,
+                  streamLost: lostOutputs.has(packets),
+                  stackTrace: stackTrace,
+                  errorCode: errorCode,
+                  isRetryable: isRetryable,
+                  errorDetails: errorDetails,
+                },
+              ];
 
-        currentMessageTreeLocal = upsertToCompleteMessageTree({
-          messages: [userErrorNode, ...errorAssistantNodes],
-          completeMessageTreeOverride: currentMessageTreeLocal,
-          chatSessionId: frozenSessionId,
-        });
+          writeAnswers([userErrorNode, ...errorAssistantNodes]);
+        }
       } finally {
         try {
           // Finish every successful panel before Stop can release the input.
@@ -1728,29 +1672,16 @@ export default function useChatController({
             initialAssistantNodes.length > 0 &&
             streamSucceeded
           ) {
-            upsertToCompleteMessageTree({
-              messages: buildNonErroredNodes({ is_generating: false }),
-              completeMessageTreeOverride: currentMessageTreeLocal,
-              chatSessionId: frozenSessionId,
-            });
+            writeAnswers(buildNonErroredNodes({ is_generating: false }));
           }
         } finally {
           controller.signal.removeEventListener("abort", discardUnsentTurn);
+          readerDone = true;
+          if (claimedStream !== null) releaseStreamReader(claimedStream);
           resolveReaderFinished();
         }
       }
 
-      // When every multi-model panel ended as an error, nothing else tells
-      // the queue that rendering is done.
-      const allPanelsErrored =
-        isMultiModel &&
-        initialAssistantNodes.length > 0 &&
-        erroredModelIndices.size >= initialAssistantNodes.length;
-      if (saveFailed || !streamSucceeded) {
-        useChatSessionStore
-          .getState()
-          .updateSessionData(frozenSessionId, { queuedMessagesPaused: true });
-      }
       const wasCancelling =
         useChatSessionStore.getState().sessions.get(frozenSessionId)
           ?.chatState === "cancelling";
@@ -1758,14 +1689,19 @@ export default function useChatController({
         sessionId: frozenSessionId,
         controller,
         errorMessage: tReadiness("checkFailed"),
-        refreshHistory:
-          !streamSucceeded || saveFailed || wasCancelling || streamCutShort,
-        completeRendering:
-          !streamSucceeded ||
-          wasCancelling ||
-          streamCutShort ||
-          allPanelsErrored,
+        refreshHistory: !streamSucceeded || saveFailed || wasCancelling,
       });
+      // Set after settlement, which clears session errors once history loads.
+      const settled = useChatSessionStore
+        .getState()
+        .sessions.get(frozenSessionId);
+      if (
+        rejectedSendError &&
+        settled?.abortController === controller &&
+        !settled.uncaughtError
+      ) {
+        setUncaughtError(frozenSessionId, rejectedSendError);
+      }
 
       // "Index for later" files are promoted before generation starts, so
       // Recent Files must show them whether the send succeeded or not.
@@ -1780,7 +1716,7 @@ export default function useChatController({
     },
     [
       // Narrow to stable fields from managers to avoid re-creation
-      selectedSearchSources,
+      searchFilters,
       llmManager.currentLlm,
       llmManager.temperature,
       llmManager.hasTemperatureOverride,
@@ -1794,6 +1730,7 @@ export default function useChatController({
       searchParams,
       resetInputBar,
       restoreInputBar,
+      showPendingApproval,
       t,
       tApp,
       updateSelectedNodeForDocDisplay,

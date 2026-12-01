@@ -80,7 +80,7 @@ backend = [
     "msal==1.37.0",
     "msoffcrypto-tool==6.0.0",
     "Office365-REST-Python-Client==2.6.2",
-    "oauthlib==4.0.0",
+    "oauthlib==4.0.1",
     # NOTE: This is frozen to avoid https://foss.heptapod.net/openpyxl/openpyxl/-/issues/2147
     "openpyxl==3.0.10",
     "opensearch-py==3.2.0",
@@ -101,7 +101,7 @@ backend = [
     "python-docx==1.1.2",
     "python-gitlab==5.6.0",
     "python-pptx==0.6.23",
-    "pypdf==6.21.2",
+    "pypdf==6.21.4",
     "pypdfium2==5.9.0",
     "python-dotenv==1.2.2",
     "python-slugify==8.0.4",
@@ -176,6 +176,7 @@ dev = [
     "types-pytz==2023.3.1.1",
     "types-regex==2023.3.23.1",
     "types-requests==2.32.0.20250328",
+    "pytest-split==0.11.0",
     { include-group = "ods" },
     { include-group = "ruff" },
     { include-group = "zizmor" },
@@ -184,7 +185,7 @@ dev = [
 # One-tool groups, installed with `--only-group` by the pre-commit hooks: each
 # tool comes from hash-verified uv.lock artifacts without a full project sync,
 # and each pin below is the only one in the repo.
-ods = ["onyx-devtools[audit]==0.13.15"]
+ods = ["onyx-devtools[audit]==0.13.16"]
 ruff = ["ruff==0.16.1"]
 zizmor = ["zizmor==1.25.2"]
 
@@ -232,6 +233,10 @@ override-dependencies = [
     # explicit so a future resolver change can't drop back to the <=6.4.2 that
     # mitmproxy 11.x capped to (CVE-2025-47287, multipart logging DoS).
     "tornado>=6.5.0,<7.0",
+    # mitmproxy 12.2.3 caps urwid at 3.0.5, below the 4.0.7 fix for
+    # GHSA-cp25-j9x5-p5xm (request-handling DoS). Only its console UI imports
+    # urwid, and the sandbox proxy never runs it.
+    "urwid>=4.0.7,<5.0",
     "msgpack>=1.0.0,<2.0",
 ]
 
@@ -301,7 +306,6 @@ ignore = [
     # Revisit only if we adopt trio or anyio cancel scopes.
     "ASYNC109", # async-function-with-timeout.
     # flake8-bandit (S) rules ignored as noisy / low-signal:
-    "S101", # `assert` — used heavily in pytest and as runtime invariant checks.
     "S105", # Hardcoded password string — very high false-positive rate.
     "S106", # Hardcoded password func arg — very high false-positive rate.
     "S107", # Hardcoded password default — very high false-positive rate.
@@ -368,6 +372,23 @@ known-first-party = ["onyx", "ee", "tests", "shared_configs", "model_server"]
 # Tests use asserts, mock credentials, and lots of patterns the bandit rules
 # flag as suspicious. Disable the full S rule set in tests.
 "backend/tests/**" = ["S"]
+# S101 (`assert`) applies to application code only: backend/AGENTS.md "Key Rules".
+# `python -O` removes asserts, and a failed one gives the caller no useful error.
+# Write an explicit check that raises:
+#   - Type narrowing:   `if x is None: raise RuntimeError("why x is always set")`
+#   - Invariant:        `if not ok: raise RuntimeError("Bug: ...")` (or ValueError
+#                       for a bad argument)
+#   - Input validation: `raise OnyxError(OnyxErrorCode.INVALID_INPUT, "...")` on a
+#                       request path; ValueError for configuration;
+#                       ConnectorMissingCredentialError for connector credentials
+# A deliberate exception goes on the line: `# noqa: S101 - <reason>`.
+# The first entry turns S101 off outside application code (tests, scripts,
+# migrations, tools).
+"!backend/{onyx,ee,shared_configs,model_server}/**" = ["S101"]
+# pytest files that live in the application tree.
+"backend/onyx/connectors/salesforce/shelve_stuff/*test_salesforce_shelves.py" = ["S101"]
+# Vendored skill scripts; they run in the sandbox, not in the backend.
+"backend/onyx/skills/builtin/pptx/**" = ["S101"]
 # Docs site tooling (documentation/scripts, documentation/audit), imported with the
 # docs. format_docs.py is one long line-by-line formatter; leave its shape alone.
 "documentation/**" = ["C901", "PERF401", "ARG001"]

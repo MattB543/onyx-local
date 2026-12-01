@@ -1,9 +1,10 @@
 # Code Execution
 
 > Runs code for the user: `run_python` and the coding agent's `bash` send code
-> to an external Code Interpreter service, and code mode's `execute_code` runs
+> to an external Code Interpreter service, code mode's `execute_code` runs
 > a Python program that calls the other chat tools in local Monty sandbox
-> workers.
+> workers, and the sandbox tools run commands and edit files in the user's
+> Firecracker VM.
 
 **Verified against:** `6bac4e012f` (2026-10-29)
 **Edition:** CE
@@ -44,6 +45,17 @@
   set to an empty value**, the model is not offered `run_python` or the coding
   agent. The user sees no error. When code fails or
   times out, the user sees the error output and the turn continues.
+- **With harness sandboxes** (`SANDBOX_RUNTIME=firecracker` and
+  `SANDBOX_FC_TEMPLATE`), every chat agent gives the model `exec_command`,
+  `write_stdin` and file tools: `edit` and `write` for Claude models (in
+  the shapes of Claude Code's Edit and Write), `apply_patch` for all other
+  models. This applies except in anonymous,
+  incognito and multi-model turns and in Slack and Discord bot turns (bots
+  get service-account sandboxes later). Admins cannot turn them off
+  per agent, and users cannot pick or force them. Commands run in the user's
+  private VM, in the chat's session directory, whose files stay for later
+  turns. The user sees each command and its output as it streams, and the
+  files that each patch, edit or write changed, on the same patch card.
 
 ---
 
@@ -53,7 +65,8 @@ This component owns `PythonTool`, `BashTool`, the Code Interpreter client and
 its version gates, the one-row settings table with its admin API and page, the
 meaning of `BASH_TOOL_SENTINEL_ID`, and code mode: its sandbox driver, tool
 stubs, program store, model-facing text, `CodeModeTool` and its result
-details. Code mode's packets and replay belong to [[streaming-protocol]], and
+details, and the sandbox tools (`exec_command`, `write_stdin`,
+`apply_patch`, `edit`, `write`). Code mode's packets and replay belong to [[streaming-protocol]], and
 the shared reader of result documents belongs to [[citations]].
 
 It does not own:
@@ -66,7 +79,8 @@ It does not own:
 - Access to generated files. They use the chat-session stamp that
   [[file-store-and-user-files]] defines.
 - The Craft sandboxes ([[craft-sandboxes]]). They are a separate system and do
-  not use the Code Interpreter client.
+  not use the Code Interpreter client. The sandbox tools call their
+  `HarnessSandbox` client, which [[craft-sandboxes]] owns.
 
 ---
 
@@ -113,7 +127,9 @@ execute_code / wait_code (code mode; a cell per program, a store per chat)
                                         execute_code is offered; in both modes
                                         SearchTool._run, not the prompt, caps queries at 3
   stubs.py:build_tool_stubs             function names `<namespace>__<name>` from
-                                        Tool.code_mode_function_name (MCP: server);
+                                        Tool.code_mode_function_name (MCP: server), as
+                                        methods of `class tools` (programs call
+                                        `await tools.<name>(...)`);
                                         `listed_text` (no DEFERRED ones, in the description);
                                         `program_text(code)` types one program: the listed
                                         functions, the DEFERRED ones whose names the code
@@ -127,10 +143,12 @@ execute_code / wait_code (code mode; a cell per program, a store per chat)
                                         tool names); the call returns at yield_time_ms, at
                                         yield_control(), or at the end
       execute_program                   sandbox.py: checkout a new Monty worker (the wait
-                                        observes Stop), feed the imports of IMPORTABLE_MODULES,
+                                        observes Stop), feed the imports of IMPORTABLE_MODULES
+                                        and of the `tools` module (_tools_module),
                                         type-check tool and store/load calls against the
                                         program's stubs, feed_start
-        FunctionSnapshot                tool call -> CodeCell._call on a thread, at most
+        FunctionSnapshot                `tools.<name>` call -> CodeCell._call on a thread
+                                        (a bare tool name is a NameError), at most
                                         MAX_CONCURRENT_TOOL_CALLS per cell and
                                         an equal share of MAX_TOOL_CALL_THREADS per process
                                         at once (the rest queue); store()/load()/yield_control() answered at
@@ -172,11 +190,111 @@ execute_code / wait_code (code mode; a cell per program, a store per chat)
                                         result of each observation Stop interrupted, and one
                                         with a CellClosing for each cell whose last saved
                                         observation is running
+  chat/agent.py:_prepare_step (a run's first step) -> CodeCells.reopen
+                                        empty cells for the next run of the same agent (a
+                                        message or results to an idle child) after finish
   chat/agent.py:_suspended_cells (Agent.on_suspend) -> CodeCells.suspend
                                         the same when the run suspends, with
-                                        reason="suspended"; later calls can start cells
+                                        reason="suspended"; later calls can start cells. A
+                                        cell whose observation waits for input stays parked
+  ChatAgent.capture_state / restore_state  CodeCells.saved / restore: a parked cell is a
+                                        SavedCodeCell in ChatFeatureState.code_cells; its
+                                        dump goes to the file store at handoff, under a
+                                        unique ID (chat/restoration.py:persist_checkpoint_files)
+  CodeModeTool / WaitCodeTool.resume_with_input -> CodeCells.resume
+                                        build the saved cell with the current tools and
+                                        continue the observation that waited, with the
+                                        answers, in any process (sandbox.execute_program
+                                        with `parked`)
   chat/renderer.py:CodeModeRenderer one child ToolRenderer per call, sub_turn_index = n;
                                         a closing record follows the card section end
+```
+
+```
+exec_command / write_stdin / apply_patch | edit + write (no tool row; Tool.id is None)
+  prepare_chat_turn                     ChatTurnSetup.sandbox_tools: HARNESS_SANDBOX_ENABLED,
+                                        and not for anonymous users (one VM per user), in
+                                        incognito or when the request selects more than
+                                        one model, and not for
+                                        Slack or Discord bot turns (MessageOrigin
+                                        SLACKBOT / DISCORDBOT; the chat route sets
+                                        DISCORDBOT from the bot's service API key)
+  chat/execution.py:create_chat_agent   builds the tools with one SandboxTurn for every
+                                        agent, as it adds the skill tools; a durable resume
+                                        prepares the turn again and builds them the same way.
+                                        sandbox_tools_for_model(model names) owns the set and
+                                        its order: EditTool and WriteTool when any of the turn
+                                        LLM's names (model_identity_names) contains "claude"
+                                        (model_capabilities.is_claude_model, the one rule that
+                                        LLM requests and prompt caching use too), else
+                                        ApplyPatchTool; never both. The reserved-token prompt
+                                        (calculate_reserved_tokens) names the same set
+  prompt_utils.py:build_system_prompt   the `## Sandbox` section describes the VM once
+                                        (sandbox_tools.py:sandbox_guidance): one use per
+                                        SandboxTool that the turn offers, in order, named
+                                        as the model calls it (CodeModeTool.called_name in
+                                        code mode); the tool descriptions describe only
+                                        the tools
+  SandboxTurn.start_call                first call: the user's Sandbox row
+                                        (build/db/sandbox.py:get_or_create_sandbox); before
+                                        each call: HarnessSandbox.begin_turn (an error is
+                                        logged, the call still runs)
+  ExecCommandTool / WriteStdinTool      HarnessSandbox.exec_command / write_stdin; each
+                                        ExecOutputDelta -> ToolProgress; the result is the
+                                        exec header text (wall time, exit code or ending,
+                                        session ID while it runs, token count, output) and
+                                        SandboxExecResult. A cancel of the current signal (a
+                                        Stop, or the end of the calling cell) ends the wait,
+                                        kills the command (SIGKILL) and raises AgentCancelled;
+                                        the stopped call has no result and renders as stopped
+  ApplyPatchTool (SEQUENTIAL)           sandbox/patch.py parses; paths become session-relative
+                                        (harness_base.session_relative_path); one
+                                        stat_files call gets the facts of every path and its
+                                        directory. A path is an existing file's device
+                                        and inode, or its directory's and its name
+                                        (patch.ensure_unique_targets). Add, Update and Move
+                                        onto a link fail ("<path> is a symbolic link to
+                                        <target>; edit that path instead"); a link out of
+                                        the session or with an absolute target, a link loop,
+                                        or the directory itself fails; every file is read and
+                                        every result computed (at most
+                                        APPLY_PATCH_MAX_STAGED_BYTES of updated files held in
+                                        memory; each search is linear, and the searches of one
+                                        patch read at most MAX_SEEK_LINES source lines and
+                                        stop at a Stop); a Stop before the
+                                        first write changes nothing; then write_file (keeps
+                                        an existing file's mode) and delete_file (a link
+                                        goes, not its target). No lock spans runs: a patch
+                                        whose context changed fails verification, and two
+                                        runs that patch one file at once can lose an edit
+  EditTool / WriteTool (SEQUENTIAL)     sandbox_tools._change_file: one stat_files call; the
+                                        same checks, read (_read_text) and mode-keeping write
+                                        (_write_file) as apply_patch, and the same size caps
+                                        (patch.FILE_TOOL_MAX_INPUT_BYTES / _MAX_FILE_BYTES;
+                                        an edit whose result passes the file cap fails before
+                                        it is built). edit: patch.edit_text, exact text with
+                                        no fuzzy passes; only line breaks may differ. Unchanged
+                                        text keeps its line breaks; new text gets the file's
+                                        first one, as an apply_patch update does. An empty
+                                        old_string creates a file, or fills an empty one;
+                                        on a file with content it fails ("Cannot create new
+                                        file - file already exists."). Errors and results use
+                                        Claude Code's texts. write creates or overwrites
+                                        (parents created); no read-first rule, as reads are
+                                        not tracked. Both save ApplyPatchResult.
+                                        The three file tools share one sequence_group:
+                                        their calls of one step run one at a time
+  Agent.on_drained (root ChatAgent)     SandboxTurn.end: create_chat_agent passes it to the
+                                        root chat agent only (bind_run_store: also to a
+                                        restored root), not to subagents or deep research
+                                        (which gets no sandbox tools). end_turn after each
+                                        finish or suspension of the root run, once its work
+                                        (tool threads, program calls, foreground children)
+                                        drains. A background child that outlives the root
+                                        lets its renewed mark expire (TURN_LEASE_SECONDS). A
+                                        suspension with a waiting or working foreground
+                                        child, and a handoff in that state, end no turn; the
+                                        run's later end or the lease does
 ```
 
 **Availability.** `PythonTool.is_available` needs three things: a non-empty
@@ -409,11 +527,27 @@ health calls are not retried.
     agent does) must be `DIRECT`;
     `tools/tool_implementations/code_mode/code_mode_tool.py:with_code_mode`
     raises otherwise. The code mode tools are `DIRECT` too. MCP functions are
-    named `<server>__<tool>`; the description names the MCP servers with
-    deferred functions in one fixed paragraph. Every function is also an
-    attribute of the importable module `functions`
-    (`tools/tool_implementations/code_mode/sandbox.py:FUNCTIONS_MODULE`), so `from functions import f`
-    works like the global. `CodeModeResultSpec.usage` adds a code-mode-only
+    named from `mcp__<server id>__<server>__<tool>`
+    (`MCPTool.code_mode_function_name`), converted to a Python identifier
+    that stays unique among the turn's functions; the description names the
+    MCP servers with deferred functions in one fixed paragraph. Programs call
+    every function through the `tools` namespace, `await tools.f(...)`: a
+    module that every program imports
+    (`tools/tool_implementations/code_mode/sandbox.py:TOOLS_NAMESPACE`), which
+    the program's stubs declare as `class tools`, so the type checker checks
+    each call. Bare names stay free for the program's own functions, and a
+    model does not read the functions as tools that it can call directly.
+    `store`, `load`, `yield_control` and `tool_search` stay globals; a
+    function can take one of their names, and only the result types that the
+    stubs declare avoid them. An explicit `import tools` or
+    `from tools import f` stops the program before it runs
+    (`TOOLS_IMPORT_MESSAGE`). The system prompt's tool sections name each
+    tool as the model calls it (`CodeModeTool.called_name`). A
+    direct call of a function name, or of its tool's name, also after
+    `tools.` or `tools_`, as a tool of its own returns how to call it from a
+    program
+    (`Tool.inner_call_hint`, `agents/tool_execution.py`).
+    `CodeModeResultSpec.usage` adds a code-mode-only
     docstring note; `internal_search` uses it to ask for all queries of one
     need in one call, since each call runs its own retrieval pipeline. Image
     generation is nested: a program gets `list[ImageResult]` (`file_id`,
@@ -424,13 +558,45 @@ health calls are not retried.
     `build_chat_prompt` asks each offered tool for `Tool.operation_names`, and
     `CodeModeTool` answers with its functions, so the reminder names a nested
     tool as a function of `execute_code` programs.
-    Nested calls go through the run's `before_tool_call` hook as direct calls
-    do (`ToolInvocation.before_call`,
-    `tools/tool_implementations/code_mode/cells.py:_decided_result`): a
+    Nested calls get the run's `before_tool_call` hook and approval gate as
+    direct calls do (`ToolInvocation.nested_calls`, a `NestedCallGate`;
+    `tools/tool_implementations/code_mode/cells.py:CodeCell._call`): a
     `ToolResult` decision becomes the call's result, so a denial raises in the
-    program as a tool error does, and a `PendingToolInput` decision fails the
-    call, since a program cannot wait for approval. A hook that raises fails
-    the run, as for a direct call: `before_call` raises
+    program as a tool error does. A request decision shows the request at once,
+    also for a cell that runs in the background, and the call waits without a
+    thread (the handler returns
+    `tools/tool_implementations/code_mode/sandbox.py:AWAITS_INPUT`). Once the program
+    waits only for such calls and no other call or sleep of it runs
+    (`tools/tool_implementations/code_mode/sandbox.py:_Run.parkable`), it parks: the sandbox dumps it, returns its
+    worker, and the cell gives back its running-cell slot (`CodeCell._park`).
+    An observation that sees the park ends with `NestedInputWait`, which the
+    run saves; its stdout and calls so far stay in the cell's window. A dump
+    that the memory share forbids (`MAX_DUMP_MEMORY_SHARE`, about 34 MB of
+    heap with the default limits) is refused, and so is a dump that does not fit
+    in `MAX_SUSPENDED_BYTES`, which counts a parked dump until nothing holds the
+    cell's saved program, and a program that holds a
+    result it has not received: each waiting call ends its request and fails with
+    `tools/tool_implementations/code_mode/cells.py:PARK_REFUSED_MESSAGE`, and the program continues. A dump that
+    still runs out of memory loses the worker, so the program stops with
+    `tools/tool_implementations/code_mode/sandbox.py:PARK_MEMORY_MESSAGE`. When the run
+    suspends, a parked cell whose observation waits is saved with the Monty
+    version that dumped it; other cells close. The cell keeps only the request
+    ID of each waiting call (`SavedCodeCell.requests`); the run's
+    `NestedInputWait` holds the requests.
+    After the answers, the observation's continuation builds the cell, takes a
+    running-cell slot, waiting for one, and loads the dump on a new worker.
+    A dump from another Monty version stops the program with
+    `tools/tool_implementations/code_mode/cells.py:PROGRAM_VERSION_MESSAGE`. An approved call runs then, unless its
+    tool is gone, its function name now names another tool, or its parameters
+    changed (`UNAVAILABLE_CALL_MESSAGE`); a
+    rejected call raises the rejection in the program. The program's lifetime
+    counts the time it ran before it parked, not the wait. A run that ends
+    while a cell is parked closes it; a restored run that ends before a saved
+    cell resumes gives that cell's observation the same cancelled record. The
+    cells never delete a dump: the checkpoint row that saved it owns it and
+    deletes it when it ends or is replaced
+    ([[chat-persistence#checkpoints-for-approvals]]). A hook that
+    raises fails the run, as for a direct call: `NestedCallGate.decide` raises
     `agents/tools.py:BeforeToolCallFailed`, a `BaseException` that the program
     cannot catch; the cell stops its program, and the observation that reports
     the end raises it out of the tool. When no observation reports it, closing
@@ -580,6 +746,18 @@ health calls are not retried.
     Their calls, also the unfinished ones, may have had effects. The final
     `code_mode_delta` has `status="cancelled"` live and on replay. A tool whose
     rerun can repeat effects must set `interrupted_result`.
+19. `sandbox-program-value` **A sandbox call gives a program other data
+    than the model.** `exec_command` and `write_stdin` use
+    `CodeModeResultKind.DETAILS`:
+    `tools/tool_implementations/code_mode/stubs.py:program_value` returns the result
+    details as the spec's model declares them (`ExecCommandOutput`, a base of
+    the saved `SandboxExecResult`, so `type` and `truncated` stay out), while
+    the model reads the exec header text. A tool whose program value is not its
+    content uses this kind; do not special-case a tool name. All sandbox
+    tools set `interrupted_result`, and a patch that fails verification writes
+    nothing; a sandbox error during the writes can leave some files changed,
+    and the error names them and the file that failed. `edit` and `write`
+    change one file, after all checks pass.
 
 ---
 
@@ -599,7 +777,9 @@ health calls are not retried.
   keeps running; the model works on and gets the rest with `wait_code`. A cell
   never outlives its response: `CodeCells.finish` stops it, and a closing
   record saves what it did after its last observation, so the saved history
-  and the next turn see its side effects.
+  and the next turn see its side effects. Its driver and tool call threads join
+  the run's work (`ToolInvocation.run_work`), so the run drains only after a
+  call that outlived the program returns.
 - **Code mode keeps values with `store()`, not interpreter state.** The
   model chooses what persists, so the saved data stays small and JSON. Workers
   stay stateless, so any worker in any process can run the next program. The
@@ -630,7 +810,7 @@ health calls are not retried.
   (`chat/run_store.py:ChatRunStore._load_status` calls
   `db/chat_checkpoint.py:interrupt_response__no_commit`). The cleanup never
   runs, so the sandbox stays until its 1 h TTL. Also,
-  `chat/subagents.py:ChatAgentDirectory.restore_agent` raises for a coding
+  `chat/restoration.py:restore_subagent` raises for a coding
   agent: the coding child is saved without a restoration configuration.
 - **Code mode limits.** Monty's `asyncio.gather` takes no keyword arguments,
   so the tool description teaches a `try`/`except` wrapper instead of
@@ -720,7 +900,8 @@ health calls are not retried.
   (`code_mode_dirs` in `.github/workflows/pr-integration-tests.yml`) and the
   `@code-mode` Playwright specs in the `code-mode` project. Mock LLM scripts
   pick the call shape with `tool_call_reply` and `requires_code_mode`
-  (`backend/tests/integration/common_utils/managers/mock_llm.py`); external
+  (`backend/tests/integration/common_utils/managers/mock_llm.py`) or
+  `mockLlmToolCallReply` (`web/tests/e2e/utils/mockLlm.ts`); external
   dependency unit tests take the `code_mode` fixture
   (`backend/tests/external_dependency_unit/conftest.py`) to run in both modes. Web:
   the code mode cases in
@@ -731,8 +912,9 @@ health calls are not retried.
   `web/src/app/app/message/messageComponents/timeline/hooks/packetProcessor.test.ts`
   (cells and closing records, live and replay order).
   Playwright: `web/tests/e2e/chat/code_mode.spec.ts` (a call that outlives a yield reads
-  as one direct call, with `wait_code` or at response end; with the backend, a
-  program's custom tool call shows as its own step after a reload). Mobile:
+  as one direct call, with `wait_code` or at response end) and
+  `web/tests/e2e/chat/tool_history.spec.ts` (a custom tool call, direct or from
+  a program, after a reload). Mobile:
   `mobile/src/chat/timeline/__tests__/grouping.test.ts` and
   `mobile/src/chat/timeline/__tests__/transformers.test.ts`.
 - By hand, set `CODE_MODE_ENABLED=true`, attach an MCP server and internal

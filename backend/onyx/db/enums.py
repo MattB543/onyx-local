@@ -511,6 +511,8 @@ class ApprovalDecidedVia(str, PyEnum):
     USER = "USER"
     PRE_APPROVAL = "PRE_APPROVAL"
     SESSION_GRANT = "SESSION_GRANT"
+    # The action policy blocked the action when the user approved it.
+    POLICY = "POLICY"
 
 
 class ScheduledTaskStatus(str, PyEnum):
@@ -1106,9 +1108,18 @@ class MarketplaceKind(str, PyEnum):
     ORGANIZATION_LIBRARY = "organization_library"
 
 
+class PluginPublishingPolicy(str, PyEnum):
+    """The admin Publishing setting. It governs owners and editors; an
+    organization-wide plugin manager always publishes at once."""
+
+    OPEN = "OPEN"
+    REQUIRES_REVIEW = "REQUIRES_REVIEW"
+    OFF = "OFF"
+
+
 class PluginInstallationPolicy(str, PyEnum):
     """Install setting of a plugin, a group override or a marketplace default.
-    Writes refuse NOT_AVAILABLE until group install settings ship."""
+    A marketplace default cannot be REQUIRED."""
 
     REQUIRED = "REQUIRED"
     DEFAULT = "DEFAULT"

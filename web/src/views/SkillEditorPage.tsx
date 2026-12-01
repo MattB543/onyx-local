@@ -34,6 +34,7 @@ import {
 } from "@opal/layouts";
 import { errorHandlingFetcher } from "@/lib/fetcher";
 import { SWR_KEYS } from "@/lib/swr-keys";
+import { refreshSkillLists } from "@/lib/skills/cache";
 import {
   createCustomSkillFromEditor,
   deleteUserSkill,
@@ -71,6 +72,7 @@ import { useUser } from "@/providers/UserProvider";
 import { usePermissionAuthority } from "@/lib/permissions/hooks";
 import { Permission } from "@/lib/types";
 import { externalAppAdminUrl } from "@/app/craft/v1/apps/admin/skillAssociationNavigation";
+import { useSkillLimitCopy } from "@/lib/skills/hooks";
 
 interface SkillEditorPageProps {
   skillId?: string;
@@ -86,11 +88,12 @@ export default function SkillEditorPage({
   externalAppName,
 }: SkillEditorPageProps) {
   const t = useTranslations("skills");
+  const { describeError } = useSkillLimitCopy();
   const isCreating = skillId === undefined;
   const hasAppContext = externalAppId !== undefined;
   const isCreatingForApp = isCreating && hasAppContext;
   const navigation = useNavigation();
-  const { isAdmin, user } = useUser();
+  const { user } = useUser();
   const { isGlobalHolder: canManageOrgSkills } = usePermissionAuthority(
     Permission.MANAGE_PLUGINS
   );
@@ -242,10 +245,6 @@ export default function SkillEditorPage({
     unsavedChanges.requestLeave(leaveEditor);
   }
 
-  async function refreshSkillList() {
-    await mutate(SWR_KEYS.userSkills);
-  }
-
   async function handleSave(
     event?: FormEvent<HTMLFormElement>,
     createDisabled = false
@@ -264,7 +263,7 @@ export default function SkillEditorPage({
             auto_enable: isCreatingForApp ? false : !createDisabled,
             external_app_id: externalAppId,
             sharing: creationSharing
-              ? serializeSkillSharing(creationSharing, isAdmin)
+              ? serializeSkillSharing(creationSharing, canManageOrgSkills)
               : undefined,
           },
           pendingFilesUpload?.file
@@ -283,7 +282,7 @@ export default function SkillEditorPage({
             );
           }
         }
-        void mutate(SWR_KEYS.userSkills).catch((error: unknown) => {
+        void refreshSkillLists(mutate).catch((error: unknown) => {
           console.error("Failed to refresh skill data after creation", error);
         });
         toast.success(t("editor.toasts.created", { name: created.name }));
@@ -320,7 +319,7 @@ export default function SkillEditorPage({
       };
       if (!fresh) await refreshSkill(nextSkill, { revalidate: false });
       syncEditableFields(nextSkill);
-      await refreshSkillList();
+      await refreshSkillLists(mutate);
       toast.success(t("editor.toasts.saved", { name: updated.name }));
     } catch (err) {
       if (isCreatingForApp && isSkillNameConflict(err)) {
@@ -342,9 +341,7 @@ export default function SkillEditorPage({
         return;
       }
       console.error("Failed to save skill", err);
-      toast.error(
-        err instanceof Error ? err.message : t("editor.toasts.saveFailed")
-      );
+      toast.error(describeError(err, t("editor.toasts.saveFailed")));
     } finally {
       setIsSaving(false);
     }
@@ -352,7 +349,12 @@ export default function SkillEditorPage({
 
   async function handleSharingSaved() {
     await refreshSkill();
-    await refreshSkillList();
+    await refreshSkillLists(mutate);
+  }
+
+  function handleVersionRestored(restored: SkillEditableDetail) {
+    void refreshSkill(restored, { revalidate: false });
+    syncEditableFields(restored);
   }
 
   async function applyFilesUpload(upload: PreparedSkillFilesUpload) {
@@ -393,7 +395,7 @@ export default function SkillEditorPage({
       );
       await refreshSkill(updated, { revalidate: false });
       syncEditableFields(updated);
-      await refreshSkillList();
+      await refreshSkillLists(mutate);
       toast.success(t("editor.toasts.filesUpdated", { name: updated.name }));
     } catch (err) {
       if (isSkillVersionStale(err)) {
@@ -441,7 +443,7 @@ export default function SkillEditorPage({
       // Removal is blocked while the fields are dirty, so take the fields
       // with the version the server returned.
       syncEditableFields(updated);
-      await refreshSkillList();
+      await refreshSkillLists(mutate);
       toast.success(t("editor.toasts.fileRemoved", { path }));
     } catch (err) {
       if (isSkillVersionStale(err)) {
@@ -492,7 +494,7 @@ export default function SkillEditorPage({
       }
       // The skill is gone — a transient list-refresh failure must not mask
       // the successful delete or block navigation off the dead editor page.
-      void refreshSkillList();
+      void refreshSkillLists(mutate);
       toast.success(t("editor.toasts.deleted", { name: skill.name }));
       leaveEditor();
     } catch (err) {
@@ -837,35 +839,32 @@ export default function SkillEditorPage({
                 </Card>
               </Section>
 
-              {skill &&
-                canManageSkill &&
-                (skill.installation_policy !== "REQUIRED" || isAdmin) &&
-                (skill.public_permission === null || canManageOrgSkills) && (
-                  <>
-                    <Divider paddingParallel={0} paddingPerpendicular={0} />
+              {skill?.can_delete && (
+                <>
+                  <Divider paddingParallel={0} paddingPerpendicular={0} />
 
-                    <Card border="solid" rounding={4}>
-                      <Section>
-                        <InputHorizontal
-                          title={t("editor.delete.title")}
-                          description={t("editor.delete.description")}
-                          center
+                  <Card border="solid" rounding={4}>
+                    <Section>
+                      <InputHorizontal
+                        title={t("editor.delete.title")}
+                        description={t("editor.delete.description")}
+                        center
+                      >
+                        <Button
+                          type="button"
+                          variant="danger"
+                          prominence="secondary"
+                          icon={SvgTrash}
+                          disabled={isDeleting}
+                          onClick={() => deleteModal.toggle(true)}
                         >
-                          <Button
-                            type="button"
-                            variant="danger"
-                            prominence="secondary"
-                            icon={SvgTrash}
-                            disabled={isDeleting}
-                            onClick={() => deleteModal.toggle(true)}
-                          >
-                            {t("editor.delete.button.label")}
-                          </Button>
-                        </InputHorizontal>
-                      </Section>
-                    </Card>
-                  </>
-                )}
+                          {t("editor.delete.button.label")}
+                        </Button>
+                      </InputHorizontal>
+                    </Section>
+                  </Card>
+                </>
+              )}
             </>
           )}
         </SettingsLayouts.Body>
@@ -886,6 +885,8 @@ export default function SkillEditorPage({
           open={shareOpen}
           onClose={() => setShareOpen(false)}
           onSaved={handleSharingSaved}
+          onVersionRestored={handleVersionRestored}
+          restoreBlocked={isDirty}
         />
       ) : null}
 

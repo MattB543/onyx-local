@@ -122,6 +122,9 @@
       "authenticate": {
         "label": "Authentifizieren"
       },
+      "codingAgentIncognito": {
+        "tooltip": "Der Coding-Agent ist im Inkognito-Modus nicht verfügbar"
+      },
       "configure": {
         "tooltip": "Konfigurieren"
       },
@@ -817,6 +820,7 @@
       "search": {
         "placeholder": "Aktionen durchsuchen..."
       },
+      "selectionSaveFailed": "Die Tool-Auswahl für diesen Chat konnte nicht gespeichert werden.",
       "serverFallback": {
         "label": "Server"
       },
@@ -1766,7 +1770,6 @@
           "title": "Nutzungsberichte konnten nicht geladen werden."
         },
         "pendingRow": {
-          "description": "{range} · normalerweise in weniger als einer Minute fertig",
           "slowDescription": "Wird noch bearbeitet. Sie können diese Seite verlassen; der Bericht erscheint hier.",
           "title": "Bericht wird vorbereitet…"
         },
@@ -1804,8 +1807,11 @@
         "toasts": {
           "ready": "Nutzungsbericht ist fertig.",
           "startFailed": "Die Berichterstellung konnte nicht gestartet werden: {message}",
-          "timedOut": "Die Berichterstellung dauert zu lange. Versuchen Sie es erneut oder schauen Sie später nach.",
           "unknownError": "unbekannter Fehler"
+        },
+        "failedRow": {
+          "title": "Berichterstellung fehlgeschlagen",
+          "description": "Angefordert am {time}. Erstellen Sie einen neuen Bericht, um es erneut zu versuchen."
         }
       },
       "slackChannelChart": {
@@ -2260,10 +2266,6 @@
       "advanced": {
         "title": "Erweiterte Optionen"
       },
-      "anonymousUsers": {
-        "description": "Erlaubt allen, Chats **ohne Anmeldung** zu starten. Sie sehen keine anderen Chats und können keine Agenten erstellen oder Einstellungen ändern.",
-        "title": "Anonyme Benutzer zulassen"
-      },
       "autoDetectFilters": {
         "description": "Wenden Sie Quellen- und Zeitfilter automatisch an, die aus der Suchanfrage abgeleitet werden.",
         "title": "Suchfilter automatisch erkennen"
@@ -2334,48 +2336,6 @@
       "multiModel": {
         "description": "Erlauben Sie mehreren Modellen, im Chat parallel Antworten zu generieren.",
         "title": "Generierung mit mehreren Modellen"
-      },
-      "queryHistory": {
-        "anonymized": {
-          "description": "Abfragen sind für Administratoren ohne Benutzeridentität sichtbar",
-          "label": "Anonymisiert"
-        },
-        "description": "Legen Sie fest, wie der vollständige Chat-Verlauf Ihrer Organisation im Admin-Bereich erscheint.",
-        "disabled": {
-          "description": "Die Berichte zum Abfrageverlauf sind deaktiviert.",
-          "label": "Ausgeblendet"
-        },
-        "normal": {
-          "description": "Alle Abfragen sind für Administratoren sichtbar und einzelnen Benutzern zugeordnet.",
-          "label": "Mit Benutzerinformationen anzeigen"
-        },
-        "title": "Sichtbarkeit des Abfrageverlaufs"
-      },
-      "retention": {
-        "custom": {
-          "invalidError": "Geben Sie eine ganze Anzahl von Tagen zwischen 1 und {max} ein.",
-          "label": "Benutzerdefinierte Aufbewahrung",
-          "moreTooltip": "Mehr",
-          "placeholder": "In Tagen",
-          "restoreTooltip": "Standard wiederherstellen"
-        },
-        "description": "Legen Sie fest, wie lange {appName} Chats in Ihrer Organisation aufbewahren soll.",
-        "forever": {
-          "label": "Unbegrenzt"
-        },
-        "presets": {
-          "days30": "30 Tage",
-          "days60": "60 Tage",
-          "days7": "7 Tage",
-          "days90": "90 Tage",
-          "year1": "1 Jahr"
-        },
-        "reduceModal": {
-          "confirmLabel": "Aufbewahrung verkürzen",
-          "message": "Chats ohne Aktivität über mehr als {days, plural, one {# Tag} other {# Tage}} werden dauerhaft gelöscht. Dies kann nicht rückgängig gemacht werden.",
-          "title": "Chat-Aufbewahrung verkürzen?"
-        },
-        "title": "Chat-Verlauf aufbewahren"
       },
       "searchMode": {
         "description": "Oberflächenmodus für die schnelle Dokumentensuche in Ihrer Organisation.",
@@ -5191,6 +5151,37 @@
       "unavailable": {
         "description": "Craft wird von Onyx pro Bereitstellung aktiviert. Wenden Sie sich an Ihren Onyx-Ansprechpartner, um Zugriff zu erhalten.",
         "title": "Craft ist in dieser Bereitstellung nicht verfügbar"
+      },
+      "publishing": {
+        "title": "Skill-Veröffentlichung",
+        "open": {
+          "label": "Offen",
+          "description": "Skill-Autoren veröffentlichen sofort für die Organisation."
+        },
+        "requiresReview": {
+          "label": "Prüfung erforderlich",
+          "description": "Ein Admin genehmigt jede Veröffentlichung und jedes Update."
+        },
+        "off": {
+          "label": "Aus",
+          "description": "Nur Admins veröffentlichen Skills für die Organisation."
+        },
+        "saveSuccess": {
+          "message": "Einstellung gespeichert."
+        },
+        "saveError": {
+          "message": "Einstellung konnte nicht gespeichert werden."
+        },
+        "defaultAccess": {
+          "title": "Standardzugriff",
+          "description": "Gilt für jeden veröffentlichten Skill ohne eigene Einstellung, auch für später veröffentlichte Skills.",
+          "loadFailed": "Standardzugriff konnte nicht geladen werden.",
+          "retry": "Erneut versuchen"
+        },
+        "sharing": {
+          "title": "Teilen",
+          "description": "Mitglieder können Skills mit Personen und Gruppen teilen. Skill-Manager können immer teilen."
+        }
       }
     },
     "credentials": {
@@ -8626,6 +8617,48 @@
         "section": {
           "title": "Administratorsteuerung"
         },
+        "queryHistory": {
+          "anonymized": {
+            "description": "Abfragen sind für Administratoren ohne Benutzeridentität sichtbar",
+            "label": "Anonymisiert"
+          },
+          "description": "Legen Sie fest, wie der vollständige Chat-Verlauf Ihrer Organisation im Admin-Bereich erscheint.",
+          "disabled": {
+            "description": "Die Berichte zum Abfrageverlauf sind deaktiviert.",
+            "label": "Ausgeblendet"
+          },
+          "normal": {
+            "description": "Alle Abfragen sind für Administratoren sichtbar und einzelnen Benutzern zugeordnet.",
+            "label": "Mit Benutzerinformationen anzeigen"
+          },
+          "title": "Sichtbarkeit des Abfrageverlaufs"
+        },
+        "retention": {
+          "custom": {
+            "invalidError": "Geben Sie eine ganze Anzahl von Tagen zwischen 1 und {max} ein.",
+            "label": "Benutzerdefinierte Aufbewahrung",
+            "moreTooltip": "Mehr",
+            "placeholder": "In Tagen",
+            "restoreTooltip": "Standard wiederherstellen"
+          },
+          "description": "Legen Sie fest, wie lange {appName} Chats in Ihrer Organisation aufbewahren soll.",
+          "forever": {
+            "label": "Unbegrenzt"
+          },
+          "presets": {
+            "days30": "30 Tage",
+            "days60": "60 Tage",
+            "days7": "7 Tage",
+            "days90": "90 Tage",
+            "year1": "1 Jahr"
+          },
+          "reduceModal": {
+            "confirmLabel": "Aufbewahrung verkürzen",
+            "message": "Chats ohne Aktivität über mehr als {days, plural, one {# Tag} other {# Tage}} werden dauerhaft gelöscht. Dies kann nicht rückgängig gemacht werden.",
+            "title": "Chat-Aufbewahrung verkürzen?"
+          },
+          "title": "Chat-Verlauf aufbewahren"
+        },
         "userDirectory": {
           "adminsOnly": {
             "description": "Nur Administratoren können die vollständige Benutzerliste sehen.",
@@ -8644,6 +8677,10 @@
           "placeholder": "Domain hinzufügen (z. B. onyx.app)",
           "subDescription": "Neue Benutzer können neue Konten nur mit E-Mail-Adressen aus dieser Domainliste registrieren.",
           "title": "Zugelassene E-Mail-Domains"
+        },
+        "anonymousUsers": {
+          "description": "Erlaubt allen, Chats **ohne Anmeldung** zu starten. Sie sehen keine anderen Chats und können keine Agenten erstellen oder Einstellungen ändern.",
+          "title": "Anonyme Benutzer zulassen"
         },
         "emailDomains": {
           "description": "Beschränken Sie die Registrierung neuer Benutzer auf bestimmte E-Mail-Domains.",
@@ -10138,6 +10175,8 @@
         },
         "title": "Benutzer löschen",
         "toasts": {
+          "blockedBySkills": "Dieser Benutzer kann nicht gelöscht werden",
+          "openSkills": "Skills zum Übertragen öffnen",
           "success": "Benutzer gelöscht"
         }
       },
@@ -11775,9 +11814,17 @@
         "loginBadCredentials": "Dieses Konto kann sich nicht anmelden. Es ist möglicherweise deaktiviert. Wenden Sie sich an den Administrator Ihres Arbeitsbereichs.",
         "loginRequired": "Sie müssen sich zuerst bei Ihrem Identitätsanbieter anmelden.",
         "oauthUserAlreadyExists": "Ein Konto mit dieser E-Mail-Adresse existiert bereits mit einer anderen Anmeldemethode. Melden Sie sich wie beim ersten Mal an, oder bitten Sie Ihren Administrator, diesen Anbieter zu verknüpfen.",
+        "playgroundActiveTenant": "Ein Team aus Ihrem Unternehmen testet Onyx bereits. Ihrem Team beitreten oder ein neues Team starten?",
+        "playgroundAskAdmin": "Bitten Sie Ihren Admin, Sie einzuladen.",
+        "playgroundCheckFailed": "Wir konnten Ihre Registrierung nicht prüfen. Versuchen Sie es später erneut.",
+        "playgroundEmailUsed": "Sie haben Ihren Playground-Zugang bereits genutzt.",
+        "playgroundLimitReached": "Ihr Unternehmen hat seinen Playground-Zugang bereits genutzt.",
         "serverError": "Bei Ihrem Identitätsanbieter ist ein Fehler aufgetreten. Bitte versuchen Sie es erneut.",
         "staleSignIn": "Dieser Anmeldelink ist abgelaufen oder nicht mehr gültig. Bitte melden Sie sich erneut an.",
         "temporarilyUnavailable": "Ihr Identitätsanbieter ist vorübergehend nicht verfügbar. Bitte versuchen Sie es später erneut."
+      },
+      "contactSalesButton": {
+        "label": "Vertrieb kontaktieren"
       },
       "credentialsIssue": {
         "description": "Falsche oder abgelaufene Anmeldedaten"
@@ -11785,6 +11832,12 @@
       "heading": {
         "description": "Bei Ihrem Anmeldeversuch ist ein Problem aufgetreten.",
         "title": "Authentifizierungsfehler"
+      },
+      "joinTeamButton": {
+        "label": "Ihrem Team beitreten"
+      },
+      "playgroundHeading": {
+        "title": "Onyx Playground"
       },
       "possibleIssues": {
         "title": "Mögliche Ursachen:"
@@ -11794,6 +11847,9 @@
       },
       "selfHostedSupportPrompt": {
         "text": "Wenn das Problem weiterhin besteht, wenden Sie sich an Ihren Systemadministrator."
+      },
+      "startNewTeamButton": {
+        "label": "Neues Team starten"
       },
       "systemDisruptionIssue": {
         "description": "Vorübergehende Störung des Authentifizierungssystems"
@@ -12153,6 +12209,10 @@
         },
         "organization": {
           "label": "Organisation"
+        },
+        "unpublished": {
+          "label": "Unveröffentlichte Änderungen",
+          "tooltip": "Die Organisation nutzt noch Version {number}."
         }
       },
       "toggle": {
@@ -12434,6 +12494,7 @@
     },
     "input": {
       "appInputBar": {
+        "subagentsWorking": "Unteragenten arbeiten",
         "attachFilesButton": {
           "tooltip": "Dateien anhängen"
         },
@@ -12442,6 +12503,7 @@
         },
         "deepResearchButton": {
           "disabledTooltip": "Deep Research ist im Multi-Modell-Modus deaktiviert",
+          "incognitoTooltip": "Deep Research ist im Inkognito-Modus nicht verfügbar",
           "label": "Deep Research"
         },
         "incognitoNotice": {
@@ -12470,6 +12532,24 @@
         "voiceSetupButton": {
           "ariaLabel": "Sprachfunktion einrichten",
           "tooltip": "Sprachfunktion nicht konfiguriert. Richten Sie sie in den Administrator-Einstellungen ein."
+        },
+        "pendingMessages": {
+          "keyboardHint": "Enter zum Senden · Strg oder Command + Enter zum Einreihen",
+          "multiModelHint": "Beim Vergleichen von Modellen ist das Einreihen nicht verfügbar. Wählen Sie ein Modell, um Nachrichten einzureihen.",
+          "attachmentsHint": "Senden Sie angehängte Dateien nach dieser Antwort.",
+          "chooseResponseHint": "Wählen Sie eine Antwort aus, bevor Sie eine Nachricht einreihen.",
+          "incognitoHint": "Warten Sie im Inkognito-Chat, bis die Antwort fertig ist.",
+          "sendHint": "Im nächsten Schritt dieser Antwort senden",
+          "interruptHint": "Aktuelle Arbeit unterbrechen und diese Nachricht senden",
+          "sendLabel": "Senden",
+          "queueLabel": "Einreihen",
+          "interruptKeyboardHint": "Enter zum Unterbrechen · Strg oder Command + Enter zum Einreihen",
+          "interruptLabel": "Unterbrechen",
+          "waitHint": "Warten Sie, bis die Antwort fertig ist.",
+          "ctrlKey": "Strg"
+        },
+        "stopSubagentsButton": {
+          "label": "Unteragenten stoppen"
         }
       },
       "baseInputBar": {
@@ -12519,9 +12599,6 @@
         "content": {
           "ariaLabel": "Skill-Auswahl"
         },
-        "empty": {
-          "text": "Keine passenden Skills"
-        },
         "mcpServersGroup": {
           "label": "MCP-Server"
         },
@@ -12560,6 +12637,19 @@
           "tooltip": "Diese Kachel durch ihren vollständigen Text ersetzen"
         }
       },
+      "richTile": {
+        "mentionTile": {
+          "removeButton": {
+            "ariaLabel": "{name} entfernen"
+          }
+        },
+        "pasteTile": {
+          "ariaLabel": "Eingefügter Text: {preview}, {meta}",
+          "removeButton": {
+            "ariaLabel": "Eingefügten Text entfernen"
+          }
+        }
+      },
       "plusMenuButton": {
         "trigger": {
           "ariaLabel": "Hinzufügen-Menü öffnen",
@@ -12568,16 +12658,26 @@
       },
       "queuedMessageBar": {
         "discardButton": {
-          "tooltip": "Nachricht aus der Warteschlange entfernen"
+          "tooltip": "Nachricht aus der Warteschlange entfernen",
+          "ariaLabel": "Nachricht aus der Warteschlange entfernen: {message}"
         },
         "editHint": {
           "label": "bearbeiten ·"
         },
-        "item": {
-          "ariaLabel": "Nachricht in der Warteschlange umschalten"
-        },
         "removeHint": {
           "label": "entfernen"
+        },
+        "editButton": {
+          "tooltip": "Eingereihte Nachricht bearbeiten",
+          "clearDraftTooltip": "Leeren Sie Ihren Entwurf, um eine eingereihte Nachricht zu bearbeiten",
+          "ariaLabel": "Eingereihte Nachricht bearbeiten: {message}"
+        },
+        "sendButton": {
+          "tooltip": "Aktuelle Arbeit unterbrechen und diese Nachricht senden",
+          "ariaLabel": "Jetzt senden: {message}"
+        },
+        "sendHint": {
+          "label": "jetzt senden ·"
         }
       },
       "sharedAppInputBar": {
@@ -12587,6 +12687,17 @@
         "startSessionButton": {
           "label": "Neue Sitzung starten"
         }
+      },
+      "pendingMessages": {
+        "submitFailed": "Die Nachricht konnte nicht gesendet werden.",
+        "withdrawFailed": "Die ausstehende Nachricht konnte nicht entfernt werden.",
+        "loadFailed": "Ausstehende Nachrichten konnten nicht geladen werden.",
+        "alreadyAccepted": "Diese Nachricht wurde bereits angenommen und ist nicht mehr ausstehend.",
+        "interruptFailed": "Diese Nachricht konnte nicht sofort gesendet werden. Sie bleibt ausstehend.",
+        "stopSubagentsFailed": "Die Unteragenten konnten nicht gestoppt werden."
+      },
+      "pendingToolApproval": {
+        "toast": "Geben Sie zuerst die ausstehenden Tool-Aufrufe frei oder lehnen Sie sie ab."
       }
     },
     "mcpApiKey": {
@@ -12692,6 +12803,9 @@
         },
         "toast": "Neuer Chat aus dieser Nachricht erstellt.",
         "toastFilesSkipped": "Neuer Chat erstellt. {count, plural, one {# Anhang konnte} other {# Anhänge konnten}} nicht erneut angehängt werden."
+      },
+      "agentResults": {
+        "received": "Ergebnisse der Subagenten empfangen"
       },
       "codeBlock": {
         "copyButton": {
@@ -13052,6 +13166,15 @@
           },
           "working": {
             "label": "In Arbeit"
+          },
+          "waitingForApproval": {
+            "label": "Wartet auf Ihre Freigabe"
+          },
+          "runningCommand": {
+            "label": "Befehl wird ausgeführt"
+          },
+          "editingFiles": {
+            "label": "Dateien werden bearbeitet"
           }
         },
         "internalSearch": {
@@ -13181,13 +13304,61 @@
           "researchAgent": "Recherche-Agent",
           "thinking": "Nachdenken",
           "tool": "Werkzeug",
-          "webSearch": "Websuche"
+          "webSearch": "Websuche",
+          "terminal": "Terminal",
+          "applyPatch": "Patch anwenden",
+          "editFile": "Datei bearbeiten",
+          "writeFile": "Datei schreiben"
         },
         "webSearch": {
           "searching": {
             "status": "Durchsucht das Web"
           }
+        },
+        "sandbox": {
+          "exec": {
+            "status": "{phase, select, running {Befehl wird ausgeführt} started {Befehl gestartet} failed {Befehl fehlgeschlagen} canceled {Abgebrochen} done {Befehl ausgeführt} other {Befehl ausgeführt}}",
+            "workdir": {
+              "label": "In {workdir}"
+            }
+          },
+          "stdin": {
+            "status": "{kind, select, send {{phase, select, running {Eingabe wird an Sitzung {sessionId} gesendet} failed {Eingabe an Sitzung {sessionId} konnte nicht gesendet werden} canceled {Abgebrochen} done {Eingabe an Sitzung {sessionId} gesendet} other {Eingabe an Sitzung {sessionId} gesendet}}} check {{phase, select, running {Sitzung {sessionId} wird geprüft} failed {Sitzung {sessionId} konnte nicht geprüft werden} canceled {Abgebrochen} done {Sitzung {sessionId} geprüft} other {Sitzung {sessionId} geprüft}}} other {Sitzung {sessionId}}}"
+          },
+          "output": {
+            "title": "Ausgabe"
+          },
+          "exitCode": {
+            "label": "Exit-Code {exitCode}"
+          },
+          "completion": {
+            "label": "{completion, select, signaled {Durch ein Signal beendet} canceled {Abgebrochen} deadline_exceeded {Am Zeitlimit beendet} other {Beendet}}"
+          },
+          "stillRunning": {
+            "label": "Läuft noch (Sitzung {sessionId})"
+          },
+          "truncated": {
+            "label": "Ausgabe gekürzt"
+          },
+          "noOutput": {
+            "text": "Keine Ausgabe"
+          },
+          "patch": {
+            "edited": {
+              "status": "{count, plural, one {# Datei bearbeitet} other {# Dateien bearbeitet}}"
+            },
+            "failed": {
+              "status": "Bearbeitung fehlgeschlagen"
+            },
+            "title": "Patch"
+          },
+          "stopped": {
+            "status": "Gestoppt"
+          }
         }
+      },
+      "toolApproval": {
+        "agentRequest": "{agent} möchte {tool} ausführen"
       },
       "toolbar": {
         "branchButton": {
@@ -14409,6 +14580,54 @@
         "decision": "Entscheidung",
         "vision": "Vision"
       }
+    },
+    "payloadView": {
+      "empty": {
+        "label": "Keine Nutzdaten."
+      },
+      "showLess": {
+        "button": "Weniger anzeigen"
+      },
+      "showMore": {
+        "button": "Mehr anzeigen"
+      }
+    },
+    "approvalCard": {
+      "approveChat": {
+        "button": "Für diesen Chat freigeben",
+        "tooltip": "Jetzt freigeben und dieses Tool für den Rest dieses Chats ohne erneute Nachfrage ausführen"
+      },
+      "approveOnce": {
+        "ariaLabel": "Diese Aktion einmalig genehmigen",
+        "button": "Einmalig genehmigen"
+      },
+      "approveSession": {
+        "button": "Für Sitzung genehmigen",
+        "tooltip": "Übereinstimmende Aktionen für diese Sitzung genehmigen"
+      },
+      "deadline": "Bis {time} genehmigen",
+      "header": {
+        "required": "Freigabe angefordert: {headline}"
+      },
+      "headline": {
+        "multiAction": "{count, plural, one {# Aktion} other {# Aktionen}} in {app}",
+        "singleAction": "{action} in {app}"
+      },
+      "reject": {
+        "ariaLabel": "Diese Aktion ablehnen",
+        "button": "Ablehnen"
+      },
+      "record": {
+        "approved": "Freigegeben: {headline}",
+        "closed": "Wartet nicht mehr: {headline}",
+        "disabled": "Deaktiviert: {headline}",
+        "expired": "Zeitüberschreitung: {headline}",
+        "rejected": "Nicht freigegeben: {headline}",
+        "approvedForChat": "Für diesen Chat freigegeben: {headline}",
+        "approvedForSession": "Für diese Sitzung freigegeben: {headline}"
+      },
+      "submitError": "Ihre Entscheidung konnte nicht gesendet werden. Versuchen Sie es erneut.",
+      "actionWithDescription": "{action}: {description}"
     }
   },
   "craft": {
@@ -14421,50 +14640,6 @@
       },
       "switch": {
         "ariaLabel": "Agent wechseln"
-      }
-    },
-    "approvals": {
-      "approveOnce": {
-        "ariaLabel": "Diese Aktion einmalig genehmigen",
-        "button": "Einmalig genehmigen"
-      },
-      "approveSession": {
-        "button": "Für Sitzung genehmigen",
-        "tooltip": "Übereinstimmende Aktionen für diese Sitzung genehmigen"
-      },
-      "details": {
-        "hideAriaLabel": "Details ausblenden",
-        "showAriaLabel": "Details anzeigen"
-      },
-      "header": {
-        "required": "Genehmigung erforderlich: {headline}"
-      },
-      "headline": {
-        "multiAction": "{count, plural, one {# Aktion} other {# Aktionen}} in {app}",
-        "singleAction": "{action} in {app}"
-      },
-      "payload": {
-        "empty": {
-          "label": "Keine Nutzdaten."
-        },
-        "showLess": {
-          "button": "Weniger anzeigen"
-        },
-        "showMore": {
-          "button": "Mehr anzeigen"
-        }
-      },
-      "reject": {
-        "ariaLabel": "Diese Aktion ablehnen",
-        "button": "Ablehnen"
-      },
-      "status": {
-        "approved": "Genehmigt",
-        "rejected": "Abgelehnt",
-        "expired": "Abgelaufen"
-      },
-      "submit": {
-        "errorFallback": "Entscheidung konnte nicht übermittelt werden"
       }
     },
     "apps": {
@@ -14602,7 +14777,7 @@
         "duplicateSkillName": "Die App „{appName}“ hat bereits einen verknüpften Skill namens „{skillName}“. Laden Sie einen Skill mit anderem Namen hoch."
       },
       "mcpPolicy": {
-        "description": "Legen Sie fest, was der Craft-Agent mit den Tools dieses MCP-Servers tun darf.",
+        "description": "Legen Sie fest, welche Tools im Chat und in Craft automatisch ausgeführt werden, eine Freigabe anfordern oder deaktiviert sind.",
         "emptyPolicies": "Keine aktivierten Tools auf diesem Server. Aktivieren Sie Tools zuerst auf der MCP-Aktionsseite.",
         "saveButton": "Speichern",
         "title": "{name} bearbeiten"
@@ -15799,7 +15974,7 @@
     "actionPolicies": {
       "appTitle": "{name} Genehmigungseinstellungen",
       "title": "Genehmigungseinstellungen",
-      "personalDescription": "Diese Einstellungen legen fest, ob Aktionen in Craft-Unterhaltungen und neuen Aufgaben automatisch ausgeführt werden oder eine Genehmigung erfordern; bestehende Aufgaben behalten ihre eigenen Einstellungen.",
+      "personalDescription": "Diese Einstellungen legen fest, ob Aktionen in Craft-Unterhaltungen, neuen Aufgaben und MCP-Toolaufrufen im Chat automatisch ausgeführt werden oder eine Genehmigung erfordern; bestehende Aufgaben behalten ihre eigenen Einstellungen.",
       "taskDescription": "Wählen Sie die Plugins für diese Aufgabe und legen Sie fest, welche Aktionen automatisch ausgeführt werden. Änderungen gelten nur für diese Aufgabe.",
       "newTaskDescription": "Aktivieren Sie ein Plugin, um mit Ihren aktuellen Aktionseinstellungen zu beginnen.",
       "workspace_disabled": "Für den Arbeitsbereich deaktiviert",
@@ -15815,9 +15990,6 @@
       "saveError": "Genehmigungseinstellungen konnten nicht gespeichert werden.",
       "emptyActions": "Keine bekannten Aktionen. Unbekannte Aktionen erfordern eine Genehmigung.",
       "emptyApps": "Keine Apps verfügbar.",
-      "expired": "Die Genehmigungsfrist ist abgelaufen. Die Aktion wurde nicht ausgeführt.",
-      "rejected": "Anfrage abgelehnt. Diese Anfrage wurde nicht ausgeführt.",
-      "deadline": "Bis {time} genehmigen",
       "agentPermissionRequired": "Dieser Lauf wurde gestoppt, weil eine Aktion eine Genehmigung benötigte. Prüfen Sie die Berechtigungen und starten Sie erneut.",
       "enableForTask": "Für diese Aufgabe aktivieren",
       "enableAppForTask": "{app} für diese Aufgabe aktivieren",
@@ -15841,6 +16013,12 @@
       "resetDefaults": "Alle auf Standardwerte zurücksetzen",
       "resetAll": "Alle auf Workspace-Standardwerte zurücksetzen",
       "workspaceDisabledTooltip": "Ein Admin hat diese Aktion für den Workspace deaktiviert."
+    },
+    "skillRuntimeNotice": {
+      "title": "{count, plural, one {# Skill wurde nicht geladen} other {# Skills wurden nicht geladen}}",
+      "description": "Diese Sitzung kann {names} nicht verwenden. Ihre Skills müssen in {maxSize} und {maxFiles, number} Dateien passen. Deaktivieren Sie Skills, die Sie nicht brauchen, um Platz zu schaffen.",
+      "manage": "Skills verwalten",
+      "dismiss": "Schließen"
     }
   },
   "knowledge": {
@@ -16452,6 +16630,12 @@
       "title": "Chats",
       "toasts": {
         "saveFailed": "Einstellungen konnten nicht gespeichert werden"
+      },
+      "sendBehavior": {
+        "title": "Sendeverhalten während der Verarbeitung",
+        "description": "Wählen Sie, was Enter und die Senden-Taste während einer Antwort tun. Strg/Cmd+Enter reiht immer eine Folgenachricht ein.",
+        "afterStep": "Nach dem aktuellen Schritt",
+        "interrupt": "Aktuelle Arbeit unterbrechen"
       }
     },
     "connectors": {
@@ -17398,12 +17582,6 @@
         },
         "installation": {
           "title": "Installation",
-          "available": "Zur Installation verfügbar",
-          "default": "Standardmäßig installiert",
-          "required": "Erforderlich",
-          "availableDescription": "Nutzer können jederzeit installieren oder deinstallieren.",
-          "defaultDescription": "Automatisch installiert. Nutzer können jederzeit deaktivieren oder deinstallieren.",
-          "requiredDescription": "Automatisch installiert. Nutzer können nicht deaktivieren oder deinstallieren.",
           "description": "Wählen Sie, wie dieser Skill für alle Personen mit Zugriff installiert wird."
         },
         "description": "Wählen Sie, wer diesen Skill nutzen kann und wie er installiert wird.",
@@ -17418,7 +17596,28 @@
         },
         "publishWarning": {
           "title": "Die Veröffentlichung kann nicht rückgängig gemacht werden",
-          "description": "Nach dem Speichern kann jeder in der Organisation diesen Skill verwenden. Sie können ihn danach nicht wieder privat machen. Nur ein Administrator kann ihn löschen."
+          "description": "Nach dem Speichern kann jeder in der Organisation diesen Skill verwenden. Sie können ihn danach nicht wieder privat machen. Nur ein Administrator kann ihn löschen.",
+          "reviewDescription": "Der Skill bleibt privat, bis ein Admin die Anfrage genehmigt. Nach der Genehmigung können Sie ihn nicht wieder privat machen."
+        },
+        "reviewRequestedToast": {
+          "message": "Ihre Veröffentlichungsanfrage wurde einem Admin zur Prüfung gesendet."
+        },
+        "publishOff": {
+          "title": "Die Veröffentlichung ist deaktiviert",
+          "description": "Ein Admin hat die Veröffentlichung in der Organisation deaktiviert. Bitten Sie einen Admin, diesen Skill zu veröffentlichen."
+        },
+        "sharingOff": {
+          "title": "Teilen ist deaktiviert",
+          "description": "Ein Admin hat das Teilen mit Personen und Gruppen deaktiviert. Bitte einen Skill-Manager, diesen Skill zu teilen."
+        },
+        "groupAccess": {
+          "title": "Gruppenzugriff",
+          "description": "Standardmäßig verwendet jede Gruppe die Einstellung der Organisation. Eine Gruppeneinstellung ersetzt sie für die Mitglieder der Gruppe, auch wenn sie strenger ist.",
+          "add": "Gruppe hinzufügen",
+          "select": "Einstellung für {name}",
+          "remove": "{name} entfernen",
+          "shared": "Mit dieser Gruppe geteilt",
+          "settingOnly": "Nur Gruppeneinstellung"
         }
       },
       "placeholders": {
@@ -17426,7 +17625,54 @@
       },
       "tabs": {
         "details": "Details",
-        "sharing": "Freigabe"
+        "sharing": "Freigabe",
+        "versions": "Versionen"
+      },
+      "versions": {
+        "tableLabel": "Skill-Versionen",
+        "columns": {
+          "version": "Version",
+          "madeBy": "Erstellt von",
+          "date": "Datum"
+        },
+        "versionLabel": "Version {number}",
+        "currentBadge": "Aktuell",
+        "unknownAuthor": "Unbekannt",
+        "previewRow": {
+          "ariaLabel": "Vorschau von Version {number}"
+        },
+        "restore": {
+          "label": "Wiederherstellen",
+          "ariaLabel": "Version {number} wiederherstellen",
+          "successToast": "Version {number} als Version {newNumber} wiederhergestellt.",
+          "unchangedToast": "Version {number} hat dieselben Dateien wie die aktuelle Version.",
+          "failedToast": "Diese Version konnte nicht wiederhergestellt werden.",
+          "unsavedChanges": {
+            "title": "Speichern Sie zuerst Ihre Änderungen",
+            "description": "Speichern oder verwerfen Sie die Änderungen im Editor, bevor Sie eine Version wiederherstellen."
+          }
+        },
+        "loadError": {
+          "title": "Versionen konnten nicht geladen werden",
+          "description": "Versuchen Sie es später erneut."
+        },
+        "preview": {
+          "back": "Alle Versionen",
+          "loadError": {
+            "title": "Diese Version konnte nicht geladen werden"
+          }
+        },
+        "status": {
+          "pending": "Prüfung ausstehend",
+          "published": "Veröffentlicht"
+        },
+        "publishUpdate": {
+          "label": "Update veröffentlichen",
+          "successToast": "Version {number} für die Organisation veröffentlicht.",
+          "failedToast": "Dieses Update konnte nicht veröffentlicht werden.",
+          "sentForReviewToast": "Version {number} wurde einem Admin zur Prüfung gesendet.",
+          "offNotice": "Die Veröffentlichung ist deaktiviert. Bitten Sie einen Admin, dieses Update zu veröffentlichen."
+        }
       }
     },
     "page": {
@@ -17456,7 +17702,8 @@
       "empty": {
         "noMatches": {
           "description": "Versuchen Sie eine andere Suche.",
-          "title": "Keine passenden Skills"
+          "title": "Keine passenden Skills",
+          "groupDescription": "Keine Skills in dieser Gruppe passen. Versuchen Sie eine andere Gruppe oder Suche."
         },
         "noSkills": {
           "title": "Noch keine benutzerdefinierten Skills",
@@ -17585,6 +17832,74 @@
       "publishWarning": {
         "title": "Die Veröffentlichung kann nicht rückgängig gemacht werden",
         "description": "Nach dem Anwenden kann jeder in der Organisation die ausgewählten Skills verwenden. Veröffentlichte Skills können nicht wieder privat gemacht werden. Nur ein Administrator kann sie löschen."
+      }
+    },
+    "reviewRequests": {
+      "title": "Veröffentlichungsanfragen",
+      "description": "Genehmigen oder ablehnen Sie Anfragen, Skills für die Organisation zu veröffentlichen.",
+      "columns": {
+        "skill": "Skill",
+        "version": "Version",
+        "author": "Autor",
+        "saved": "Gespeichert"
+      },
+      "unnamedSkill": "Unbenannter Skill",
+      "review": {
+        "label": "Prüfen",
+        "ariaLabel": "{name} prüfen"
+      },
+      "approve": {
+        "label": "Genehmigen"
+      },
+      "deny": {
+        "label": "Ablehnen"
+      },
+      "approvedToast": "Version {number} von {name} veröffentlicht.",
+      "deniedToast": "Version {number} von {name} abgelehnt.",
+      "failedToast": "Diese Anfrage konnte nicht aktualisiert werden.",
+      "version": {
+        "firstPublish": "v{number} · Erste Veröffentlichung",
+        "update": "v{number} · Update von v{published}"
+      }
+    },
+    "installationPolicy": {
+      "REQUIRED": {
+        "label": "Erforderlich",
+        "description": "Installiert und immer aktiv. Mitglieder können es nicht deaktivieren."
+      },
+      "DEFAULT": {
+        "label": "Standardmäßig installiert",
+        "description": "Für jedes Mitglied installiert. Mitglieder können es deaktivieren."
+      },
+      "AVAILABLE": {
+        "label": "Zur Installation verfügbar",
+        "description": "Mitglieder finden es und aktivieren es bei Bedarf."
+      },
+      "NOT_AVAILABLE": {
+        "label": "Nicht verfügbar",
+        "description": "Ausgeblendet. Mitglieder können es weder finden noch aktivieren."
+      },
+      "inherit": {
+        "label": "{scope, select, group {Einstellung der Organisation} other {Standardzugriff}}",
+        "labelWithPolicy": "{scope, select, group {Einstellung der Organisation ({policy})} other {Standardzugriff ({policy})}}",
+        "description": "{scope, select, group {Keine Gruppeneinstellung. Die Gruppe verwendet die Einstellung der Organisation.} other {Keine eigene Einstellung. Der Skill verwendet den Standardzugriff, auch nachdem ein Admin ihn ändert.}}"
+      }
+    },
+    "groups": {
+      "filter": {
+        "placeholder": "Nach Gruppe filtern",
+        "all": "Alle Gruppen"
+      },
+      "card": "Gruppen: {groups}",
+      "entry": "{name}: {policy}"
+    },
+    "limit": {
+      "refused": "Diese Änderung bringt Sie über das Skill-Limit von {maxSize} oder {maxFiles, number} Dateien. Deaktivieren Sie Skills, die Sie nicht verwenden, und versuchen Sie es erneut.",
+      "banner": {
+        "title": "{count, plural, one {# Benutzer ist über dem Skill-Limit} other {# Benutzer sind über dem Skill-Limit}}",
+        "description": "Gruppeneinstellungen und Freigaben können einen Benutzer über {maxSize} oder {maxFiles, number} Dateien an Skills bringen. Einige seiner Skills werden dann eventuell nicht geladen. Ändern Sie die Gruppeneinstellungen oder bitten Sie Benutzer, Skills auszuschalten.",
+        "user": "{email}: {size}, {files, plural, one {# Datei} other {# Dateien}}, {notLoaded, plural, one {# Skill nicht geladen} other {# Skills nicht geladen}}",
+        "more": "Und {count, number} weitere."
       }
     }
   },

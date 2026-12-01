@@ -4,10 +4,12 @@ daemon behind its pass-through."""
 import hashlib
 import io
 import itertools
+import posixpath
 import shlex
 import threading
 import time
 import zipfile
+import zlib
 from collections.abc import Iterator
 from concurrent import futures
 from dataclasses import dataclass, field
@@ -61,6 +63,10 @@ _DAEMON_REASON_CODES: dict[SandboxDaemonErrorReason, grpc.StatusCode] = {
     SandboxDaemonErrorReason.LIMIT_EXCEEDED: grpc.StatusCode.RESOURCE_EXHAUSTED,
     SandboxDaemonErrorReason.EXECUTION_CAP_REACHED: grpc.StatusCode.RESOURCE_EXHAUSTED,
 }
+
+# The guest daemon's files.TopFilesRoot.
+TOP_FILES_ROOT = ".onyx-top-level"
+WORKSPACES = "/home/onyx/workspaces"
 
 
 def _abort(
@@ -126,6 +132,7 @@ class FakeHostAgent(hostagent_pb2_grpc.HostAgentServicer):
         self.refuse_create_times: int | None = None
         self.next_generation = 1_000
         self.create_calls = 0
+        self.list_calls = 0
         self.stop_calls: list[tuple[str, int, int]] = []
         # (sandbox_id, attempt, sandboxd_key) of every Create.
         self.create_requests: list[tuple[str, int, str]] = []
@@ -143,6 +150,14 @@ class FakeHostAgent(hostagent_pb2_grpc.HostAgentServicer):
         self.executions: dict[str, dict[str, FakeExecution]] = {}
         # (sandbox_id, session_id, path) -> bytes of a regular file.
         self.files: dict[tuple[str, str, str], bytes] = {}
+        # Permission bits of a file in `files`; 0o644 when absent.
+        self.file_modes: dict[tuple[str, str, str], int] = {}
+        # (sandbox_id, session_id, path) -> target of a symlink, as stored.
+        self.links: dict[tuple[str, str, str], str] = {}
+        # StatFiles facts of a path, as the guest daemon's os.Root reports
+        # them (the Go tests own those rules). Other paths get the facts of
+        # their own entry, and a link names nothing.
+        self.path_stats: dict[tuple[str, str, str], sandboxd_pb2.PathStat] = {}
         # ZipFiles fails with LIMIT_EXCEEDED over this many input bytes.
         self.zip_max_input_bytes: int | None = None
         # Spooled captures by ID, and "object storage" by presigned URL.
@@ -158,6 +173,8 @@ class FakeHostAgent(hostagent_pb2_grpc.HostAgentServicer):
         self._ids = itertools.count(1)
         # Execution IDs of every Cancel.
         self.cancel_calls: list[str] = []
+        # Cancel fails with this reason, and the execution goes on.
+        self.cancel_error: SandboxDaemonErrorReason | None = None
         # Start and Run refuse with EXECUTION_CAP_REACHED at this many
         # running executions of a VM.
         self.max_running_executions = 64
@@ -169,10 +186,21 @@ class FakeHostAgent(hostagent_pb2_grpc.HostAgentServicer):
         self.stopped_attempts: set[tuple[str, int]] = set()
         # ListFiles returns at most this many entries (None: 10,000).
         self.list_max_entries: int | None = None
+        # False: an older root drive whose daemon has no StatFiles.
+        self.stat_files_supported = True
         # Seconds each Stop waits before it runs.
         self.stop_delay_seconds = 0.0
+        # CaptureSession waits this long first; a cancelled call ends early
+        # and spools nothing (like the agent).
+        self.capture_delay_seconds = 0.0
+        self.capture_started = threading.Event()
+        self.capture_cancelled = threading.Event()
+        self.drain_state = hostagent_pb2.DRAIN_STATE_ACTIVE
         # Seconds each guest daemon Init waits before it runs.
         self.init_delay_seconds = 0.0
+        # Like grpc-go, the agent resets a stream with CANCELLED at its
+        # deadline; this many seconds early models a reset that wins the race.
+        self.stream_reset_lead_seconds: float | None = None
 
     def add_vm(
         self,
@@ -323,6 +351,7 @@ class FakeHostAgent(hostagent_pb2_grpc.HostAgentServicer):
         context: grpc.ServicerContext,  # noqa: ARG002
     ) -> hostagent_pb2.ListResponse:
         with self.lock:
+            self.list_calls += 1
             return hostagent_pb2.ListResponse(vms=list(self.vms.values()))
 
     def NodeInfo(  # noqa: N802
@@ -343,6 +372,7 @@ class FakeHostAgent(hostagent_pb2_grpc.HostAgentServicer):
                 disk_free_mib=100_000,
                 max_vms=self.max_vms,
                 vm_slots_used=len(self.vms) + self.other_slots,
+                drain=hostagent_pb2.DrainStatus(state=self.drain_state),
             )
 
     def CloseConnections(  # noqa: N802
@@ -365,6 +395,9 @@ class FakeHostAgent(hostagent_pb2_grpc.HostAgentServicer):
             del self.managed_active[slot_key]
         for key in [k for k in self.files if k[0] == sandbox_id]:
             del self.files[key]
+            self.file_modes.pop(key, None)
+        for key in [k for k in self.links if k[0] == sandbox_id]:
+            del self.links[key]
 
     def _check_instance(
         self,
@@ -392,6 +425,13 @@ class FakeHostAgent(hostagent_pb2_grpc.HostAgentServicer):
         request: hostagent_pb2.CaptureSessionRequest,
         context: grpc.ServicerContext,
     ) -> hostagent_pb2.CaptureSessionResponse:
+        self.capture_started.set()
+        waited_until = time.monotonic() + self.capture_delay_seconds
+        while time.monotonic() < waited_until:
+            if not context.is_active():
+                self.capture_cancelled.set()
+                abort_with_reason(context, HostAgentErrorReason.INTERNAL, "cancelled")
+            time.sleep(0.05)
         with self.lock:
             self._check_instance(
                 context,
@@ -413,6 +453,23 @@ class FakeHostAgent(hostagent_pb2_grpc.HostAgentServicer):
                 path: data
                 for path, data in selected.items()
                 if not _skipped(path, exclude, skip_hidden=False)
+            }
+            # Like the daemon: top-level files go under TOP_FILES_ROOT. Files
+            # directly in a TOP_FILES_ROOT directory stay there, unless a
+            # top-level entry has the same name.
+            top_names = {
+                p.split("/", 1)[0]
+                for (sid, session, p) in self.files
+                if sid == request.sandbox_id and session == request.session_id
+            }
+            members = {
+                p if "/" in p else f"{TOP_FILES_ROOT}/{p}": d
+                for p, d in members.items()
+                if not p.startswith(f"{TOP_FILES_ROOT}/")
+                or (
+                    p.count("/") == 1
+                    and p.removeprefix(f"{TOP_FILES_ROOT}/") not in top_names
+                )
             }
             archive = _zip(members)
             capture_id = self.next_id("cap")
@@ -495,7 +552,10 @@ class FakeHostAgent(hostagent_pb2_grpc.HostAgentServicer):
                 abort_with_reason(
                     context, HostAgentErrorReason.ARCHIVE_MISMATCH, "other archive"
                 )
-            members = _unzip(archive)
+            archived = _unzip(archive)
+            members = {
+                p.removeprefix(f"{TOP_FILES_ROOT}/"): d for p, d in archived.items()
+            }
             roots = {p.split("/", 1)[0] for p in members}
             for key in [
                 k
@@ -509,7 +569,7 @@ class FakeHostAgent(hostagent_pb2_grpc.HostAgentServicer):
             return hostagent_pb2.RestoreSessionResponse(
                 files=len(members),
                 expanded_bytes=sum(len(d) for d in members.values()),
-                roots=sorted({p.split("/", 1)[0] for p in members}),
+                roots=sorted({p.split("/", 1)[0] for p in archived}),
             )
 
     def PutManagedImage(  # noqa: N802
@@ -762,6 +822,7 @@ class FakeSandboxd(sandboxd_pb2_grpc.SandboxdServicer):
         if argv[:2] == ["bash", "-c"] and len(argv) == 3:
             script = shlex.split(argv[2])
         if not script or script[0] not in (
+            "say",
             "echo",
             "fail",
             "cat",
@@ -792,6 +853,9 @@ class FakeSandboxd(sandboxd_pb2_grpc.SandboxdServicer):
         elif argv[0] == "echo":
             execution.stdout = (" ".join(argv[1:]) + "\n").encode()
             execution.end(sandboxd_pb2.EXITED, 0)
+        elif argv[0] == "say":
+            # Prints its arguments, then runs until it is killed.
+            execution.stdout = (" ".join(argv[1:]) + "\n").encode()
         elif argv[0] == "fail":
             execution.stderr = b"failed\n"
             execution.end(sandboxd_pb2.EXITED, int(argv[1]))
@@ -799,6 +863,61 @@ class FakeSandboxd(sandboxd_pb2_grpc.SandboxdServicer):
             execution
         )
         return execution
+
+    def _stat(self, key: tuple[str, str, str]) -> sandboxd_pb2.PathStat:
+        """The canned facts of a path, else those of its own entry. Call
+        with the lock held."""
+        canned = self.agent.path_stats.get(key)
+        if canned is not None:
+            return canned
+        sandbox_id, session_id, rel = key
+        target = self.agent.links.get(key)
+        if target is not None:
+            return sandboxd_pb2.PathStat(
+                exists=True,
+                type=sandboxd_pb2.FILE_TYPE_SYMLINK,
+                mode=0o777,
+                link_target=target,
+                target_error=sandboxd_pb2.STAT_ERROR_MISSING,
+            )
+        if key in self.agent.files:
+            kind, mode = (
+                sandboxd_pb2.FILE_TYPE_REGULAR,
+                self.agent.file_modes.get(key, 0o644),
+            )
+        elif rel == "." or any(
+            k[:2] == (sandbox_id, session_id) and k[2].startswith(rel + "/")
+            for k in itertools.chain(self.agent.files, self.agent.links)
+        ):
+            kind, mode = sandboxd_pb2.FILE_TYPE_DIRECTORY, 0o755
+        else:
+            return sandboxd_pb2.PathStat(target_error=sandboxd_pb2.STAT_ERROR_MISSING)
+        return sandboxd_pb2.PathStat(
+            exists=True,
+            type=kind,
+            mode=mode,
+            target_type=kind,
+            target_mode=mode,
+            # A stable identity per entry of the fake.
+            device=1,
+            inode=zlib.crc32(rel.encode()) + 1,
+        )
+
+    def StatFiles(  # noqa: N802
+        self, request: sandboxd_pb2.StatFilesRequest, context: grpc.ServicerContext
+    ) -> sandboxd_pb2.StatFilesResponse:
+        with self.agent.lock:
+            sandbox_id = self._ready(context)
+            if not self.agent.stat_files_supported:
+                context.abort(grpc.StatusCode.UNIMPLEMENTED, "unknown method")
+            stats: list[sandboxd_pb2.PathStat] = []
+            for path in request.paths:
+                rel = self._check_path(context, path) if path.strip("/.") else "."
+                stat = sandboxd_pb2.PathStat()
+                stat.CopyFrom(self._stat((sandbox_id, request.session_id, rel)))
+                stat.path = rel
+                stats.append(stat)
+            return sandboxd_pb2.StatFilesResponse(stats=stats)
 
     def _execution(
         self, context: grpc.ServicerContext, execution_id: str
@@ -871,6 +990,7 @@ class FakeSandboxd(sandboxd_pb2_grpc.SandboxdServicer):
         """Like the daemon: output as it comes, then the result. A client
         that goes away ends the stream, not the command."""
         offsets = [stdout_offset, stderr_offset]
+        reset_lead = self.agent.stream_reset_lead_seconds
         while True:
             with self.agent.lock:
                 while (
@@ -880,6 +1000,14 @@ class FakeSandboxd(sandboxd_pb2_grpc.SandboxdServicer):
                     and len(execution.stdout) <= offsets[0]
                     and len(execution.stderr) <= offsets[1]
                 ):
+                    if (
+                        reset_lead is not None
+                        and context.time_remaining() <= reset_lead
+                    ):
+                        context.abort(
+                            grpc.StatusCode.CANCELLED,
+                            "Received RST_STREAM with error code 8",
+                        )
                     self.agent.ended.wait(timeout=0.05)
                 if execution.vm_gone:
                     abort_with_reason(
@@ -943,6 +1071,8 @@ class FakeSandboxd(sandboxd_pb2_grpc.SandboxdServicer):
         with self.agent.lock:
             execution = self._execution(context, request.execution_id)
             self.agent.cancel_calls.append(request.execution_id)
+            if self.agent.cancel_error is not None:
+                abort_daemon(context, self.agent.cancel_error, "cancel failed")
             already_ended = execution.result is not None
             soft = request.signal in (
                 sandboxd_pb2.CANCEL_SIGNAL_SIGINT,
@@ -984,7 +1114,8 @@ class FakeSandboxd(sandboxd_pb2_grpc.SandboxdServicer):
                 ]
             )
 
-    # Files: an in-memory tree of regular files; directories are implied.
+    # Files: an in-memory tree of regular files and symlinks; directories
+    # are implied.
 
     @staticmethod
     def _check_path(context: grpc.ServicerContext, path: str) -> str:
@@ -1001,7 +1132,7 @@ class FakeSandboxd(sandboxd_pb2_grpc.SandboxdServicer):
 
     @staticmethod
     def _info(
-        path: str, size: int, *, directory: bool = False
+        path: str, size: int, *, directory: bool = False, mode: int = 0o644
     ) -> sandboxd_pb2.FileInfo:
         return sandboxd_pb2.FileInfo(
             path=path,
@@ -1010,8 +1141,28 @@ class FakeSandboxd(sandboxd_pb2_grpc.SandboxdServicer):
             if directory
             else sandboxd_pb2.FILE_TYPE_REGULAR,
             size=size,
-            mode=0o755 if directory else 0o644,
+            mode=0o755 if directory else mode,
         )
+
+    def _followed(
+        self, context: grpc.ServicerContext, key: tuple[str, str, str]
+    ) -> tuple[str, str, str]:
+        """The file a path names through its links, inside the session
+        directory as the daemon's root confines it. Call with the lock held."""
+        for _ in range(40):
+            target = self.agent.links.get(key)
+            if target is None:
+                return key
+            joined = posixpath.normpath(
+                posixpath.join(posixpath.dirname(key[2]), target)
+            )
+            if posixpath.isabs(target) or joined.startswith(".."):
+                abort_daemon(
+                    context, SandboxDaemonErrorReason.INVALID_ARGUMENT, "escapes"
+                )
+            key = (key[0], key[1], joined)
+        abort_daemon(context, SandboxDaemonErrorReason.INVALID_ARGUMENT, "loop")
+        raise AssertionError("unreachable")
 
     def ReadFile(  # noqa: N802
         self, request: sandboxd_pb2.ReadFileRequest, context: grpc.ServicerContext
@@ -1019,13 +1170,15 @@ class FakeSandboxd(sandboxd_pb2_grpc.SandboxdServicer):
         with self.agent.lock:
             sandbox_id = self._ready(context)
             path = self._check_path(context, request.path)
-            data = self.agent.files.get((sandbox_id, request.session_id, path))
+            key = self._followed(context, (sandbox_id, request.session_id, path))
+            data = self.agent.files.get(key)
             if data is None:
                 abort_daemon(context, SandboxDaemonErrorReason.FILE_NOT_FOUND, path)
                 raise AssertionError("unreachable")
+            mode = self.agent.file_modes.get(key, 0o644)
         end = request.offset + request.length if request.length else len(data)
         body = data[request.offset : end]
-        yield sandboxd_pb2.ReadFileResponse(info=self._info(path, len(data)))
+        yield sandboxd_pb2.ReadFileResponse(info=self._info(path, len(data), mode=mode))
         for start in range(0, len(body), 64 << 10):
             yield sandboxd_pb2.ReadFileResponse(data=body[start : start + (64 << 10)])
 
@@ -1044,7 +1197,12 @@ class FakeSandboxd(sandboxd_pb2_grpc.SandboxdServicer):
             abort_daemon(
                 context, SandboxDaemonErrorReason.INVALID_ARGUMENT, "size or sha256"
             )
-        self.agent.files[(sandbox_id, session_id, path)] = data
+        key = (sandbox_id, session_id, path)
+        self.agent.files[key] = data
+        # A write replaces a link, as the daemon's rename does.
+        self.agent.links.pop(key, None)
+        mode = header.mode if isinstance(header, sandboxd_pb2.WriteFileHeader) else 0
+        self.agent.file_modes[key] = mode or 0o644
         return hashlib.sha256(data).hexdigest()
 
     def WriteFile(  # noqa: N802
@@ -1069,7 +1227,8 @@ class FakeSandboxd(sandboxd_pb2_grpc.SandboxdServicer):
                 context, sandbox_id, header.session_id, path, data, header
             )
             return sandboxd_pb2.WriteFileResponse(
-                info=self._info(path, len(data)), sha256=digest
+                info=self._info(path, len(data), mode=self.agent.file_modes[key]),
+                sha256=digest,
             )
 
     def UploadFile(  # noqa: N802
@@ -1143,9 +1302,20 @@ class FakeSandboxd(sandboxd_pb2_grpc.SandboxdServicer):
     ) -> sandboxd_pb2.DeleteFileResponse:
         with self.agent.lock:
             sandbox_id = self._ready(context)
+            if not request.session_id and request.path.startswith(WORKSPACES + "/"):
+                # VM-wide delete of a whole session directory.
+                session = request.path.removeprefix(WORKSPACES + "/")
+                gone = [k for k in self.agent.files if k[:2] == (sandbox_id, session)]
+                for k in gone:
+                    del self.agent.files[k]
+                return sandboxd_pb2.DeleteFileResponse(deleted=bool(gone))
             path = self._check_path(context, request.path)
             key = (sandbox_id, request.session_id, path)
-            if self.agent.files.pop(key, None) is not None:
+            self.agent.file_modes.pop(key, None)
+            if (
+                self.agent.files.pop(key, None) is not None
+                or self.agent.links.pop(key, None) is not None
+            ):
                 return sandboxd_pb2.DeleteFileResponse(deleted=True)
             below = [
                 k

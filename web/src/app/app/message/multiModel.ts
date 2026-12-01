@@ -70,50 +70,22 @@ export function getMultiModelChildren(
   return group && group.length >= 2 ? group : null;
 }
 
-// The multi-model group a send continues from when the chain ends in an
-// error. That is the active group (a panel errored). A failed retry is in no
-// group of 2+, so then it is the group with the preferred response, else the
-// newest group of 2+ with a usable response.
-export function getErrorTipMultiModelGroup(
-  userMessage: Message,
-  messageTree: Map<number, Message>
-): Message[] | null {
-  const active = getMultiModelChildren(userMessage, messageTree);
-  if (active) return active;
-  const groups = getModelGroups(userMessage, messageTree).filter(
-    (g) => g.length >= 2 && g.some(isUsableResponse)
-  );
-  const preferredId = userMessage.preferredResponseId;
-  return (
-    groups.find(
-      (g) => preferredId != null && g.some((m) => m.messageId === preferredId)
-    ) ??
-    groups.at(-1) ??
-    null
-  );
-}
-
-// The reply a send continues from when the chain ends in an error reply of
-// `userMessage`: the preferred response, else the newest usable reply. A
-// failed retry leaves the replies before it. Null when there are none, as
-// after a failed send.
-export function getErrorTurnFallbackReply(
-  userMessage: Message,
-  messageTree: Map<number, Message>
-): Message | null {
-  const replies = (userMessage.childrenNodeIds ?? [])
-    .map((id) => messageTree.get(id))
-    .filter((m): m is Message => m !== undefined && isUsableResponse(m));
-  return (
-    replies.find((m) => m.messageId === userMessage.preferredResponseId) ??
-    replies.at(-1) ??
-    null
-  );
+// The model label of one answer of a multi-model turn. `modelProviderLookup`
+// maps model → provider slug for icons and may be empty (e.g. the shared
+// view). `getModelIcon` then falls back to the name.
+export function getMultiModelLabel(
+  msg: Message,
+  modelProviderLookup: Map<string, string>
+): Pick<MultiModelResponse, "provider" | "modelName" | "displayName"> {
+  const modelVersion = msg.overridden_model || msg.modelDisplayName || "Model";
+  return {
+    provider: modelProviderLookup.get(modelVersion) ?? "",
+    modelName: modelVersion,
+    displayName: msg.modelDisplayName || modelVersion,
+  };
 }
 
 // Group a user message's sibling responses into multi-model panels.
-// `modelProviderLookup` maps model → provider slug for icons and may be
-// empty (e.g. the shared view). `getModelIcon` then falls back to the name.
 export function getMultiModelResponses(
   userMessage: Message,
   messageTree: Map<number, Message>,
@@ -123,16 +95,10 @@ export function getMultiModelResponses(
   if (!multiModelChildren) return null;
 
   return multiModelChildren.map((msg, idx): MultiModelResponse => {
-    const modelVersion =
-      msg.overridden_model || msg.modelDisplayName || "Model";
-    const provider = modelProviderLookup.get(modelVersion) ?? "";
-    const displayName = msg.modelDisplayName || modelVersion;
     const isError = msg.type === "error";
     return {
       modelIndex: idx,
-      provider,
-      modelName: modelVersion,
-      displayName,
+      ...getMultiModelLabel(msg, modelProviderLookup),
       packets: msg.packets || [],
       packetCount: msg.packetCount || msg.packets?.length || 0,
       nodeId: msg.nodeId,
@@ -154,21 +120,19 @@ export interface UnresolvedMultiModelTurn {
 }
 
 // The multi-model turn a new message would continue from, when the user
-// never picked a preferred response or the chain ends in an error.
-// `chain` is the tree's latest chain.
+// never picked a preferred response. `chain` is the tree's latest chain; a
+// turn the chain continues past is not the one a new message continues.
 export function getUnresolvedMultiModelTurn(
   chain: Message[],
   messageTree: Map<number, Message>
 ): UnresolvedMultiModelTurn | null {
-  const lastUserMsg = [...chain].reverse().find((m) => m.type === "user");
-  if (!lastUserMsg) return null;
-  const responses =
-    chain.at(-1)?.type === "error"
-      ? getErrorTipMultiModelGroup(lastUserMsg, messageTree)
-      : lastUserMsg.preferredResponseId == null
-        ? getMultiModelChildren(lastUserMsg, messageTree)
-        : null;
-  return responses ? { userMessage: lastUserMsg, responses } : null;
+  const parentNodeId = chain.at(-1)?.parentNodeId;
+  const userMessage =
+    parentNodeId == null ? undefined : messageTree.get(parentNodeId);
+  if (userMessage?.type !== "user" || userMessage.preferredResponseId != null)
+    return null;
+  const responses = getMultiModelChildren(userMessage, messageTree);
+  return responses ? { userMessage, responses } : null;
 }
 
 // The model of the most recent preferred response before `excludeNodeId`'s
@@ -216,9 +180,8 @@ export function getMostVisibleResponseId(userNodeId: number): number | null {
 }
 
 // The response a send assumes as preferred: the response in view on narrow
-// screens, else the turn's own earlier pick (kept after a failed retry), else
-// the prior turn's preferred model when it answered this turn too, else the
-// first model (right-most, last child). Errors never assumed.
+// screens, else the prior turn's preferred model when it answered this turn
+// too, else the first model (right-most, last child). Errors never assumed.
 export function chooseImplicitPreferred(
   chain: Message[],
   messageTree: Map<number, Message>,
@@ -226,9 +189,9 @@ export function chooseImplicitPreferred(
   visibleResponseId: number | null = null
 ): Message | null {
   const candidates = turn.responses.filter(isUsableResponse);
-  for (const id of [visibleResponseId, turn.userMessage.preferredResponseId]) {
-    const picked = id != null && candidates.find((r) => r.messageId === id);
-    if (picked) return picked;
+  if (visibleResponseId != null) {
+    const visible = candidates.find((r) => r.messageId === visibleResponseId);
+    if (visible) return visible;
   }
   const priorModel = findPriorPreferredModel(
     chain,

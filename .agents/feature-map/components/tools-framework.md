@@ -32,8 +32,9 @@ The interface is `tools/interface.py:Tool`, which returns
   gives the tools to `chat/agent.py:ChatAgent` or
   `deep_research/agent.py:DeepResearchAgent`. `ChatAgent` binds them with its
   own `ToolContext`.
-- **The sub-agents** run on the same runtime. `DeepResearchAgent` does not bind
-  the tools. It passes them to each
+- **The sub-agents** run on the same runtime. `DeepResearchAgent` binds
+  `skills_list` and `skills_read` in its research phase, and gets the skills
+  catalog ([[skills]]). It passes the tools to each
   `deep_research/research_agent.py:ResearchAgent` child, which binds them with
   its own `ToolContext`. `coding_agent/agent.py:CodingAgent` calls `BashTool.run` from its own
   `AgentTool`, so `Tool.run` error handling applies but no construction gate
@@ -122,8 +123,8 @@ captured tools in order and applies these gates:
 Two tools are added outside this loop. `SearchTool` is added when the request
 forces search on (`SearchToolUsage.ENABLED`), `DISABLE_VECTOR_DB` is off, and
 the loop did not build it. `MemoryTool` is added when `user.enable_memory_tool`
-is set ([[#memory-tool-bypasses-filters]]). Last, `_disambiguate_mcp_tool_names`
-renames MCP tools whose names collide.
+is set ([[#memory-tool-bypasses-filters]]). MCP and OpenAPI tools receive stable
+qualified names at construction, independent of the other selected tools.
 
 **Execution.** A tool implements `_run(invocation, context)` and returns a
 `ToolResult`, or a `ChildRunWait` when it delegates to a sub-agent. Call data,
@@ -150,6 +151,9 @@ receives); see [[code-execution]]. A tool that must not run twice sets
 that a lost execution owner left running (`agents/tools.py:AgentTool`).
 `inner_tools` lists the tools that run inside a tool's calls, such as the
 functions of `execute_code`; `chat/prompt_utils.py:callable_tools` reads it.
+`inner_call_hint` answers a call of such a tool as a tool of its own: the
+result says how to call it through the offered tool
+(`agents/tool_execution.py`).
 
 When the run completes normally, every call gets a result: `ToolBatch` answers
 an unknown tool name, malformed arguments or truncated arguments with an error
@@ -158,6 +162,98 @@ result. On Stop or a run failure, a running call ends with no result (status
 result that finishes after cancellation. Side effects that the tool already
 made are not undone, so check `invocation.cancellation` before irreversible
 work.
+
+**Chat skill tools.** `chat/execution.py:create_chat_agent` adds `skills_list`
+and `skills_read` (`tools/tool_implementations/skills/skill_tools.py`) to the
+chat agent's configured tools when the turn's user has a chat skill
+([[skills]]): the agent's tools and the request's `allowed_tool_ids` do not
+remove them. Restored and child agents receive them with the other configured
+tools. The tools hold only the user and read the user's current chat skills
+on each call; `skills_read` checks that the user can still see the skill and
+returns its SKILL.md, frontmatter included, up to 32,000 characters per call
+(`SKILL_READ_MAX_CHARS`). A longer text ends with a note that gives the
+`start_char` offset of the next call. The Deep Research orchestrator binds
+both in its research phase, its research agents bind both, and each gets the
+skills catalog. The two tools have no
+tool catalog rows, are `DIRECT` in code mode, and render as generic tool cards with
+a short JSON summary, not the SKILL.md text.
+
+**Chat sandbox tools.** `chat/execution.py:create_chat_agent` also adds
+`exec_command`, `write_stdin` and the file tools (`apply_patch`, or `edit` and
+`write` when the turn's model is Claude) ([[code-execution]]) when
+`ChatTurnSetup.sandbox_tools` is set. `chat/process_message.py:prepare_chat_turn`
+sets it in one expression: harness sandboxes run
+(`microvm/configs.py:HARNESS_SANDBOX_ENABLED`), the user is not anonymous, the
+chat is not incognito, the turn has one response, and no Slack or Discord bot
+sent it (`SendMessageRequest.origin`). The agent's tools and
+`allowed_tool_ids` do not remove them. They have no tool catalog rows, so no
+admin switch, picker entry or forced-tool request reaches them.
+
+**Argument models.** A tool declares its arguments as one Pydantic
+`*Arguments` model. `parse_tool_arguments` validates calls with it, and
+`tools/interface.py:tool_definition_from_arguments` makes the tool's
+definition from its JSON schema without titles, so the schema and the parser
+cannot drift. Field descriptions, defaults and constraints go on the model.
+With `strict=True` the function makes a closed OpenAI strict schema: every
+argument is required, and a defaulted argument accepts null. For a defaulted
+argument whose type does not accept null, `parse_tool_arguments` reads null as
+the default. A strict model has only inline argument types (a `Literal`, not an
+enum or a nested model) and no object argument such as a mapping, because
+strict mode requires every object to be closed. Parsing ignores unknown arguments unless the model
+sets `extra="forbid"`, because not every provider enforces the schema. A
+validation error names the argument and returns to the model as a tool error.
+The skill, subagent, memory, file reader, knowledge graph, internal search, web
+search, open URL, Python, bash, image generation, coding agent, `execute_code`
+and `wait_code` tools use it.
+
+**Default subagent controls.** `ChatAgent` adds the tools in
+`tools/tool_implementations/subagents/subagent_tools.py` when it receives a child factory.
+`chat/agent.py:build_chat_agent` gives one when `with_subagents` is set: the turn's caller
+delivers follow-up responses, the request sets `accepts_follow_ups`, as the web chat does, and
+the turn has one model.
+Mobile, the CLI and other API clients omit the flag. Incognito chats and one-shot callers
+(`chat/process_message.py:run_chat_turn`, used by Slack, evals and the non-streaming API)
+omit these controls. In incognito, chat also excludes the coding agent from tool configuration
+(`chat/execution.py:create_chat_agent`), and preparation rejects deep research before it saves
+the user message (`chat/process_message.py:prepare_chat_turn`). These controls have no
+catalog rows or persona switches. `chat/agent.py:chat_subagent_factory` builds children
+with `build_chat_agent`, the same builder that restores saved children.
+Each child builds its own controls and conversation state.
+Agents nest two levels below the root (`agents/agent_coordination.py:MAX_CHILD_DEPTH`); an agent
+at that depth gets no `spawn_agent`. A chat runs at most ten active background agents on a branch
+(`chat/run_store.py:MAX_RUNNING_AGENTS`); `chat/models.py:AgentResultState.is_active` defines them:
+unfinished runs with a result row, so foreground workers never count. A spawn beyond that
+returns a tool error, and inbox work for an idle agent waits until a run finishes. Each run checks the owner's token rate limits: root turns when they are sent
+or leave the queue, and runs that agents start in `chat/run_store.py:ChatRunStore.reserve_run_id`,
+where inbox work checks capacity first. The `stop-subagents` route takes the chat lock, drops
+pending work for agents below the root (`db/chat_inputs.py:drop_agent_work__no_commit`), and stops
+the active background agents with the reason "user". A parent's Stop refuses its later spawns.
+A stopped run records `STOPPED_BY_USER`: `list_agents` shows "stopped by the user", and its
+result wakes no agent; the root reads it at its next step.
+The controls stay direct in code mode. Each child inherits code mode but owns
+its own code cells.
+`list_agents` shows running and suspended agents, and agents whose latest run belongs to the
+current user turn (`AgentInfo.current_turn`); `include_finished` adds the rest. It marks the caller
+and accepts a `path_prefix` filter. An agent can message
+any other agent in the tree. `send_message` reaches the next model step or starts an idle agent
+with fresh limits; a message to the root waits for the root's next run and never starts one.
+`send_message(delivery="queue")` waits for normal completion or the step limit. `interrupt_agent` cancels one
+agent's active run, except the caller's and the root's, including its in-flight tool calls and
+foreground children; agents it started in the background keep running. The
+interrupted run reports no result and starts no follow-up; its conversation remains.
+Cancellation is cooperative: the runtime signals each tool's `ToolInvocation.cancellation`
+and discards results that arrive later, but a tool that does not check the signal keeps
+running until it returns.
+Results reach the agent's spawner automatically before its next model call.
+A subagent suspends before completing until the results of children it spawned are available.
+The root can finish its response while background children continue.
+An idle agent starts a follow-up response for unread child results.
+Only the root gets `wait_agents` and the `ROOT_AGENT_INSTRUCTIONS` prompt block; the wait rule is in [[chat-persistence]]. These results
+stay in model history; only the parent's response appears as a chat message.
+Tool replies use concise text, and models see agent paths, never IDs. `send_message` and
+`interrupt_agent` take a `target`, and `wait_agents` takes `targets`: a path from spawn/list, or
+`..` for the caller's parent (`tools/tool_implementations/subagents/subagent_tools.py:_find_agent`, over `discover_agents`). A path names one agent on the branch: `spawn_agent` refuses a name whose
+path any visible agent holds, finished agents included (`agents/agent_coordination.py:register_child`).
 
 **Sub-agents.** `DeepResearchAgent`, `ResearchAgent` and `CodingAgent` are
 runtime agents. `DeepResearchAgent` and `CodingAgentTool` spawn a child run and
@@ -281,7 +377,8 @@ Their control functions, such as `think_tool`, `generate_report` and
    `finish_tool`, the saved result is the raw result and no `ToolEndEvent` is
    sent. A tool whose calls must not overlap
    returns `ToolExecutionMode.SEQUENTIAL` from `execution_mode`, as
-   `MemoryTool` does. This orders only calls with the same name: each starts
+   `MemoryTool` does. This orders only calls with the same name, or with the
+   same `sequence_group` (the sandbox file tools share one): each starts
    after the previous one is finalized, and a call that waits for a child run
    or input blocks the calls after it.
 10. `tool-name-is-lookup-key` **`Tool.name` is a lookup key and must be a valid
@@ -289,7 +386,17 @@ Their control functions, such as `think_tool`, `generate_report` and
    `chat/execution.py:ChatTurnExecution._run_response` find tools by name, so
    two tools with one name make one unreachable. OpenAI and Bedrock accept only
    `[a-zA-Z0-9_-]`. Tools that take user-supplied names, such as MCP and OpenAPI
-   tools, must pass them through `tools/tool_name.py:sanitize_tool_name`.
+   tools, use `tools/tool_name.py:normalize_external_tool_name`. MCP names are
+   `mcp__<server id>__<server name>__<tool>`; OpenAPI names are
+   `custom__<tool id>__<operation>`. The ID comes first, so a user-chosen name
+   cannot make two tools collide.
+   Names fit 64 characters; sanitation and truncation add a stable hash.
+   Execution retains the original upstream name. Users see the tool's
+   `display_name`. Each call's `ToolExecutionRecord.display_name` keeps it,
+   and `tool_call.display_name` saves it, so replay reads it from the call.
+   `CustomToolStart` carries it (`chat/renderer.py:ToolRenderer`), and code
+   mode calls keep it in `CodeModeCall.display_name`. Web, mobile and CLI
+   labels, including auth cards, read only the start packet's field.
 11. `replay-by-class-name` **Replay finds a tool by its name or its class
    name.** Saved responses replay by tool name
    ([[#renderer-dispatches-by-name]]). Older messages with no saved response
@@ -353,11 +460,6 @@ Their control functions, such as `think_tool`, `generate_report` and
 - **A step with more than 64 tool calls fails the run.**
   `agents/tool_execution.py:ToolBatch` raises `ValueError` above
   `MAX_TOOL_CALLS_PER_STEP`.
-- **OpenAPI tool names can collide.** `_disambiguate_mcp_tool_names` renames
-  only `MCPTool`. One OpenAPI schema rejects its own duplicate operation IDs
-  (`tools/tool_implementations/custom/openapi_parsing.py`), but nothing checks
-  across two OpenAPI tools on one agent, or against a built-in name. The
-  by-name maps keep the last one ([[#tool-name-is-lookup-key]]).
 - **`tools/utils.py:is_image_generation_available` has no caller,** and its
   rule differs from the image tool's ([[image-generation]]).
 
@@ -386,7 +488,10 @@ Their control functions, such as `think_tool`, `generate_report` and
   `tools/built_in_tools.py:BUILT_IN_TOOL_MAP`. The INDEX.md Common tasks row
   gives the recipes in other documents that the task also needs.
   1. Put the class in `tools/tool_implementations/<name>/`, subclass `Tool`,
-     and implement `_run`. Parse arguments with
+     and implement `_run`. Declare the arguments as one `*Arguments` model
+     ("Argument models" above). Build `tool_definition()` from it with
+     `tools/interface.py:tool_definition_from_arguments` (`strict=True` for a
+     built-in tool), and parse calls with
      `tools/interface.py:parse_tool_arguments`.
   2. Add it to `BUILT_IN_TOOL_TYPES` and `BUILT_IN_TOOL_MAP`. Define `name` on
      the class itself (a `str` or a property), or the import of
@@ -411,9 +516,9 @@ Their control functions, such as `think_tool`, `generate_report` and
   7. Add its ID to `web/src/lib/tools/constants.ts` and
      `mobile/src/chat/tools.ts`.
   8. Deep research uses only the tools whose names are in the allowed set of
-     `deep_research/research_agent.py:ResearchAgent.__init__`. Add a search tool
-     there if deep research must use it. Nothing reports a tool that is left
-     out.
+     `deep_research/research_agent.py:ResearchAgent.__init__`, which includes
+     `skills_list` and `skills_read`. Add a search tool there if deep research must use it.
+     Nothing reports a tool that is left out.
 - `gate-a-tool` **Gate a tool.** Pick the narrowest gate that matches who decides:
 
   | Who decides | Gate |

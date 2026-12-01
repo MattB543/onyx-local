@@ -24,7 +24,6 @@ from onyx.db.scheduled_task import get_scheduled_run_context
 from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
 from onyx.file_store.serving import build_content_disposition
-from onyx.redis.redis_pool import get_redis_client
 from onyx.server.features.build.configs import SSE_KEEPALIVE_INTERVAL
 from onyx.server.features.build.db.artifact import (
     get_output_card_rows,
@@ -33,6 +32,7 @@ from onyx.server.features.build.db.artifact import (
 )
 from onyx.server.features.build.db.build_session import (
     get_build_session,
+    session_runtime_stale,
     set_build_session_sharing_scope,
 )
 from onyx.server.features.build.db.sandbox import (
@@ -41,6 +41,7 @@ from onyx.server.features.build.db.sandbox import (
 )
 from onyx.server.features.build.models import UploadResponse
 from onyx.server.features.build.sandbox.factory import get_sandbox_manager
+from onyx.server.features.build.sandbox.firecracker.purge import purge_harness_session
 from onyx.server.features.build.sandbox.models import DirectoryListing
 from onyx.server.features.build.session.errors import (
     SandboxProvisioningInProgressError,
@@ -74,6 +75,7 @@ from onyx.server.features.build.session.models import (
     SetSessionSharingResponse,
     SnapshotResponse,
     WebappInfo,
+    skill_limit_notice,
 )
 from onyx.server.features.build.session.sandbox_lifecycle import (
     create_session_snapshot_keep_latest,
@@ -95,7 +97,7 @@ router = APIRouter(prefix="/sessions")
 # =============================================================================
 
 
-@router.get("", response_model=SessionListResponse)
+@router.get("")
 def list_sessions(
     user: User = Depends(require_permission(Permission.BASIC_ACCESS)),
     db_session: Session = Depends(get_session),
@@ -113,7 +115,7 @@ def list_sessions(
     )
 
 
-@router.post("", response_model=DetailedSessionResponse)
+@router.post("")
 def create_session(
     request: SessionCreateRequest,
     user: User = Depends(require_permission(Permission.BASIC_ACCESS)),
@@ -127,7 +129,7 @@ def create_session(
     attempt leaves durable, repairable state (a later request converges on
     the same IDs) rather than rolling back to nothing.
 
-    The Redis lock only reduces duplicate provisioning work for concurrent
+    The cache lock only reduces duplicate provisioning work for concurrent
     requests; correctness comes from the committed reservation and the
     attempt-number condition on status writes.
     """
@@ -165,14 +167,14 @@ def create_session(
     except ValueError as e:
         logger.exception("Session creation failed")
         db_session.rollback()
-        raise HTTPException(status_code=429, detail=str(e))
+        raise OnyxError(OnyxErrorCode.RATE_LIMITED, str(e))
     except Exception as e:
         db_session.rollback()
         logger.error("Session creation failed: %s", e)
-        raise HTTPException(status_code=500, detail=f"Session creation failed: {e}")
+        raise OnyxError(OnyxErrorCode.INTERNAL_ERROR, f"Session creation failed: {e}")
 
 
-@router.get("/{session_id}", response_model=DetailedSessionResponse)
+@router.get("/{session_id}")
 def get_session_details(
     session_id: UUID,
     user: User = Depends(require_permission(Permission.BASIC_ACCESS)),
@@ -190,7 +192,7 @@ def get_session_details(
     session = session_manager.get_session(session_id, user.id)
 
     if session is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+        raise OnyxError(OnyxErrorCode.NOT_FOUND, "Session not found")
 
     # Get the user's sandbox to include in response
     sandbox = get_sandbox_by_user_id(db_session, user.id)
@@ -217,7 +219,10 @@ def reload_session_skills(
 ) -> SessionSkillsStateResponse:
     skills_stale = SessionManager(db_session).reload_session_skills(session_id, user)
     db_session.commit()
-    return SessionSkillsStateResponse(skills_stale=skills_stale)
+    return SessionSkillsStateResponse(
+        skills_stale=skills_stale,
+        skill_omissions=skill_limit_notice(get_sandbox_by_user_id(db_session, user.id)),
+    )
 
 
 @router.get("/{session_id}/sandbox-status")
@@ -234,12 +239,14 @@ def get_sandbox_status(
 
     sandbox = get_sandbox_by_user_id(db_session, user.id)
 
-    return SandboxStatusResponse(status=sandbox.status if sandbox else None)
+    return SandboxStatusResponse(
+        status=sandbox.status if sandbox else None,
+        skills_stale=session_runtime_stale(session, sandbox),
+        skill_omissions=skill_limit_notice(sandbox),
+    )
 
 
-@router.get(
-    "/{session_id}/pre-provisioned-check", response_model=PreProvisionedCheckResponse
-)
+@router.get("/{session_id}/pre-provisioned-check")
 def check_pre_provisioned_session(
     session_id: UUID,
     user: User = Depends(require_permission(Permission.BASIC_ACCESS)),
@@ -272,7 +279,7 @@ def check_pre_provisioned_session(
     return PreProvisionedCheckResponse(valid=False, session_id=None)
 
 
-@router.post("/{session_id}/generate-name", response_model=SessionNameGenerateResponse)
+@router.post("/{session_id}/generate-name")
 def generate_session_name(
     session_id: UUID,
     user: User = Depends(require_permission(Permission.BASIC_ACCESS)),
@@ -284,12 +291,12 @@ def generate_session_name(
     generated_name = session_manager.generate_session_name(session_id, user.id)
 
     if generated_name is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+        raise OnyxError(OnyxErrorCode.NOT_FOUND, "Session not found")
 
     return SessionNameGenerateResponse(name=generated_name)
 
 
-@router.put("/{session_id}/name", response_model=SessionResponse)
+@router.put("/{session_id}/name")
 def update_session_name(
     session_id: UUID,
     request: SessionUpdateRequest,
@@ -302,7 +309,7 @@ def update_session_name(
     session = session_manager.update_session_name(session_id, user.id, request.name)
 
     if session is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+        raise OnyxError(OnyxErrorCode.NOT_FOUND, "Session not found")
 
     # Get the user's sandbox to include in response
     sandbox = get_sandbox_by_user_id(db_session, user.id)
@@ -321,7 +328,7 @@ def set_session_public(
         session_id, user.id, request.sharing_scope, db_session
     )
     if not updated:
-        raise HTTPException(status_code=404, detail="Session not found")
+        raise OnyxError(OnyxErrorCode.NOT_FOUND, "Session not found")
     return SetSessionSharingResponse(
         session_id=str(session_id),
         sharing_scope=updated.sharing_scope,
@@ -340,12 +347,17 @@ def delete_session(
     is NOT deleted (transaction is rolled back).
     """
     session_manager = SessionManager(db_session)
+    sandbox = get_sandbox_by_user_id(db_session, user.id)
+    sandbox_id = sandbox.id if sandbox is not None else None
 
     try:
         success = session_manager.delete_session(session_id, user.id)
         if not success:
-            raise HTTPException(status_code=404, detail="Session not found")
+            raise OnyxError(OnyxErrorCode.NOT_FOUND, "Session not found")
         db_session.commit()
+        # Only after the commit: a rolled-back delete keeps the session's save.
+        if sandbox_id is not None:
+            purge_harness_session(sandbox_id, session_id)
     except OnyxError:
         db_session.rollback()
         raise
@@ -356,15 +368,12 @@ def delete_session(
         # Sandbox termination failed - rollback to preserve session
         db_session.rollback()
         logger.error("Failed to delete session %s: %s", session_id, e)
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to delete session: {e}",
-        )
+        raise OnyxError(OnyxErrorCode.INTERNAL_ERROR, f"Failed to delete session: {e}")
 
     return Response(status_code=204)
 
 
-@router.post("/{session_id}/restore", response_model=DetailedSessionResponse)
+@router.post("/{session_id}/restore")
 def restore_session(
     session_id: UUID,
     user: User = Depends(require_permission(Permission.BASIC_ACCESS)),
@@ -375,25 +384,21 @@ def restore_session(
     session-flow lock; returns 409 if another flow holds it."""
     session = get_build_session(session_id, user.id, db_session)
     if not session:
-        raise HTTPException(status_code=404, detail="Session not found")
+        raise OnyxError(OnyxErrorCode.NOT_FOUND, "Session not found")
 
     sandbox = get_sandbox_by_user_id(db_session, user.id)
     if not sandbox:
-        raise HTTPException(status_code=404, detail="Sandbox not found")
+        raise OnyxError(OnyxErrorCode.NOT_FOUND, "Sandbox not found")
 
     sandbox_manager = get_sandbox_manager()
     tenant_id = get_current_tenant_id()
 
-    redis_client = get_redis_client(tenant_id=tenant_id)
-    lock = get_session_creation_lock(redis_client, user.id)
+    lock = get_session_creation_lock(tenant_id, user.id)
 
     # 409 instead of blocking — the frontend retries.
     acquired = lock.acquire(blocking=False)
     if not acquired:
-        raise HTTPException(
-            status_code=409,
-            detail="Restore already in progress",
-        )
+        raise OnyxError(OnyxErrorCode.CONFLICT, "Restore already in progress")
 
     try:
         sandbox = ensure_session_ready(db_session, sandbox_manager, session, user)
@@ -408,10 +413,7 @@ def restore_session(
         raise
     except Exception as e:
         logger.error("Failed to restore session %s: %s", session_id, e, exc_info=True)
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to restore session: {e}",
-        )
+        raise OnyxError(OnyxErrorCode.INTERNAL_ERROR, f"Failed to restore session: {e}")
     finally:
         if lock.owned():
             lock.release()
@@ -510,6 +512,7 @@ def create_session_opencode_history_snapshot(
 
 @router.get(
     "/{session_id}/artifacts",
+    # no-response-model: allow the handler returns dicts that this model validates and filters
     response_model=list[ArtifactResponse],
 )
 def list_artifacts(
@@ -523,7 +526,7 @@ def list_artifacts(
 
     artifacts = session_manager.list_artifacts(session_id, user_id)
     if artifacts is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+        raise OnyxError(OnyxErrorCode.NOT_FOUND, "Session not found")
 
     return artifacts
 
@@ -602,7 +605,7 @@ def get_output_inventory(
     return SessionManager(db_session).get_output_inventory(session_id, user.id)
 
 
-@router.get("/{session_id}/files", response_model=DirectoryListing)
+@router.get("/{session_id}/files")
 def list_directory(
     session_id: UUID,
     path: str = "",
@@ -627,15 +630,15 @@ def list_directory(
     except ValueError as e:
         error_message = str(e)
         if "path traversal" in error_message.lower():
-            raise HTTPException(status_code=403, detail="Access denied")
+            raise OnyxError(OnyxErrorCode.UNAUTHORIZED, "Access denied")
         elif "not found" in error_message.lower():
-            raise HTTPException(status_code=404, detail="Directory not found")
+            raise OnyxError(OnyxErrorCode.NOT_FOUND, "Directory not found")
         elif "not a directory" in error_message.lower():
-            raise HTTPException(status_code=400, detail="Path is not a directory")
-        raise HTTPException(status_code=400, detail=error_message)
+            raise OnyxError(OnyxErrorCode.BAD_REQUEST, "Path is not a directory")
+        raise OnyxError(OnyxErrorCode.BAD_REQUEST, error_message)
 
     if listing is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+        raise OnyxError(OnyxErrorCode.NOT_FOUND, "Session not found")
 
     return listing
 
@@ -659,13 +662,13 @@ def download_artifact(
             "path traversal" in error_message.lower()
             or "access denied" in error_message.lower()
         ):
-            raise HTTPException(status_code=403, detail="Access denied")
+            raise OnyxError(OnyxErrorCode.UNAUTHORIZED, "Access denied")
         elif "directory" in error_message.lower():
-            raise HTTPException(status_code=400, detail="Cannot download directory")
-        raise HTTPException(status_code=400, detail=error_message)
+            raise OnyxError(OnyxErrorCode.BAD_REQUEST, "Cannot download directory")
+        raise OnyxError(OnyxErrorCode.BAD_REQUEST, error_message)
 
     if result is None:
-        raise HTTPException(status_code=404, detail="Artifact not found")
+        raise OnyxError(OnyxErrorCode.NOT_FOUND, "Artifact not found")
 
     content, mime_type, filename = result
 
@@ -696,11 +699,11 @@ def export_docx(
             "path traversal" in error_message.lower()
             or "access denied" in error_message.lower()
         ):
-            raise HTTPException(status_code=403, detail="Access denied")
-        raise HTTPException(status_code=400, detail=error_message)
+            raise OnyxError(OnyxErrorCode.UNAUTHORIZED, "Access denied")
+        raise OnyxError(OnyxErrorCode.BAD_REQUEST, error_message)
 
     if result is None:
-        raise HTTPException(status_code=404, detail="File not found")
+        raise OnyxError(OnyxErrorCode.NOT_FOUND, "File not found")
 
     docx_bytes, filename = result
 
@@ -731,11 +734,11 @@ def get_pptx_preview(
             "path traversal" in error_message.lower()
             or "access denied" in error_message.lower()
         ):
-            raise HTTPException(status_code=403, detail="Access denied")
-        raise HTTPException(status_code=400, detail=error_message)
+            raise OnyxError(OnyxErrorCode.UNAUTHORIZED, "Access denied")
+        raise OnyxError(OnyxErrorCode.BAD_REQUEST, error_message)
 
     if result is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+        raise OnyxError(OnyxErrorCode.NOT_FOUND, "Session not found")
 
     return PptxPreviewResponse(**result)
 
@@ -771,7 +774,7 @@ def get_output_thumbnail(
     )
 
 
-@router.get("/{session_id}/webapp-info", response_model=WebappInfo)
+@router.get("/{session_id}/webapp-info")
 def get_webapp_info(
     session_id: UUID,
     user: User = Depends(require_permission(Permission.BASIC_ACCESS)),
@@ -788,7 +791,7 @@ def get_webapp_info(
     webapp_info = session_manager.get_webapp_info(session_id, user_id)
 
     if webapp_info is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+        raise OnyxError(OnyxErrorCode.NOT_FOUND, "Session not found")
 
     return WebappInfo(**webapp_info)
 
@@ -810,7 +813,7 @@ def download_webapp(
     result = session_manager.download_webapp_zip(session_id, user_id)
 
     if result is None:
-        raise HTTPException(status_code=404, detail="Webapp not found")
+        raise OnyxError(OnyxErrorCode.NOT_FOUND, "Webapp not found")
 
     zip_bytes, filename = result
 
@@ -843,11 +846,11 @@ def download_directory(
     except ValueError as e:
         error_message = str(e)
         if "path traversal" in error_message.lower():
-            raise HTTPException(status_code=403, detail="Access denied")
-        raise HTTPException(status_code=400, detail=error_message)
+            raise OnyxError(OnyxErrorCode.UNAUTHORIZED, "Access denied")
+        raise OnyxError(OnyxErrorCode.BAD_REQUEST, error_message)
 
     if result is None:
-        raise HTTPException(status_code=404, detail="Directory not found")
+        raise OnyxError(OnyxErrorCode.NOT_FOUND, "Directory not found")
 
     zip_bytes, filename = result
 
@@ -860,7 +863,7 @@ def download_directory(
     )
 
 
-@router.post("/{session_id}/upload", response_model=UploadResponse)
+@router.post("/{session_id}/upload")
 def upload_file_endpoint(
     session_id: UUID,
     file: UploadFile = File(...),
@@ -875,7 +878,7 @@ def upload_file_endpoint(
     session_manager = SessionManager(db_session)
 
     if not file.filename:
-        raise HTTPException(status_code=400, detail="File has no filename")
+        raise OnyxError(OnyxErrorCode.BAD_REQUEST, "File has no filename")
 
     # Read file content (use sync file interface)
     content = file.file.read()
@@ -883,7 +886,7 @@ def upload_file_endpoint(
     # Validate file size (extension/type are intentionally unrestricted)
     is_valid, error = validate_file(len(content))
     if not is_valid:
-        raise HTTPException(status_code=400, detail=error)
+        raise OnyxError(OnyxErrorCode.BAD_REQUEST, error)
 
     # Sanitize filename
     safe_filename = sanitize_filename(file.filename)
@@ -898,12 +901,12 @@ def upload_file_endpoint(
             )
     except UploadLimitExceededError as e:
         # Return 429 for limit exceeded errors
-        raise HTTPException(status_code=429, detail=str(e))
+        raise OnyxError(OnyxErrorCode.RATE_LIMITED, str(e))
     except ValueError as e:
         error_message = str(e)
         if "not found" in error_message.lower():
-            raise HTTPException(status_code=404, detail=error_message)
-        raise HTTPException(status_code=400, detail=error_message)
+            raise OnyxError(OnyxErrorCode.NOT_FOUND, error_message)
+        raise OnyxError(OnyxErrorCode.BAD_REQUEST, error_message)
 
     return UploadResponse(
         filename=safe_filename,
@@ -934,15 +937,15 @@ def delete_file_endpoint(
     except ValueError as e:
         error_message = str(e)
         if "path traversal" in error_message.lower():
-            raise HTTPException(status_code=403, detail="Access denied")
+            raise OnyxError(OnyxErrorCode.UNAUTHORIZED, "Access denied")
         elif "not found" in error_message.lower():
-            raise HTTPException(status_code=404, detail=error_message)
+            raise OnyxError(OnyxErrorCode.NOT_FOUND, error_message)
         elif "directory" in error_message.lower():
-            raise HTTPException(status_code=400, detail="Cannot delete directory")
-        raise HTTPException(status_code=400, detail=error_message)
+            raise OnyxError(OnyxErrorCode.BAD_REQUEST, "Cannot delete directory")
+        raise OnyxError(OnyxErrorCode.BAD_REQUEST, error_message)
 
     if not deleted:
-        raise HTTPException(status_code=404, detail="File not found")
+        raise OnyxError(OnyxErrorCode.NOT_FOUND, "File not found")
 
     return Response(status_code=204)
 

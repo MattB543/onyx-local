@@ -11,6 +11,7 @@ import {
   Collapsible,
   InputTypeIn,
   InputCheckbox,
+  InputSingleSelect,
   MessageCard,
   Dropdown,
   type DropdownMenuRow,
@@ -37,6 +38,7 @@ import {
   SvgShare,
   SvgTrash,
   SvgUploadCloud,
+  SvgUsers,
   SvgXCircle,
 } from "@opal/icons";
 import { SvgGitHub } from "@opal/logos";
@@ -56,8 +58,11 @@ import CreateSkillModal from "@/sections/modals/skills/CreateSkillModal";
 import ImportSkillsFromGitHubModal from "@/sections/modals/skills/ImportSkillsFromGitHubModal";
 import { ConfirmEntityModal } from "@/sections/modals/ConfirmEntityModal";
 import SkillPreviewModal from "@/sections/modals/SkillPreviewModal";
+import SkillReviewRequests from "@/sections/skills/SkillReviewRequests";
+import SkillLimitUsersBanner from "@/sections/skills/SkillLimitUsersBanner";
 import type { BuiltinSkill, CustomSkill } from "@/lib/skills/types";
 import { stageSkillCreationDraft } from "@/lib/skills/creationDraft";
+import { refreshSkillLists } from "@/lib/skills/cache";
 import {
   deleteUserSkill,
   bulkUpdateSkills,
@@ -66,6 +71,7 @@ import {
   setSkillEnabled,
 } from "@/lib/skills/api";
 import { useSettings } from "@/lib/settings/hooks";
+import { useSkillLimitCopy } from "@/lib/skills/hooks";
 
 interface SkillsPageProps {
   admin?: boolean;
@@ -74,6 +80,7 @@ interface SkillsPageProps {
 export default function SkillsPage({ admin = false }: SkillsPageProps) {
   const t = useTranslations("skills");
   const bulkCopy = useTranslations("skills.bulk");
+  const { describeError } = useSkillLimitCopy();
   const { isAdmin } = useUser();
   const { isGlobalHolder: canManageOrgSkills } = usePermissionAuthority(
     Permission.MANAGE_PLUGINS
@@ -93,17 +100,18 @@ export default function SkillsPage({ admin = false }: SkillsPageProps) {
       ? Number(externalAppIdParam)
       : null;
   const { data, error, isLoading, refresh } = useUserSkills();
+  const { mutate } = useSWRConfig();
   // Revalidation after a successful change is best effort.
   function revalidateSkills() {
-    return refresh().catch(() => undefined);
+    return refreshSkillLists(mutate).catch(() => undefined);
   }
-  const { mutate } = useSWRConfig();
   const [deleteTarget, setDeleteTarget] = useState<CustomSkillCardItem | null>(
     null
   );
   const deleteModal = useCreateModal();
   const [deleting, setDeleting] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [groupFilter, setGroupFilter] = useState("");
   const [builtinsOpen, setBuiltinsOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const githubImportModal = useCreateModal();
@@ -258,7 +266,7 @@ export default function SkillsPage({ admin = false }: SkillsPageProps) {
         },
         { revalidate: false }
       );
-      void refresh().catch(() => {
+      void refreshSkillLists(mutate).catch(() => {
         toast.error(t("page.toasts.refreshFailed", { name: item.name }));
       });
     } catch (error) {
@@ -268,14 +276,13 @@ export default function SkillsPage({ admin = false }: SkillsPageProps) {
         return;
       }
       toast.error(
-        error instanceof Error
-          ? error.message
-          : t(
-              enabled
-                ? "page.toasts.enableFailed"
-                : "page.toasts.disableFailed",
-              { name: item.name }
-            )
+        describeError(
+          error,
+          t(
+            enabled ? "page.toasts.enableFailed" : "page.toasts.disableFailed",
+            { name: item.name }
+          )
+        )
       );
     } finally {
       setOptimisticEnabledById((current) => {
@@ -358,17 +365,41 @@ export default function SkillsPage({ admin = false }: SkillsPageProps) {
     [items]
   );
 
+  // The groups of the summaries the caller may see.
+  const groupOptions = useMemo(() => {
+    const names = new Map<number, string>();
+    for (const item of items) {
+      if (item.source !== "custom") continue;
+      for (const summary of item.skill.group_summaries) {
+        names.set(summary.group_id, summary.group_name);
+      }
+    }
+    return Array.from(names, ([id, name]) => ({ id, name })).sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: "base" })
+    );
+  }, [items]);
+  const activeGroupId =
+    groupOptions.find((group) => String(group.id) === groupFilter)?.id ?? null;
+  // A group that left every summary after a refresh clears the filter, so it
+  // does not come back on when the group returns.
+  if (groupFilter !== "" && activeGroupId === null) setGroupFilter("");
+
   const visibleItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return items.filter(
       (item) =>
         (focusedAppName === null ||
           item.external_app?.external_app_id === focusedExternalAppId) &&
+        (activeGroupId === null ||
+          (item.source === "custom" &&
+            item.skill.group_summaries.some(
+              (summary) => summary.group_id === activeGroupId
+            ))) &&
         (!q ||
           item.name.toLowerCase().includes(q) ||
           item.description.toLowerCase().includes(q))
     );
-  }, [focusedAppName, focusedExternalAppId, items, searchQuery]);
+  }, [activeGroupId, focusedAppName, focusedExternalAppId, items, searchQuery]);
 
   const selectableItems = visibleItems.filter(
     (item): item is CustomSkillCardItem => item.source === "custom"
@@ -532,21 +563,71 @@ export default function SkillsPage({ admin = false }: SkillsPageProps) {
           </Dropdown>,
         ]}
       >
-        <InputTypeIn
-          ref={searchInputRef}
-          placeholder={t("page.search.placeholder")}
-          value={searchQuery}
-          readOnly={bulkBusy}
-          onChange={(event) => {
-            setSearchQuery(event.target.value);
-            setSelectedIds(new Set());
-            setBulkFailures([]);
-          }}
-          icon="search"
-        />
+        <Section
+          flexDirection="row"
+          wrap
+          gap={2}
+          height="auto"
+          alignItems="stretch"
+        >
+          <Section
+            height="auto"
+            alignItems="stretch"
+            className="min-w-0 grow-[3] basis-64"
+          >
+            <InputTypeIn
+              ref={searchInputRef}
+              placeholder={t("page.search.placeholder")}
+              value={searchQuery}
+              readOnly={bulkBusy}
+              onChange={(event) => {
+                setSearchQuery(event.target.value);
+                setSelectedIds(new Set());
+                setBulkFailures([]);
+              }}
+              icon="search"
+            />
+          </Section>
+          {groupOptions.length > 0 && (
+            <Section
+              height="auto"
+              alignItems="stretch"
+              className="min-w-0 grow basis-48"
+            >
+              <InputSingleSelect
+                search
+                placeholder={t("groups.filter.placeholder")}
+                value={activeGroupId === null ? "all" : String(activeGroupId)}
+                defaultOption="all"
+                disabled={bulkBusy}
+                options={[
+                  {
+                    value: "all",
+                    title: t("groups.filter.all"),
+                    icon: SvgUsers,
+                  },
+                  ...groupOptions.map((group) => ({
+                    value: String(group.id),
+                    title: group.name,
+                    icon: SvgUsers,
+                  })),
+                ]}
+                onValueChange={(value) => {
+                  setGroupFilter(value);
+                  setSelectedIds(new Set());
+                  setBulkFailures([]);
+                }}
+              />
+            </Section>
+          )}
+        </Section>
       </SettingsLayouts.Header>
 
       <SettingsLayouts.Body>
+        {admin && canManageOrgSkills && <SkillLimitUsersBanner />}
+        {canManageOrgSkills && (admin || !isAdmin) && (
+          <SkillReviewRequests onReviewed={() => void revalidateSkills()} />
+        )}
         {bulkFailures.length > 0 && (
           <MessageCard
             variant="error"
@@ -598,7 +679,9 @@ export default function SkillsPage({ admin = false }: SkillsPageProps) {
                 description={
                   items.length === 0
                     ? t("page.empty.noSkills.description")
-                    : t("page.empty.noMatches.description")
+                    : activeGroupId !== null
+                      ? t("page.empty.noMatches.groupDescription")
+                      : t("page.empty.noMatches.description")
                 }
               />
             ) : (
@@ -691,20 +774,10 @@ export default function SkillsPage({ admin = false }: SkillsPageProps) {
                                         title: bulkCopy("delete"),
                                         danger: true,
                                         disabled:
-                                          !canManageSelected ||
-                                          (!isAdmin &&
-                                            selectedItems.some(
-                                              (item) =>
-                                                item.skill
-                                                  .installation_policy ===
-                                                "REQUIRED"
-                                            )) ||
-                                          (!canManageOrgSkills &&
-                                            selectedItems.some(
-                                              (item) =>
-                                                item.skill.public_permission !==
-                                                null
-                                            )),
+                                          selectedItems.length === 0 ||
+                                          selectedItems.some(
+                                            (item) => !item.skill.can_delete
+                                          ),
                                         onSelect: () => {
                                           setBulkDeleteTargets(selectedItems);
                                           bulkDeleteModal.toggle(true);

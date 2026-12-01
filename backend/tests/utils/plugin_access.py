@@ -68,12 +68,18 @@ def plugin_access_mismatches(
             continue
         if plugin.author_user_id != skill.author_user_id:
             problems.append(f"{skill_id}: author differs")
+        # The legacy column has no NOT_AVAILABLE and no "no own setting"; it
+        # holds AVAILABLE for an explicit AVAILABLE, NOT_AVAILABLE or none.
         expected_policy = (
             None
             if skill.installation_policy == "AVAILABLE"
             else skill.installation_policy
         )
-        if plugin.installation_policy != expected_policy:
+        if plugin.installation_policy not in (
+            (expected_policy, "AVAILABLE", "NOT_AVAILABLE")
+            if expected_policy is None
+            else (expected_policy,)
+        ):
             problems.append(
                 f"{skill_id}: install setting {plugin.installation_policy} "
                 f"!= {expected_policy}"
@@ -81,8 +87,8 @@ def plugin_access_mismatches(
         if skill.public_permission is not None:
             if plugin.marketplace_id != ORGANIZATION_LIBRARY_ID:
                 problems.append(f"{skill_id}: public skill is not published")
-            if plugin.published_version_id != plugin.current_version_id:
-                problems.append(f"{skill_id}: published version is not current")
+            if plugin.published_version_id is None:
+                problems.append(f"{skill_id}: public skill has no published version")
         else:
             if plugin.marketplace_id != user_uploads_id(skill.author_user_id):
                 problems.append(f"{skill_id}: private skill is not in My uploads")
