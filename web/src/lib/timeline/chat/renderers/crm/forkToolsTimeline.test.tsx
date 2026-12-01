@@ -385,14 +385,14 @@ describe("parallel tool calls of one turn", () => {
 
 describe("a run of more steps than the timeline shows as cards", () => {
   // Six calls: one more than upstream's five hoisted step cards.
-  const calls = [
+  const calls: [PayloadTool, JsonObject][] = [
     ["crm_search", { status: "ok", total: 1 }],
     ["crm_list", { status: "ok", total: 2 }],
     ["crm_get", { error: "No contact has that id." }],
     ["crm_create", { status: "created", name: "Grace Hopper" }],
     ["crm_update", { status: "updated" }],
     ["calendar_search", { status: "ok", events: [] }],
-  ] as const;
+  ];
   const packets: Packet[] = [
     ...calls.flatMap(([tool, payload], turn) => [
       toolStart(tool, 0, turn),
