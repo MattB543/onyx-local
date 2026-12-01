@@ -603,8 +603,6 @@ def build_system_prompt(
             OPEN_URL_AFTER_WEB_SEARCH_GUIDANCE.format(
                 name=OPEN_URL_SHAPES[all_guidance_family].name
             ),
-            # Fork: the estimate counts the CRM guidance too.
-            CRM_GUIDANCE,
         ]
         if all_guidance_sandbox:
             sandbox = SANDBOX_TOOLS[all_guidance_family]
@@ -672,9 +670,11 @@ def build_system_prompt(
     # (CRM) or depends on the request (the timezone), so it is not in a tool
     # description; it follows the tools section and precedes the environment
     # section, which ends the prompt. `tools` here are the callable tools
-    # (code mode functions included); the token estimate has the CRM guidance
-    # in `leading` already.
-    if all_guidance_family is None and tools:
+    # (code mode functions included). The token estimate counts the CRM
+    # guidance, in the same place.
+    if all_guidance_family is not None:
+        system_prompt += CRM_GUIDANCE
+    elif tools:
         if any(isinstance(tool, CrmSearchTool) for tool in tools):
             system_prompt += CRM_GUIDANCE
 

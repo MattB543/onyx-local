@@ -798,7 +798,12 @@ def test_tool_guidance_follows_the_tool_order_in_both_prompt_variants() -> None:
     )
 
     assert _guidance_headings(offered_prompt) == expected
-    assert _guidance_headings(estimate_prompt) == expected
+    # Fork: the estimate also counts the CRM guidance, which follows the
+    # tools section as it does in a chat with the CRM tools.
+    assert _guidance_headings(estimate_prompt) == [
+        *expected,
+        "CRM (Customer Relationship Management)",
+    ]
 
 
 @pytest.mark.parametrize("family", list(ToolFamily))
