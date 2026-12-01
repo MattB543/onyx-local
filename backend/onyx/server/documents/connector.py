@@ -2254,6 +2254,9 @@ def google_calendar_auth(
         key=_GOOGLE_CALENDAR_CREDENTIAL_ID_COOKIE_NAME,
         value=credential_id,
         httponly=True,
+        # Parity with Gmail and Drive (upstream #17463).
+        secure=WEB_DOMAIN.startswith("https"),
+        samesite="lax",
         max_age=600,
     )
     return AuthUrl(

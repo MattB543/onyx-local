@@ -1,8 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
-import type { Route } from "next";
+import { useNavigation } from "@opal/navigation";
 import { setupGoogleCalendarOAuth } from "@/lib/googleCalendar";
 import { DOCS_ADMINS_PATH } from "@/lib/constants";
 import { Button, InputSingleUpload, Text } from "@opal/components";
@@ -21,7 +20,7 @@ import { Permission } from "@/lib/types";
  * the fork UI (see the fork override in web/.oxlintrc.json).
  */
 export function GoogleCalendarOAuthSetup() {
-  const router = useRouter();
+  const navigation = useNavigation();
   const { isGlobalHolder } = usePermissionAuthority(
     Permission.MANAGE_CONNECTORS
   );
@@ -43,7 +42,7 @@ export function GoogleCalendarOAuthSetup() {
         appCredential: oauthAppCredential,
       });
       if (authUrl) {
-        router.push(authUrl as Route);
+        navigation.load(authUrl);
       } else {
         toast.error(errorMsg);
         setIsAuthenticating(false);
