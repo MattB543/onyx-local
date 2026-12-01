@@ -74,10 +74,11 @@ def test_custom_fork_tools_are_reachable_by_their_llm_facing_name() -> None:
     custom tool were dropped from BUILT_IN_TOOL_MAP it would also vanish here,
     so this is an independent check on the same guard.
     """
+    registered = set(BUILT_IN_TOOL_MAP.values())
     name_to_class = {
         tool_cls.NAME: tool_cls
-        for tool_cls in BUILT_IN_TOOL_MAP.values()
-        if tool_cls in CUSTOM_FORK_TOOLS
+        for tool_cls in CUSTOM_FORK_TOOLS
+        if tool_cls in registered
     }
 
     assert name_to_class[CrmSearchTool.NAME] is CrmSearchTool
