@@ -52,6 +52,7 @@ from onyx.chat.response import message_thinking
 from onyx.configs.chat_configs import HARD_DELETE_CHATS
 from onyx.configs.constants import (
     ANONYMOUS_USER_UUID,
+    CHAT_OUTPUT_FILE_ORIGINS,
     CHAT_SESSION_ID_FILE_METADATA_KEY,
     DEFAULT_PERSONA_ID,
     FileOrigin,
@@ -78,6 +79,7 @@ from onyx.db.models import (
     ChatSessionSharedStatus,
     FileRecord,
     Persona,
+    QuestionRequest,
     StoredToolResult,
     Tool,
     ToolCall,
@@ -125,6 +127,7 @@ from onyx.tools.tool_implementations.images.models import (
     FinalImageGenerationResponse,
     ImageGenerationArguments,
 )
+from onyx.tools.tool_implementations.sandbox.models import PublishedFiles
 from onyx.utils.logger import setup_logger
 from onyx.utils.postgres_sanitization import sanitize_string
 
@@ -2103,6 +2106,11 @@ class _ForkFileRemap:
                 )
         elif isinstance(details, FileReadResult):
             details.file_id = self._uuid_file_id(details.file_id)
+        elif isinstance(details, PublishedFiles):
+            # The card of a publish_files call downloads by these ids
+            # (upstream #18093).
+            for published_file in details.files:
+                published_file.file_id = self.file_id(published_file.file_id)
         elif isinstance(details, CodeModeExecutionResult):
             # Code mode saves the calls of a program inside the result of its
             # `execute_code` call, each with the details of an ordinary call.
@@ -2124,6 +2132,16 @@ class _ForkFileRemap:
         return item
 
 
+def _fork_file_copy_id(old_id: str, new_session_id: UUID) -> str:
+    """The id of the branch's copy of a file. The copy of a published file
+    keeps the form that `save_chat_output_file` gives one: the prefix and its
+    chat session, by which the chat delete finds the published files that no
+    message lists."""
+    if old_id.startswith(CHAT_ARTIFACT_FILE_PREFIX):
+        return f"{CHAT_ARTIFACT_FILE_PREFIX}{new_session_id}-{uuid4().hex}"
+    return str(uuid4())
+
+
 def _copy_raw_file(
     file_store: FileStore, old_id: str, new_id: str, new_session_id: UUID
 ) -> None:
@@ -2136,10 +2154,11 @@ def _copy_raw_file(
     if file_metadata is not None:
         # Incognito teardown deletes every file that carries this key.
         file_metadata.pop(INCOGNITO_SESSION_METADATA_KEY, None)
-    if record.file_origin == FileOrigin.CHAT_IMAGE_GEN:
-        # Access to a generated file follows its stamped session. The copy
-        # belongs to the branch, and a legacy source without a stamp must not
-        # produce another file that every user can read.
+    if record.file_origin in CHAT_OUTPUT_FILE_ORIGINS:
+        # Access to a chat output file (a generated image or a published
+        # file) follows its stamped session. The copy belongs to the branch,
+        # and a legacy image without a stamp must not produce another file
+        # that every user can read.
         file_metadata = {
             **(file_metadata or {}),
             **chat_image_gen_metadata(new_session_id),
@@ -2210,6 +2229,8 @@ def _typed_detail_outputs(details: BaseModel | None) -> list[str]:
             for generated_file in details.generated_files
             if (file_id := _file_id_from_chat_file_url(generated_file.file_link))
         ]
+    if isinstance(details, PublishedFiles):
+        return [published_file.file_id for published_file in details.files]
     if isinstance(details, CodeModeExecutionResult):
         return [
             file_id
@@ -2305,13 +2326,16 @@ def _generated_files_to_copy(
     outputs: list[str],
     inputs: list[str],
 ) -> list[str]:
-    """The generated files that the branch gets its own copy of.
+    """The chat output files (generated images and published files) that
+    the branch gets its own copy of.
 
     A reader of a shared branch can read each copy, so a copy must be a file of
     the source chat:
 
     - an output stamped with the source, or with a chat in its lineage;
-    - an output without a stamp (legacy row, every user can read it already);
+    - a generated image without a stamp that is an output (legacy row, every
+      user can read it already); a published file always has a stamp, and one
+      without it is read by nobody, so it gets no copy;
     - an input stamped with the source.
 
     Any other reference stays as it is. That includes a file from another chat
@@ -2332,7 +2356,7 @@ def _generated_files_to_copy(
     to_copy: list[str] = []
     for file_id in candidates:
         record = records.get(file_id)
-        if record is None or record.file_origin != FileOrigin.CHAT_IMAGE_GEN:
+        if record is None or record.file_origin not in CHAT_OUTPUT_FILE_ORIGINS:
             continue
         metadata = (
             record.file_metadata if isinstance(record.file_metadata, dict) else {}
@@ -2341,7 +2365,10 @@ def _generated_files_to_copy(
             continue
         stamp = metadata.get(CHAT_SESSION_ID_FILE_METADATA_KEY)
         if stamp is None:
-            if file_id in output_ids:
+            if (
+                file_id in output_ids
+                and record.file_origin == FileOrigin.CHAT_IMAGE_GEN
+            ):
                 to_copy.append(file_id)
             continue
         try:
@@ -2410,7 +2437,7 @@ def _copy_fork_files(
     for old_id in _generated_files_to_copy(db_session, user, source, outputs, inputs):
         if old_id not in file_map:
             # Register before writing so a failed copy is still cleaned up.
-            file_map[old_id] = str(uuid4())
+            file_map[old_id] = _fork_file_copy_id(old_id, new_session_id)
             _copy_raw_file(file_store, old_id, file_map[old_id], new_session_id)
 
     return {
@@ -2437,7 +2464,7 @@ def _copied_descriptors(
         old_id = descriptor["id"]
         if old_id not in file_map:
             # Register before writing so a failed copy is still cleaned up.
-            file_map[old_id] = str(uuid4())
+            file_map[old_id] = _fork_file_copy_id(old_id, new_session_id)
             _copy_raw_file(file_store, old_id, file_map[old_id], new_session_id)
         out.append({**descriptor, "id": file_map[old_id]})
     return out or None
@@ -3025,6 +3052,47 @@ def fork_chat_session(
     )
 
 
+def _copy_fork_question_requests(
+    db_session: Session, new_session_id: UUID, message_ids: dict[int, int]
+) -> None:
+    """Copy the questions that the copied responses' agents asked the user,
+    with their answers (upstream #18008, `question_request`). A saved response
+    shows each one as a card at the call that asked; without the row the
+    branch would show neither the question nor what the user answered.
+
+    A question that still waits is not copied: its response is suspended, and
+    a suspended response is a failed one in the branch
+    (`_fork_response_outcome`). A copied waiting row would also block every
+    send in the branch, because nothing there could answer it."""
+    if not message_ids:
+        return
+    questions = db_session.scalars(
+        select(QuestionRequest)
+        .where(QuestionRequest.chat_message_id.in_(list(message_ids)))
+        .order_by(QuestionRequest.created_at, QuestionRequest.id)
+    ).all()
+    for question in questions:
+        if question.outcome is None:
+            continue
+        db_session.add(
+            QuestionRequest(
+                id=uuid4(),
+                chat_session_id=new_session_id,
+                chat_message_id=message_ids[question.chat_message_id],
+                # The model's id of the call that asked; `_clone_tool_call`
+                # and the saved generations keep it.
+                tool_call_id=question.tool_call_id,
+                questions=question.questions,
+                answers=question.answers,
+                message=question.message,
+                outcome=question.outcome,
+                answered_via=question.answered_via,
+                created_at=question.created_at,
+                resolved_at=question.resolved_at,
+            )
+        )
+
+
 def _copy_fork_path(
     db_session: Session,
     file_store: FileStore,
@@ -3045,6 +3113,9 @@ def _copy_fork_path(
     them, and the summary. Flushes only; the caller commits. `prefill_text` is
     the message that the client will send into the branch; its links get
     copies.
+
+    The questions that a response's agent asked the user are copied with
+    their answers (`_copy_fork_question_requests`).
 
     Not copied, on purpose: `chat_response_checkpoint` rows. A checkpoint is
     the paused execution state of one response, bound to that response's id
@@ -3159,6 +3230,10 @@ def _copy_fork_path(
 
         msg_map[src.id] = new_msg
         previous_new = new_msg
+
+    # Only root responses ask the user questions, so the map holds every
+    # response that can have one; the child runs join it below.
+    _copy_fork_question_requests(db_session, new_session_id, message_ids)
 
     # The cutoff names a message of the path (a question, a model generation
     # or a tool result), so it is mapped before the child runs join the map.

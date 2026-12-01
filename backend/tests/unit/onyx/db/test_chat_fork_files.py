@@ -23,7 +23,7 @@ prompt is built from them.
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from types import SimpleNamespace
 from typing import IO, Any
@@ -37,7 +37,7 @@ from sqlalchemy.sql import operators, visitors
 from sqlalchemy.sql.elements import BinaryExpression
 from sqlalchemy.sql.selectable import CTE
 
-from onyx.access.access import _user_can_access_chat_image_gen_file
+from onyx.access.access import user_can_access_chat_file
 from onyx.agents.models import (
     ExecutionStatus,
     InputSource,
@@ -46,7 +46,8 @@ from onyx.agents.models import (
     RunStatus,
 )
 from onyx.chat.mention_models import PickedSkillMessage, RecordedSkillMention
-from onyx.configs.constants import FileOrigin, MessageType
+from onyx.chat.models import SavedToolQuestion
+from onyx.configs.constants import CHAT_OUTPUT_FILE_ORIGINS, FileOrigin, MessageType
 from onyx.context.search.models import BaseFilters
 from onyx.db import chat as chat_db
 from onyx.db.chat import (
@@ -60,7 +61,11 @@ from onyx.db.chat import (
     fork_chat_session,
 )
 from onyx.db.chat_response import read_response_steps
-from onyx.db.enums import ChatSessionSharedStatus
+from onyx.db.enums import (
+    ChatSessionSharedStatus,
+    QuestionAnsweredVia,
+    QuestionOutcome,
+)
 from onyx.db.file_record import FileRecordNotFoundError
 from onyx.db.models import (
     AcceptedChatInput,
@@ -70,11 +75,15 @@ from onyx.db.models import (
     ChatResponseItem,
     ChatSession,
     FileRecord,
+    QuestionRequest,
     StoredToolResult,
     Tool,
     ToolCall,
 )
-from onyx.file_store.constants import INCOGNITO_SESSION_METADATA_KEY
+from onyx.file_store.constants import (
+    CHAT_ARTIFACT_FILE_PREFIX,
+    INCOGNITO_SESSION_METADATA_KEY,
+)
 from onyx.file_store.models import ChatFileType, FileDescriptor
 from onyx.file_store.utils import (
     build_frontend_file_url,
@@ -90,17 +99,27 @@ from onyx.tools.constants import (
     PYTHON_TOOL_ID,
 )
 from onyx.tools.models import (
-    ChatToolSelection,
+    CapabilityEntry,
     FileReadResult,
     GeneratedImage,
     LlmPythonExecutionResult,
+    PluginEntry,
     PythonExecutionFile,
+    ToolOptions,
 )
 from onyx.tools.tool_implementations.code_mode.models import (
     CodeModeCall,
     CodeModeExecutionResult,
 )
 from onyx.tools.tool_implementations.images.models import FinalImageGenerationResponse
+from onyx.tools.tool_implementations.question.models import (
+    QuestionToolDetails,
+    ToolQuestionAnswer,
+)
+from onyx.tools.tool_implementations.sandbox.models import (
+    PublishedFile,
+    PublishedFiles,
+)
 
 PRIVATE = ChatSessionSharedStatus.PRIVATE
 PUBLIC = ChatSessionSharedStatus.PUBLIC
@@ -553,11 +572,31 @@ class _Chat:
         return set(self.store.blobs)
 
     def can_read(self, user: SimpleNamespace, file_id: str) -> bool:
-        return _user_can_access_chat_image_gen_file(
-            self.store.read_file_record(file_id).file_metadata,
-            user,  # ty: ignore[invalid-argument-type]
-            self.db,  # ty: ignore[invalid-argument-type]
+        """Whether the chat-session stamp lets `user` read the file: every
+        other way to a file in `user_can_access_chat_file` is closed here."""
+        record = self.store.read_file_record(file_id)
+        output_row = (
+            (record.file_origin, record.file_metadata)
+            if record.file_origin in CHAT_OUTPUT_FILE_ORIGINS
+            else None
         )
+        access = "onyx.access.access"
+        with (
+            patch(f"{access}.user_owns_user_file", return_value=False),
+            patch(f"{access}._user_owns_chat_upload", return_value=False),
+            patch(
+                f"{access}.user_can_access_persona_attached_file", return_value=False
+            ),
+            patch(f"{access}.user_can_access_chat_message_file", return_value=False),
+            patch(f"{access}.get_chat_output_file_row", return_value=output_row),
+            patch(f"{access}.is_crm_profile_picture_file", return_value=False),
+            patch(f"{access}._user_can_access_connector_file", return_value=False),
+        ):
+            return user_can_access_chat_file(
+                file_id,
+                user,  # ty: ignore[invalid-argument-type]
+                self.db,  # ty: ignore[invalid-argument-type]
+            )
 
     def hard_delete(self, session: ChatSession) -> None:
         with (
@@ -1871,17 +1910,25 @@ def test_child_agent_runs_are_copied_into_child_sessions_of_the_branch() -> None
 # ---------------------------------------------------------------------------
 
 
-def _restricted_selection() -> ChatToolSelection:
-    return ChatToolSelection(
-        allowed_tool_ids=[_TEXT_TOOL],
-        preferred_tool_id=_TEXT_TOOL,
+_PLUGIN_ID = UUID("11111111-2222-3333-4444-555555555555")
+
+
+def _restricted_selection() -> ToolOptions:
+    """Upstream renamed the saved selection to tool options (#17794): tools
+    and plugins of the agent, a preferred tool, and the search filters."""
+    return ToolOptions(
+        allowed=[
+            CapabilityEntry(tool_id=_TEXT_TOOL),
+            PluginEntry(plugin_id=_PLUGIN_ID, actions=["search"]),
+        ],
+        preferred=CapabilityEntry(tool_id=_TEXT_TOOL),
         internal_search_filters=BaseFilters(document_set=["Board papers"]),
     )
 
 
 def test_branch_carries_the_saved_selection_and_the_accepted_input() -> None:
     chat = _Chat()
-    chat.source.tool_selection = _restricted_selection()
+    chat.source.tool_options = _restricted_selection()
     chat.source.queue_paused_at = datetime.now(timezone.utc)
 
     version_id = uuid4()
@@ -1921,7 +1968,7 @@ def test_branch_carries_the_saved_selection_and_the_accepted_input() -> None:
     branch = chat.fork(answer).chat_session
 
     # A branch of a restricted chat starts with the same tools and filters.
-    assert branch.tool_selection == _restricted_selection()
+    assert branch.tool_options == _restricted_selection()
     assert branch.queue_paused_at is None
 
     question_copy = _copy_of(chat, branch, question)
@@ -1958,17 +2005,18 @@ def test_branch_carries_the_saved_selection_and_the_accepted_input() -> None:
 def test_branch_on_the_default_agent_keeps_only_the_search_filters() -> None:
     chat = _Chat()
     chat.source.persona_id = 7
-    chat.source.tool_selection = _restricted_selection()
+    chat.source.tool_options = _restricted_selection()
     chat.user("Hello")
     answer = chat.assistant("Hi.")
 
     # The owner lost access to the source's agent, so the branch uses the
-    # default one. Its tool ids are another agent's; the filters still apply.
+    # default one. Its tools and plugins are another agent's; the filters
+    # still apply.
     with patch("onyx.db.chat.user_can_access_persona", return_value=False):
         branch = chat.fork(answer).chat_session
 
     assert branch.persona_id != 7
-    assert branch.tool_selection == ChatToolSelection(
+    assert branch.tool_options == ToolOptions(
         internal_search_filters=BaseFilters(document_set=["Board papers"])
     )
 
@@ -1993,3 +2041,230 @@ def test_agent_result_input_names_the_copied_child_run() -> None:
     # without inputs copies as none.
     assert _fork_accepted_inputs(inputs, remap, {})[0].source_run_id == "41"
     assert _fork_accepted_inputs(None, remap, {41: 410}) == []
+
+
+# ---------------------------------------------------------------------------
+# What upstream's published files (#18093) and agent questions (#18008) save.
+# ---------------------------------------------------------------------------
+
+
+def _published_file(chat: _Chat, stamp: ChatSession | None, content: bytes) -> str:
+    """A file that `publish_files` saved for the source chat, as
+    `save_chat_output_file` stores one: the chat's prefix in its id and the
+    chat's stamp. `stamp=None` leaves the stamp out."""
+    return chat.store.save_file(
+        content=BytesIO(content),
+        display_name="report.pdf",
+        file_origin=FileOrigin.CHAT_ARTIFACT,
+        file_type="application/pdf",
+        file_metadata=(
+            chat_image_gen_metadata(stamp.id) if stamp is not None else None
+        ),
+        file_id=f"{CHAT_ARTIFACT_FILE_PREFIX}{chat.source.id}-{uuid4().hex}",
+    )
+
+
+def _published(file_id: str) -> PublishedFile:
+    return PublishedFile(
+        file_id=file_id,
+        name="report.pdf",
+        title="Q3 report",
+        path="/workspace/report.pdf",
+        size=4,
+        mime_type="application/pdf",
+    )
+
+
+def test_published_file_gets_a_copy_that_belongs_to_the_branch() -> None:
+    chat = _Chat()
+    published_id = _published_file(chat, chat.source, b"%PDF")
+    descriptor: FileDescriptor = {
+        "id": published_id,
+        "type": ChatFileType.DOC,
+        "name": "report.pdf",
+    }
+    chat.user("Write the report")
+    answer = chat.assistant("Here it is.", files=[descriptor])
+    answer.response_status = RunStatus.COMPLETE
+    publish = ModelToolCall(id="call_publish", name="publish_files", arguments={})
+    _saved_step(chat, answer, 0, calls=[publish])
+    _saved_step(chat, answer, 1, text="Here it is.", is_answer=True)
+    _saved_call(
+        chat,
+        answer,
+        publish,
+        None,
+        content="Published report.pdf",
+        details=PublishedFiles(files=[_published(published_id)]),
+    )
+
+    branch = chat.fork(answer).chat_session
+
+    # One copy, with the id form and the stamp that upstream gives a published
+    # file of the branch: the stamp is who may read it, and the chat delete
+    # finds the published files that no message lists by the prefix.
+    new_id = _only(chat.files_of(branch))
+    assert new_id.startswith(f"{CHAT_ARTIFACT_FILE_PREFIX}{branch.id}-")
+    record = chat.store.read_file_record(new_id)
+    assert record.file_origin == FileOrigin.CHAT_ARTIFACT
+    assert record.file_metadata == chat_image_gen_metadata(branch.id)
+    assert chat.store.blobs[new_id] == b"%PDF"
+
+    # The message lists the copy, and the card of the call downloads it.
+    copy = _copy_of(chat, branch, answer)
+    assert copy.files == [{**descriptor, "id": new_id}]
+    (call_copy,) = copy.tool_calls
+    assert call_copy.result.details == PublishedFiles(files=[_published(new_id)])
+    # The source keeps its own file.
+    assert _saved_call_result(answer).details == PublishedFiles(
+        files=[_published(published_id)]
+    )
+    assert answer.files == [descriptor]
+
+    # A reader of the private source cannot read the copy through the stamp;
+    # the owner of the branch can.
+    assert chat.can_read(chat.owner, new_id)
+    assert not chat.can_read(chat.reader, new_id)
+
+    # Each chat deletes only its own published file.
+    chat.hard_delete(chat.source)
+    assert published_id not in chat.stored()
+    assert new_id in chat.stored()
+
+
+def test_published_file_named_only_by_a_call_is_copied_when_it_has_the_stamp() -> None:
+    chat = _Chat()
+    stamped_id = _published_file(chat, chat.source, b"one")
+    unstamped_id = _published_file(chat, None, b"two")
+    chat.user("Publish both")
+    answer = chat.assistant("Done.")
+    answer.response_status = RunStatus.COMPLETE
+    publish = ModelToolCall(id="call_publish", name="publish_files", arguments={})
+    _saved_step(chat, answer, 0, calls=[publish])
+    _saved_step(chat, answer, 1, text="Done.", is_answer=True)
+    _saved_call(
+        chat,
+        answer,
+        publish,
+        None,
+        content="Published",
+        details=PublishedFiles(
+            files=[_published(stamped_id), _published(unstamped_id)]
+        ),
+    )
+
+    branch = chat.fork(answer).chat_session
+
+    # A published file without a stamp is read by nobody (the legacy rule is
+    # for generated images only), so the branch gets no file to read either.
+    new_id = _only(chat.files_of(branch))
+    assert chat.store.blobs[new_id] == b"one"
+    (call_copy,) = _copy_of(chat, branch, answer).tool_calls
+    assert call_copy.result.details == PublishedFiles(
+        files=[_published(new_id), _published(unstamped_id)]
+    )
+
+
+def _question_request(
+    chat: _Chat, response: ChatMessage, tool_call_id: str, answered: bool
+) -> QuestionRequest:
+    asked_at = datetime(2026, 11, 20, 9, 0, tzinfo=timezone.utc)
+    row = QuestionRequest(
+        id=uuid4(),
+        chat_session_id=chat.source.id,
+        chat_message_id=response.id,
+        tool_call_id=tool_call_id,
+        questions=[
+            {
+                "id": "city",
+                "header": "City",
+                "question": "Which city hosts the offsite?",
+                "options": [
+                    {"label": "Lisbon", "description": "Warm in March."},
+                    {"label": "Oslo", "description": "Close to the office."},
+                ],
+            }
+        ],
+        answers=(
+            [{"question_id": "city", "option_label": "Lisbon", "user_note": None}]
+            if answered
+            else None
+        ),
+        message=None,
+        outcome=QuestionOutcome.ANSWERED if answered else None,
+        answered_via=QuestionAnsweredVia.CARD if answered else None,
+        created_at=asked_at,
+        resolved_at=asked_at + timedelta(minutes=2) if answered else None,
+    )
+    chat.db.add(row)
+    return row
+
+
+def _questions_of(chat: _Chat, session: ChatSession) -> list[QuestionRequest]:
+    return [
+        row
+        for row in chat.db.rows
+        if isinstance(row, QuestionRequest) and row.chat_session_id == session.id
+    ]
+
+
+def test_answered_question_is_copied_with_its_answer() -> None:
+    chat = _Chat()
+    chat.user("Plan the offsite")
+    answer = chat.assistant("Booked Lisbon.")
+    answer.response_status = RunStatus.COMPLETE
+    ask = ModelToolCall(id="call_ask", name="ask_user_question", arguments={})
+    _saved_step(chat, answer, 0, calls=[ask])
+    _saved_step(chat, answer, 1, text="Booked Lisbon.", is_answer=True)
+    _saved_call(
+        chat,
+        answer,
+        ask,
+        None,
+        content="city: Lisbon",
+        details=QuestionToolDetails(
+            outcome=QuestionOutcome.ANSWERED,
+            answered_via=QuestionAnsweredVia.CARD,
+            answers=[ToolQuestionAnswer(question_id="city", option_label="Lisbon")],
+        ),
+    )
+    asked = _question_request(chat, answer, "call_ask", answered=True)
+
+    branch = chat.fork(answer).chat_session
+
+    # The card of a saved response is built from this row, at the call that
+    # asked: without the copy the branch shows no question and no answer.
+    (copy,) = _questions_of(chat, branch)
+    answer_copy = _copy_of(chat, branch, answer)
+    assert copy.id != asked.id
+    assert copy.chat_message_id == answer_copy.id
+    assert copy.tool_call_id == "call_ask"
+    assert [call.tool_call_id for call in answer_copy.tool_calls] == ["call_ask"]
+    assert (copy.questions, copy.answers) == (asked.questions, asked.answers)
+    assert (copy.outcome, copy.answered_via) == (
+        QuestionOutcome.ANSWERED,
+        QuestionAnsweredVia.CARD,
+    )
+    assert (copy.created_at, copy.resolved_at) == (asked.created_at, asked.resolved_at)
+    # Upstream's reader of saved questions accepts the copy.
+    saved = SavedToolQuestion.model_validate(copy)
+    assert saved.answers is not None and saved.answers[0].option_label == "Lisbon"
+    # The source keeps its own row.
+    assert _questions_of(chat, chat.source) == [asked]
+
+
+def test_question_that_still_waits_is_not_copied() -> None:
+    chat = _Chat()
+    chat.user("Plan the offsite")
+    answer = chat.assistant("")
+    answer.response_status = RunStatus.SUSPENDED
+    ask = ModelToolCall(id="call_ask", name="ask_user_question", arguments={})
+    _saved_step(chat, answer, 0, calls=[ask])
+    _question_request(chat, answer, "call_ask", answered=False)
+
+    branch = chat.fork(answer).chat_session
+
+    # Nothing in the branch could answer it, and a waiting question refuses
+    # every send in its chat. The response is a failed one in the branch.
+    assert _questions_of(chat, branch) == []
+    assert _copy_of(chat, branch, answer).response_status == RunStatus.ERROR
