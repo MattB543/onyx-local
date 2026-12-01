@@ -1610,3 +1610,114 @@ conflict density is low (144 conflicted files over the whole range).
   timezone on fresh and restored prompts; quota/capacity/access/timeout texts; 653
   MIT-mode routes; 540 revisions, single head; 9 catalogs × 7,275 keys. Pre-existing at
   both tips (not this batch): numbered CRM citations have no document mapping.
+
+## Batch 7 — 772ab48d2d (2026-11-30, 320 commits, 985→665 behind; ~38 min merge)
+
+- Merge commit 311d16213c; follow-ups 7d0cf81375, d231359bb2, 94528a1a47, b36e84fbf9,
+  d152e2649e, e8273b0216. **The merge commit alone cannot construct the fork tools**
+  (7d0cf81375 fixes it).
+- Conflicts: 22 (as probed; no `docs/` rename conflicts this time).
+  - Blends: `.gitignore`, `chat/agent.py` (upstream code_mode / additional_context /
+    preferred_tool_id + fork `timezone`: ctor, capture, restore check,
+    `build_chat_prompt`), `chat/files.py` (upstream `include_text` / `text_file_ids` + fork
+    `estimate_tokens`, now keyword-only), `process_message.py` (estimator passed only when
+    needed), `prompt_utils.py` (upstream signature without `ran_image_gen` + `timezone`;
+    `CRM_GUIDANCE` beside `CODE_MODE_GUIDANCE`), `db/chat.py` + `db/models.py` +
+    `query_and_chat/models.py` (imports / both sides), `multi_llm.py` (upstream's new loop
+    — cache options, strict tools — wrapped whole in fork `_run_attempts(max_tokens_arg)`;
+    upstream "keep the answer after finish_reason" placed before the fork ladder; the
+    separate fork `_call_litellm` RETIRED because upstream inlined dispatch under the env
+    lock), `test_multi_llm_stream_retry.py`, `WelcomeMessage.tsx` + `Logo.tsx` (whitelabel
+    kept, ported to upstream's `SidebarLogoMark` / `SidebarWordmark`), `types.ts`,
+    `ChatPage.ts`, `useChatController.ts` (`@opal/navigation`; branch navigation uses
+    `navigation.go(shallow)`), `useChatSessionController.ts` (fork branch-selection queue +
+    upstream reload of an unloaded branch page), `ChatUI.tsx` (upstream `WindowedRow` /
+    `OlderMessagesLoader` + fork branch-origin row once the oldest page is loaded, error
+    pager, NavLink).
+  - TAKE THEIRS + port: `chat/renderer.py` (fork `PAYLOAD_TOOL_PACKETS` branches moved into
+    upstream's new `_start_objects` / `_result_packets`; the exclusion from the generic
+    delta, 380c858982, lives in `_detail_packets`), `renderMessageComponent.tsx` +
+    `useTimelineHeader.ts` (CRM/Calendar renderer check before reasoning; header cases in
+    `stepHeaderText`), `usePacedTurnGroups.ts`.
+  - ACCEPT DELETE: `refresh-components/OverflowDiv.tsx` (fork delta was b4a033ab62 import
+    cosmetics; nothing imports it).
+- Out-of-marker fixes:
+  - 7d0cf81375 — `Tool.code_mode_exposure` is a new ABSTRACT member: all seven fork tools
+    failed to construct, code mode on or off, with no conflict / ruff / ty signal. Declared
+    DIRECT (3 tests).
+  - d231359bb2 — `process_email_crm.py` calls `run_chat_turn` (upstream #17328 removed
+    `gather_stream`; #17329 added the in-process entry point). No other custom-jobs module
+    drives a chat turn.
+  - 94528a1a47 — code-mode results live inside `ToolCall.result`; `fork_chat_session`
+    remaps the nested file ids (1 test). No new chat table/column in the 18 migrations.
+  - b36e84fbf9 — Calendar sign-in follows upstream's Google OAuth changes (new tab, Secure
+    cookies).
+  - d152e2649e — CRM pages (`Section` from `@opal/layouts`, `InputTypeIn icon="search"`),
+    `streamEnd.ts`, `navigation/hooks.ts` (upstream renamed `position/hooks.ts`; the fork's
+    `/app/crm` line followed the rename but used a removed `router` name), sidebar CRM tab
+    `linkTo`, three fork tests; new upstream lint rule `navigation/no-naked-navigation` set
+    to warn for CRM pages (46 errors otherwise) — call sites NOT migrated.
+  - e8273b0216 — alembic merge `b20eba032155` (7b154e670bd8 + cba8ff31642b).
+- Status of the flagged items: code mode PORTED (DIRECT exposure, never exercised with code
+  mode on); `run_chat_turn` PORTED; prompt / citeable `crm_search` / chat fork KEPT;
+  `preferSearch` removal auto-merged, fork `regenerate` intact; Chip / InlineExternalLink /
+  useCreateModal removals had no fork importer; Calendar KEPT (`search_calendar` scopes by
+  cc-pair creator, never reads `access_type`; "Only Me" is a Business-tier option); strict
+  OpenAI tool calling is opt-in and the fork tools are not opted in; branding KEPT.
+- Least sure: `multi_llm` — `attempts` and `strict_disabled` persist across the degrade
+  retry's second pass; whitelabel sidebar now shows initial + name unfolded (was name only;
+  not seen in a browser); paged history (20 messages) vs fork error pager and branch
+  switching when a sibling is not loaded — jest only; branch copies do not remap the
+  ARGUMENTS of nested code-mode calls.
+- New upstream patterns:
+  - **A new abstract member on `Tool` breaks every fork tool with no conflict, ruff or ty
+    signal** — only tests that instantiate the tools catch it.
+  - Upstream renames a fork-modified file: the fork line follows the rename but may
+    reference names that no longer exist.
+  - New recurring conflicts: `chat/agent.py`, `chat/renderer.py`, `Logo.tsx`,
+    `useTimelineHeader.ts`, `renderMessageComponent.tsx`.
+  - Worktree tsc needs its own `@onyx-ai/shared` build; a junction to main's gives ~60
+    false errors. Main needs `web/lib/shared` rebuilt or tsc shows false `TextFont` errors.
+  - Code-mode sandbox tests join the Windows-only failure set (looks for `Scripts\monty`,
+    the file is `monty.exe`).
+- Verification (agent): ruff clean; ty gate PASS (69/112, none new); pytest fork + blended
+  areas 4266 passed / 136 failed (132 code-mode sandbox, Windows; 3
+  `test_feature_restoration` Redis; 1 crawler body-bounds); re-run after final edits 1682
+  passed + 3 new; `get_application()` + `check_router_auth` 652 routes (662 with the
+  license opt-out + custom jobs); alembic single head `b20eba032155`; tsc 0; jest 104
+  suites 1042 passed / 1 failed (first-test timeout, 23/23 alone); oxlint 2 known a11y
+  errors; i18n 9 × 7,437 keys. Installed in main's venv: pydantic-monty 1.5.0 (+ client,
+  runtime), azure-storage-file-datalake 12.25.0, hypothesis 6.170.14. NOT RUN:
+  external_dependency_unit, integration `test_chat_fork.py`, e2e, next build, oxfmt, full
+  unit suite, browser checks, any code-mode execution.
+- DEPLOY FLAGS: migrations 0437efc9ed01, 17798d4e2385, 1a72785a4e97, 55bf66dd54dd,
+  70aed6c27639, 7b154e670bd8, 859be0a5310b, 8673a2d95b1e, a7a7e8c828c0, b20bded0b4f3,
+  b7d2e4f1a9c3, c0de5e7a91b2, c3e8a1f5d702, c4e1a7d2b9f3, cdec9dd9ca3d, d451809a0c3e,
+  f9f6abda4011, fdaeeca238a1, merge b20eba032155. **fdaeeca238a1 nulls cc-pair
+  `creator_id` for deleted users (ON DELETE SET NULL): a deleted user's Calendar events
+  drop out of `search_calendar`.** Python ⇒ venv rebuild (**the API server imports
+  `pydantic_monty` at startup**): pydantic-monty 1.5.0, azure-storage-file-datalake,
+  grpcio 1.80.0, protobuf 6.33.5, playwright 1.64.1. Web: @playwright/test 1.64.1. Env:
+  `ENABLE_PROMPT_CACHING` and `PROMPT_CACHE_CHAT_HISTORY` removed (caching always on); new
+  optional `CODE_MODE_ENABLED` (default false), `OPEN_URL_PLAYWRIGHT_*`,
+  `WEBHOOK_PUBLIC_URL`, `SLACK_API_URL`. API: `forced_tool_id` is rejected (use
+  `preferred_tool_id`); get-chat-session is paged. User-visible: chats load 20 messages at
+  a time; forced Actions are advisory; OAuth opens in a new tab; connector page tabs.
+- Codex review (astra high, strict brief): **PASS**, no findings. 99 file / branch /
+  Calendar tests + 2,172 tools / LLM tests (only failure: the known Windows crawler
+  deadline test). Verified: all seven fork tools construct and bind with code mode off;
+  success and error each give exactly one start, one tool-specific delta, one section end,
+  live and on replay, no `custom_tool_delta`; a user-selected fork tool reaches the model
+  as preferred; `result_cites_documents` accepts `crm_search`; the email step calls
+  `run_chat_turn` as the anonymous user and recovers answer, tool result and ids (live
+  Celery NOT verified); forking copies the whole history (50 / 48 messages in a paged
+  chat) and both branches page back to the root; the web pager recovers after switching
+  to a sibling with unloaded descendants; a rejected automatic `max_tokens` re-issues with
+  the provider default and the second pass starts a fresh iteration over `attempts`
+  (strict-tool fallback is OpenAI only) — closes the merger's least-sure point; timezone
+  on fresh, restored and in-process turns (missing → None, no rejected restoration);
+  raw uploads extracted exactly once with every `text_file_ids` shape; Calendar authorize
+  + callback cookies match (Secure on HTTPS, plain on localhost) and the
+  uploaded-credential flow uses the CURRENT tab like Gmail/Drive (corrects the merge
+  description); Calendar search tolerates a null `creator_id`; 54 fork-only backend files
+  clean; 665 MIT-mode routes; 45 fork revisions reachable; 9 catalogs × 7,437 keys.
