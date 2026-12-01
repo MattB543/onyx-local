@@ -7,7 +7,8 @@ from onyx.db.chat import delete_messages_and_files_from_chat_session
 def test_delete_messages_and_files_from_chat_session_preserves_promoted_files() -> None:
     chat_session_id = uuid4()
     db_session = MagicMock()
-    db_session.execute.return_value.tuples.return_value.all.return_value = [
+    # Upstream streams the rows with `yield_per` (#16714).
+    db_session.execute.return_value.tuples.return_value.yield_per.return_value = [
         (
             1,
             [

@@ -1794,6 +1794,12 @@ def _tool_kinds(db_session: Session, tool_ids: set[int]) -> dict[int, str | None
     )
 
 
+def _tool_kind_of(tool_kinds: dict[int, str | None], tool_call: ToolCall) -> str | None:
+    if tool_call.tool_id is None:
+        return None
+    return tool_kinds.get(tool_call.tool_id)
+
+
 def _generated_file_refs(
     tool_kind: str | None,
     generated_images: list[dict] | None,
@@ -1950,7 +1956,7 @@ def _copy_fork_files(
     ]
     for tool_call in tool_calls:
         call_outputs, call_inputs = _generated_file_refs(
-            tool_kind=tool_kinds.get(tool_call.tool_id),
+            tool_kind=_tool_kind_of(tool_kinds, tool_call),
             generated_images=tool_call.generated_images,
             tool_call_response=tool_call.tool_call_response,
             tool_call_arguments=tool_call.tool_call_arguments,
@@ -2021,7 +2027,7 @@ def _clone_tool_call(
 ) -> list[int]:
     """Clone one tool call and its descendants. Returns every cloned search doc
     id linked under it so the caller can also link them to the message."""
-    tool_kind = tool_kinds.get(tool_call.tool_id)
+    tool_kind = _tool_kind_of(tool_kinds, tool_call)
     new_tool_call = ToolCall(
         chat_session_id=new_session_id,
         parent_chat_message_id=new_message_id,
@@ -2296,7 +2302,11 @@ def _copy_fork_path(
         tool_call = pending.pop()
         path_tool_calls.append(tool_call)
         pending.extend(children_by_parent.get(tool_call.id, []))
-    tool_kinds = _tool_kinds(db_session, {tc.tool_id for tc in path_tool_calls})
+    # `tool_id` is nullable upstream (#16712); a call without one has no kind.
+    tool_kinds = _tool_kinds(
+        db_session,
+        {tc.tool_id for tc in path_tool_calls if tc.tool_id is not None},
+    )
 
     # Copy every file first: text anywhere on the path may link to it.
     copied_files_by_message = _copy_fork_files(

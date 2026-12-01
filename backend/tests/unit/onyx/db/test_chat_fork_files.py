@@ -26,6 +26,9 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import Delete
 from sqlalchemy.orm import class_mapper, evaluator
+from sqlalchemy.sql import operators, visitors
+from sqlalchemy.sql.elements import BinaryExpression
+from sqlalchemy.sql.selectable import CTE
 
 from onyx.access.access import _user_can_access_chat_image_gen_file
 from onyx.configs.constants import FileOrigin, MessageType
@@ -142,6 +145,12 @@ class _Rows:
     def tuples(self) -> "_Rows":
         return self
 
+    def yield_per(self, _num: int) -> "_Rows":
+        return self
+
+    def __iter__(self) -> Iterator[tuple[Any, ...]]:
+        return iter(self._rows)
+
 
 class _Scalars:
     def __init__(self, values: list[Any]) -> None:
@@ -149,6 +158,9 @@ class _Scalars:
 
     def all(self) -> list[Any]:
         return self._values
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._values)
 
     def unique(self) -> "_Scalars":
         return self
@@ -192,11 +204,55 @@ class _FakeDb:
             None,
         )
 
+    def _descendant_session_ids(self, descendants: CTE) -> list[UUID]:
+        """The ids that `session_descendants` yields. The root filter is the
+        statement's own; the recursive step (a session created by a message of
+        a session already in the set) is walked over the stored rows, because
+        the criteria evaluator cannot run a recursive CTE."""
+        roots = descendants.element.selects[0]  # ty: ignore[unresolved-attribute]
+        ids = [row.id for row in self._matching(ChatSession, roots.whereclause)]
+        grew = True
+        while grew:
+            grew = False
+            for session in [r for r in self.rows if isinstance(r, ChatSession)]:
+                if session.id in ids or session.spawned_by_message_id is None:
+                    continue
+                creator = self.get(ChatMessage, session.spawned_by_message_id)
+                if creator is not None and creator.chat_session_id in ids:
+                    ids.append(session.id)
+                    grew = True
+        return ids
+
+    def _inline_descendants(self, whereclause: Any) -> Any:
+        """Replace `col IN (SELECT id FROM session_descendants)` with the ids."""
+
+        def replace(element: Any, **_kw: Any) -> Any:
+            if (
+                not isinstance(element, BinaryExpression)
+                or element.operator is not operators.in_op
+            ):
+                return None
+            subquery = element.right
+            while not hasattr(subquery, "get_final_froms"):
+                if not hasattr(subquery, "element"):
+                    return None
+                subquery = subquery.element
+            froms = subquery.get_final_froms()
+            if len(froms) != 1 or not isinstance(froms[0], CTE):
+                return None
+            if froms[0].name != "session_descendants":
+                return None
+            return element.left.in_(self._descendant_session_ids(froms[0]))
+
+        return visitors.replacement_traverse(whereclause, {}, replace)
+
     def _matching(self, entity: type, whereclause: Any) -> list[Any]:
         rows = [row for row in self.rows if isinstance(row, entity)]
         if whereclause is None:
             return rows
-        matches = evaluator._EvaluatorCompiler(entity).process(whereclause)
+        matches = evaluator._EvaluatorCompiler(entity).process(
+            self._inline_descendants(whereclause)
+        )
         return [row for row in rows if matches(row) is True]
 
     def _select(self, stmt: Any) -> list[tuple[Any, ...]]:
@@ -374,7 +430,7 @@ class _Chat:
 
     def tool_call(
         self,
-        tool_id: int,
+        tool_id: int | None,
         response: str,
         generated_images: list[dict] | None = None,
         arguments: dict[str, Any] | None = None,
@@ -1021,6 +1077,23 @@ def test_reference_image_id_with_whitespace_gets_a_copy() -> None:
     assert tool_call.tool_call_arguments == {
         "reference_image_file_ids": [new_id, f" {other_id} "]
     }
+
+
+def test_tool_call_without_a_tool_id_is_copied_as_free_text() -> None:
+    """`tool_call.tool_id` is nullable. Such a call has no known kind, so its
+    fields are copied as text and nothing in them earns a file copy."""
+    chat = _Chat()
+    image_id = chat.file(chat.source)
+    chat.user("draw a cat")
+    orphan = chat.tool_call(None, response=json.dumps([{"file_id": image_id}]))
+    answer = chat.assistant("done", tool_calls=[orphan])
+
+    branch = chat.fork(at=answer).chat_session
+
+    (copy,) = chat.tool_calls(branch)
+    assert copy.tool_id is None
+    assert copy.tool_call_response == orphan.tool_call_response
+    assert chat.files_of(branch) == set()
 
 
 def test_copy_never_carries_the_incognito_stamp() -> None:
