@@ -352,3 +352,9 @@ def test_process_email_crm_success_uses_context_db_session_and_legacy_fallbacks(
     assert "Can we renew next quarter?" in req.message
     assert req.chat_session_info is not None
     assert req.chat_session_info.persona_id == 123
+    # The chat is named up front, so the turn starts no naming thread and
+    # makes no naming model call in the worker (upstream #18305 names only a
+    # new chat that has no description).
+    assert req.chat_session_info.description == "Email to CRM: Renewal Request"
+    # Nothing reads a name from the stream here.
+    assert req.accepts_chat_session_name is False

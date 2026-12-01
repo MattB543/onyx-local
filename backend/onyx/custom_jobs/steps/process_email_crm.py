@@ -159,6 +159,28 @@ def _get_internal_domains() -> list[str]:
     return VALID_EMAIL_DOMAINS
 
 
+_CHAT_TITLE_PREFIX = "Email to CRM"
+_CHAT_TITLE_MAX_SUBJECT_CHARS = 100
+
+
+def _chat_title(email_data: dict[str, Any]) -> str:
+    """The name of the chat that processes this email.
+
+    Upstream names a new chat without a name in parallel with its first
+    answer (#18305): a background thread that makes one more model call. In a
+    worker nobody reads that name on a stream, so the chat gets its name here
+    and the turn starts no naming thread (`prepare_chat_turn` names only a
+    chat that has no description)."""
+    subject = " ".join(
+        str(
+            email_data.get("subject") or email_data.get("semantic_identifier") or ""
+        ).split()
+    )
+    if not subject:
+        return _CHAT_TITLE_PREFIX
+    return f"{_CHAT_TITLE_PREFIX}: {subject[:_CHAT_TITLE_MAX_SUBJECT_CHARS]}"
+
+
 def _build_prompt(email_data: dict[str, Any]) -> str:
     """Build a structured CRM prompt from normalized email payload fields."""
     from_field = str(email_data.get("from") or "").strip()
@@ -276,6 +298,7 @@ class ProcessEmailCrmStep(BaseStep):
             origin=MessageOrigin.API,
             chat_session_info=ChatSessionCreationRequest(
                 persona_id=persona_id,
+                description=_chat_title(email_data),
             ),
         )
 
