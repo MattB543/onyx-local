@@ -88,11 +88,7 @@ import {
 import { Packet, MessageStart } from "@/app/app/services/streamingModels";
 import { SelectedModel } from "@/sections/model-selector/MultiModelSelector";
 import type { ToolConfigurationHandle } from "@/lib/tools/hooks";
-import {
-  effectiveChatPreferredToolId,
-  enabledChatToolIds,
-} from "@/lib/plugins/chat";
-import type { MemberPlugin } from "@/lib/plugins/member";
+import { effectiveChatPreference } from "@/lib/plugins/chat";
 import { ProjectFile, useProjectsContext } from "@/lib/projects/providers";
 import { useActiveProject } from "@/lib/projects/hooks";
 import { useIncognito } from "@/providers/IncognitoProvider";
@@ -108,7 +104,7 @@ import {
   stopChatSession,
   STOP_BEFORE_DISPATCH,
 } from "@/lib/chat/stopChatSession";
-import { useShowPendingApproval } from "@/lib/chat/hooks";
+import { useShowPendingRequest } from "@/lib/chat/hooks";
 
 const SYSTEM_MESSAGE_ID = -3;
 
@@ -144,7 +140,6 @@ interface UseChatControllerProps {
   /** Owned by the surface, so the input bar and this read the same one. */
   toolConfiguration: ToolConfigurationHandle;
   activeAgent: MinimalAgent | undefined;
-  memberPlugins?: readonly MemberPlugin[];
   availableAgents: MinimalAgent[];
   existingChatSessionId: string | null;
   selectedDocuments: OnyxDocument[];
@@ -205,7 +200,6 @@ export default function useChatController({
   toolConfiguration,
   availableAgents,
   activeAgent,
-  memberPlugins,
   existingChatSessionId,
   selectedDocuments,
   resetInputBar,
@@ -280,7 +274,7 @@ export default function useChatController({
   const currentMessageTree = useCurrentMessageTree();
   const currentMessageHistory = useCurrentMessageHistory();
   const tReadiness = useTranslations("chat.readiness");
-  const showPendingApproval = useShowPendingApproval();
+  const showPendingRequest = useShowPendingRequest();
 
   const navigatingAway = useRef(false);
 
@@ -1197,13 +1191,14 @@ export default function useChatController({
         // lands before the send, so none can move the mainline off it.
         await branchSelectionsSettled(currChatSessionId);
 
-        const effectivePreferredToolId = deepResearch
+        const effectivePreference = deepResearch
           ? null
-          : effectiveChatPreferredToolId({
+          : effectiveChatPreference({
               requestedToolId: toolConfiguration.preferredToolId,
+              requestedAction: toolConfiguration.preferredAction,
               agent: activeAgent,
-              plugins: memberPlugins ?? [],
               incognito,
+              isPluginEnabled: toolConfiguration.isPluginEnabled,
             });
 
         // Determine origin for telemetry tracking (also used for frontend PostHog tracking below)
@@ -1242,7 +1237,11 @@ export default function useChatController({
             return parentId === SYSTEM_MESSAGE_ID ? null : parentId;
           })(),
           chatSessionId: currChatSessionId,
-          filters: searchFilters,
+          toolOptions: {
+            allowed: activeAgent ? toolConfiguration.allowed : null,
+            preferred: effectivePreference,
+            internal_search_filters: searchFilters,
+          },
           modelProvider: isMultiModel
             ? undefined
             : modelOverride?.name || llmManager.currentLlm.name || undefined,
@@ -1269,15 +1268,6 @@ export default function useChatController({
             ? llmManager.temperature
             : undefined,
           deepResearch,
-          // Only sent when something is actually disabled. To the backend an
-          // explicit list is a whitelist, and this one is built from the tools
-          // the frontend can see — which excludes those marked
-          // `expose_to_frontend=False`. Sending it always would quietly
-          // withhold tools nobody chose to disable.
-          enabledToolIds: activeAgent
-            ? enabledChatToolIds(activeAgent.tools, toolConfiguration)
-            : undefined,
-          preferredToolId: effectivePreferredToolId,
           origin: messageOrigin,
           additionalContext,
           // A seeded chat regenerates its user message's reply the legacy
@@ -1568,7 +1558,7 @@ export default function useChatController({
 
         if (stack.approvalPending) {
           restoreTreeBeforeSend();
-          showPendingApproval();
+          showPendingRequest();
         } else {
           // Surface FIFO errors (e.g. 429 before any packets arrive) so the
           // catch block replaces the thinking placeholder with an error message.
@@ -1723,14 +1713,13 @@ export default function useChatController({
       llmManager.persistOverrides,
       // Others that affect logic
       activeAgent,
-      memberPlugins,
       availableAgents,
       existingChatSessionId,
       selectedDocuments,
       searchParams,
       resetInputBar,
       restoreInputBar,
-      showPendingApproval,
+      showPendingRequest,
       t,
       tApp,
       updateSelectedNodeForDocDisplay,

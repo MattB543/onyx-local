@@ -105,6 +105,8 @@ usage events sent to the Onyx fleet service ([[fleet-telemetry]]).
 - Chat: `ApprovalRequest` rows (`approval_request`) for paused MCP calls, with no
   deadline; the response is saved while they wait. "Approve for this chat" is
   scoped to a chat session. See [[mcp-and-custom-tools#chat-approval-durable-wait]].
+  The root agent's questions (`QuestionRequest`, "tool question") wait the
+  same way.
 
 **"Sandbox"** means four things.
 - Code mode's sandbox: Monty worker processes that run `execute_code`
@@ -191,6 +193,7 @@ mobile code checks for it. See [[streaming-protocol]].
 
 | Term | Meaning |
 |---|---|
+| Timeline entry | One item on the shared timeline rail (`web/src/lib/timeline/types.ts:TimelineEntry`): a chat packet group or a Craft tool call or thinking block. It is not a step or a section. See [[chat-frontend]] and [[craft-frontend]]. |
 | Step / cycle | One model generation and the tool calls it requests. A chat response has up to `MAX_LLM_CYCLES` of them (default 6; when code mode applies, `CODE_MODE_MAX_LLM_CYCLES`, a safety cap of 100 or `MAX_LLM_CYCLES` when higher); the last one offers no tools, so the model must answer. See [[agent-runtime]] and [[core-chat-loop]]. |
 | Cell / observation (code mode) | A cell is one running code mode program; it can outlive the tool call that started it, but not its response. An observation is one `execute_code` or `wait_code` call on a cell: it reports what the cell did in one time window and saves one `CodeModeExecutionResult` (`cell_id`, `observation` 0, 1, ...). See [[code-execution]]. |
 | Run | One execution of an agent on the shared runtime (`agents/runtime.py:Run`). Its `RunState` records the input, steps, outcome and child runs. In a session that keeps content, a chat response's root run ID is its assistant `ChatMessage` ID. A content-free incognito run uses generated IDs. See [[agent-runtime#run-id-is-message-id]]. |
@@ -207,7 +210,8 @@ mobile code checks for it. See [[streaming-protocol]].
 | Reserved message | An assistant `ChatMessage` row created with placeholder text before streaming starts. See [[chat-persistence]]. |
 | Incognito and record mode | `IncognitoRecordMode` is fixed on a session and decides what the database keeps. See [[chat-persistence]]. |
 | Child session | A `ChatSession` with `spawned_by_message_id` set. Research and coding child agents get one in a session that keeps content. See [[chat-persistence]]. |
-| Not wired | A part of the shared runtime that no product path reaches: explicit suspension (`Run.suspend`). Suspension on `ChildRunWait` and on chat tool approvals is live, and so are checkpoint handoff and resume: a run whose waits are all on people parks and resumes on any pod ([[mcp-and-custom-tools#chat-approval-durable-wait]]). See [[agent-runtime#wire-module]]. |
+| Not wired | A part of the shared runtime that no product path reaches: explicit suspension (`Run.suspend`). Suspension on `ChildRunWait`, on chat tool approvals and on tool questions is live, and so are checkpoint handoff and resume: a run whose waits are all on people parks and resumes on any pod ([[mcp-and-custom-tools#chat-approval-durable-wait]]). See [[agent-runtime#wire-module]]. |
+| Tool question | A question that the root chat agent's question tool asks the user (`QuestionRequest`, `question_request`), not the user's chat message, which code also calls a question. Its run waits like an approval. See [[tools-framework]]. |
 | `use_memories` vs `enable_memory_tool` | `use_memories` controls whether memories reach the prompt. `enable_memory_tool` controls whether the memory tool can write them. See [[chat-preferences]]. |
 | Decision model | A model that answers typed predicate, choice or score questions with probabilities, not through LiteLLM. See [[llm-providers]]. |
 | Passthrough (LLM gateway) | A native OpenAI Responses or Anthropic Messages forward that skips `LitellmLLM`. See [[llm-gateway]]. |
@@ -229,7 +233,7 @@ mobile code checks for it. See [[streaming-protocol]].
 | Term | Meaning |
 |---|---|
 | Session workspace | The sandbox directory of one Craft session (`/workspace/sessions/<id>`), with its outputs, attachments and agent config. Not the tenant-wide workspace. See [[craft-sandboxes]]. |
-| Action policy | `ALWAYS` (Auto-approve), `ASK` (Ask) or `DENY` (Disabled) for each catalog action or MCP tool. Chat applies it to MCP tools too. See [[craft-external-apps]]. |
+| Action policy | `ALWAYS` (Allow), `ASK` (Ask) or `DENY` (Blocked); the integration API writes `allow`, `ask` or `blocked` for each catalog action or MCP tool. Chat applies it to MCP tools too. See [[craft-external-apps]]. |
 | Workspace policy, personal choice, task choice | The three policy layers. See [[craft-external-apps]]. |
 | `unspecified` | The synthetic whole-domain action for a connected-app request that matches no catalog action. See [[craft-external-apps]]. |
 | Session grant | "Approve for session" for specific Ask actions in one Craft session. Chat has its own, "Approve for this chat" ([[mcp-and-custom-tools]]). See [[craft-external-apps]]. |
@@ -237,4 +241,4 @@ mobile code checks for it. See [[streaming-protocol]].
 | Prompt slot | A renewable per-session cache lease (`server/features/build/sandbox/serve_transport.py`) that serializes the work on one opencode session. It is not the active-turn lock. See [[craft-sessions]]. |
 | `turn_completed` | The Craft packet that the attach endpoint sends after the turn finishes. It is not opencode's `prompt_response`. See [[craft-streaming]]. |
 | Settlement (Craft) | The browser step that replaces the live transcript with saved history after the turn ends, and then releases the prompt queue. See [[craft-frontend]]. |
-| Built-in skill and custom skill | A built-in skill's files are on disk. A custom skill is an uploaded bundle with an installation policy. See [[skills]]. |
+| Built-in skill and custom skill | A built-in skill's files are on disk. A custom skill is a plugin whose version holds one uploaded skill. See [[skills]]. |

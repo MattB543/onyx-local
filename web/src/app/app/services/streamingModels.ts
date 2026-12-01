@@ -61,6 +61,8 @@ export enum PacketType {
   MEMORY_TOOL_START = "memory_tool_start",
   MEMORY_TOOL_DELTA = "memory_tool_delta",
   MEMORY_TOOL_NO_ACCESS = "memory_tool_no_access",
+  POSTGRES_TOOL_START = "postgres_tool_start",
+  POSTGRES_TOOL_DOCUMENTS = "postgres_tool_documents",
 
   // Reasoning packets
   REASONING_START = "reasoning_start",
@@ -98,6 +100,8 @@ export enum PacketType {
   EXEC_END = "exec_end",
   APPLY_PATCH_START = "apply_patch_start",
   APPLY_PATCH_END = "apply_patch_end",
+  PUBLISH_FILES_START = "publish_files_start",
+  PUBLISH_FILES_END = "publish_files_end",
 
   // Code mode packets: one program that calls other tools. The nested calls
   // stream their own tool packets at the same placement with sub_turn_index.
@@ -107,6 +111,10 @@ export enum PacketType {
   // Tool call approvals: the run waits for the user's decision on a request
   TOOL_APPROVAL_REQUEST = "tool_approval_request",
   TOOL_APPROVAL_RESOLVED = "tool_approval_resolved",
+
+  // Questions: the run waits for the user's answers to a question call
+  TOOL_QUESTION_REQUEST = "tool_question_request",
+  TOOL_QUESTION_RESOLVED = "tool_question_resolved",
 }
 
 export const CODE_INTERPRETER_TOOL_TYPES = {
@@ -154,9 +162,10 @@ export enum StopReason {
   USER_CANCELLED = "user_cancelled",
   /** The turn reached its execution deadline. */
   TIMED_OUT = "timed_out",
-  /** The stream ended while tool calls wait for the user's approval. The
-   * response continues in a new stream after the decisions. */
-  AWAITING_APPROVAL = "awaiting_approval",
+  /** The stream ended while tool calls wait for the user: approval decisions
+   * or answers to questions. The response continues in a new stream after
+   * them. */
+  AWAITING_USER = "awaiting_user",
 }
 
 export interface Stop extends BaseObj {
@@ -378,6 +387,46 @@ export interface MemoryToolNoAccess extends BaseObj {
   type: "memory_tool_no_access";
 }
 
+// Postgres Tool Packets
+// The arguments of a postgres_query call, as the model sent them.
+export type PostgresToolQueryValue = string | number | boolean | null;
+export interface PostgresToolQuery {
+  table?: PostgresToolQueryValue;
+  count?: PostgresToolQueryValue;
+  group_by?: PostgresToolQueryValue;
+  limit?: PostgresToolQueryValue;
+  cursor?: PostgresToolQueryValue;
+  source_type?: PostgresToolQueryValue;
+  title_contains?: PostgresToolQueryValue;
+  description_contains?: PostgresToolQueryValue;
+  name_contains?: PostgresToolQueryValue;
+  content_contains?: PostgresToolQueryValue;
+  updated_after?: PostgresToolQueryValue;
+  updated_before?: PostgresToolQueryValue;
+  created_after?: PostgresToolQueryValue;
+  created_before?: PostgresToolQueryValue;
+  sent_after?: PostgresToolQueryValue;
+  sent_before?: PostgresToolQueryValue;
+  owned_by?: PostgresToolQueryValue;
+  parent_hierarchy_node_id?: PostgresToolQueryValue;
+  parent_id?: PostgresToolQueryValue;
+  node_type?: PostgresToolQueryValue;
+  message_type?: PostgresToolQueryValue;
+  chat_message_id?: PostgresToolQueryValue;
+  cited_only?: PostgresToolQueryValue;
+}
+
+export interface PostgresToolStart extends BaseObj {
+  type: "postgres_tool_start";
+  // The call's arguments, for the step's query summary.
+  query?: PostgresToolQuery;
+}
+
+export interface PostgresToolDocuments extends BaseObj {
+  type: "postgres_tool_documents";
+  documents: OnyxDocument[];
+}
+
 // Reasoning Packets
 export interface ReasoningStart extends BaseObj {
   type: "reasoning_start";
@@ -533,6 +582,40 @@ export interface ApplyPatchEnd extends BaseObj {
   error: string | null;
 }
 
+// A file that a publish_files call asks for, as the model wrote it
+export interface PublishFileArgument {
+  path: string;
+  title: string | null;
+}
+
+export interface PublishFilesStart extends BaseObj {
+  type: "publish_files_start";
+  // Empty when the call's arguments are not valid
+  files: PublishFileArgument[];
+  description: string | null;
+}
+
+// A file that publish_files copied from the sandbox; it downloads from
+// /api/chat/file/{file_id}
+export interface PublishedFile {
+  file_id: string;
+  // The file name, which the download keeps. Files of one name are versions
+  // of one file.
+  name: string;
+  title: string | null;
+  // Absolute in the sandbox; for display only
+  path: string;
+  size: number;
+  mime_type: string;
+}
+
+export interface PublishFilesEnd extends BaseObj {
+  type: "publish_files_end";
+  // In the order of the start's files; empty when the call failed
+  files: PublishedFile[];
+  error: string | null;
+}
+
 // Code Mode Packets
 export type CodeModeStatus =
   | "running"
@@ -667,6 +750,16 @@ export type ApplyPatchToolObj =
   | ApplyPatchEnd
   | SectionEnd
   | PacketError;
+export type PostgresToolObj =
+  | PostgresToolStart
+  | PostgresToolDocuments
+  | SectionEnd
+  | PacketError;
+export type PublishFilesToolObj =
+  | PublishFilesStart
+  | PublishFilesEnd
+  | SectionEnd
+  | PacketError;
 export type NewToolObj =
   | SearchToolObj
   | ImageGenerationToolObj
@@ -678,7 +771,9 @@ export type NewToolObj =
   | FileReaderToolObj
   | MemoryToolObj
   | ExecToolObj
-  | ApplyPatchToolObj;
+  | ApplyPatchToolObj
+  | PostgresToolObj
+  | PublishFilesToolObj;
 
 export type ReasoningObj =
   | ReasoningStart
@@ -758,6 +853,52 @@ export interface ToolApprovalResolved extends BaseObj {
 
 export type ToolApprovalObj = ToolApprovalRequest | ToolApprovalResolved;
 
+// Question Packets
+export interface ToolQuestionOption {
+  label: string;
+  description: string;
+}
+
+export interface ToolQuestion {
+  id: string;
+  /** A short label, at most 12 characters. */
+  header: string;
+  question: string;
+  /** In the model's order; a recommended option comes first. */
+  options: ToolQuestionOption[];
+}
+
+/** The user's answer to one question: a listed option, a note, or both. */
+export interface ToolQuestionAnswer {
+  question_id: string;
+  option_label?: string | null;
+  user_note?: string | null;
+}
+
+/** A question call waits for the user's answers; placed at the call. */
+export interface ToolQuestionRequest extends BaseObj {
+  type: "tool_question_request";
+  question_request_id: string;
+  tool_call_id: string;
+  questions: ToolQuestion[];
+}
+
+/**
+ * How a question call ended: answered on its card (`answers`) or by a message
+ * that the user typed in the chat (`message`), or cancelled because its run
+ * stopped first.
+ */
+export interface ToolQuestionResolved extends BaseObj {
+  type: "tool_question_resolved";
+  question_request_id: string;
+  outcome: "answered" | "cancelled";
+  answered_via?: "card" | "message" | null;
+  answers?: ToolQuestionAnswer[] | null;
+  message?: string | null;
+}
+
+export type ToolQuestionObj = ToolQuestionRequest | ToolQuestionResolved;
+
 // Union type for all possible streaming objects
 export type ObjTypes =
   | UserMessage
@@ -775,6 +916,7 @@ export type ObjTypes =
   | CodingAgentObj
   | CodeModeObj
   | ToolApprovalObj
+  | ToolQuestionObj
   | PacketErrorObj
   | CitationObj;
 
@@ -857,9 +999,19 @@ export interface ApplyPatchToolPacket {
   obj: ApplyPatchToolObj;
 }
 
+export interface PublishFilesToolPacket {
+  placement: Placement;
+  obj: PublishFilesToolObj;
+}
+
 export interface MemoryToolPacket {
   placement: Placement;
   obj: MemoryToolObj;
+}
+
+export interface PostgresToolPacket {
+  placement: Placement;
+  obj: PostgresToolObj;
 }
 
 export interface ReasoningPacket {

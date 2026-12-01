@@ -1,6 +1,7 @@
 """Translate shared messages and tool results into chat browser packets."""
 
 from collections.abc import Mapping
+from typing import Literal
 
 from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 from typing_extensions import override
@@ -29,6 +30,7 @@ from onyx.coding_agent.tool_definitions import (
 )
 from onyx.configs.app_configs import INTEGRATION_TESTS_MODE
 from onyx.context.search.models import SearchDoc, SearchDocsResponse
+from onyx.db.enums import QuestionAnsweredVia, QuestionOutcome
 from onyx.deep_research.models import ResearchAgentCallResult
 from onyx.deep_research.tool_definitions import (
     GENERATE_PLAN_TOOL_NAME,
@@ -55,6 +57,7 @@ from onyx.server.query_and_chat import streaming_models as packets
 from onyx.server.query_and_chat.placement import Placement
 from onyx.tools.constants import (
     CODE_MODE_TOOL_NAME,
+    QUESTION_TOOL_NAMES,
     WAIT_CODE_TOOL_NAME,
 )
 from onyx.tools.interface import parse_tool_arguments
@@ -91,9 +94,15 @@ from onyx.tools.tool_implementations.images.image_generation_tool import (
 from onyx.tools.tool_implementations.images.models import FinalImageGenerationResponse
 from onyx.tools.tool_implementations.memory.memory_tool import MemoryTool
 from onyx.tools.tool_implementations.open_url.open_url_tool import OpenURLTool
+from onyx.tools.tool_implementations.postgres.postgres_tool import PostgresTool
 from onyx.tools.tool_implementations.python.python_tool import PythonTool
+from onyx.tools.tool_implementations.question.models import (
+    QuestionArguments,
+    QuestionToolDetails,
+)
 from onyx.tools.tool_implementations.sandbox.models import (
     ApplyPatchResult,
+    PublishedFiles,
     SandboxExecResult,
     WriteStdinArguments,
 )
@@ -102,6 +111,7 @@ from onyx.tools.tool_implementations.sandbox.sandbox_tools import (
     ApplyPatchTool,
     EditTool,
     ExecCommandTool,
+    PublishFilesTool,
     WriteStdinTool,
     WriteTool,
 )
@@ -515,6 +525,35 @@ def approval_outcome(answer: HumanToolAnswer | None) -> packets.ToolApprovalOutc
     return denial.outcome if isinstance(denial, ToolApprovalDenial) else "rejected"
 
 
+_ANSWERED_VIA: dict[QuestionAnsweredVia, Literal["card", "message"]] = {
+    QuestionAnsweredVia.CARD: "card",
+    QuestionAnsweredVia.MESSAGE: "message",
+}
+
+
+def question_resolved(
+    request_id: str, answer: HumanToolAnswer | None
+) -> packets.ToolQuestionResolved:
+    """How a question ended, from the result its answer gave the call; a
+    question without an answer stopped waiting."""
+    details = answer.result.details if answer and answer.result else None
+    if (
+        not isinstance(details, QuestionToolDetails)
+        or details.outcome != QuestionOutcome.ANSWERED
+        or details.answered_via is None
+    ):
+        return packets.ToolQuestionResolved(
+            question_request_id=request_id, outcome="cancelled"
+        )
+    return packets.ToolQuestionResolved(
+        question_request_id=request_id,
+        outcome="answered",
+        answered_via=_ANSWERED_VIA[details.answered_via],
+        answers=details.answers,
+        message=details.message,
+    )
+
+
 class ToolRenderer:
     """Project tool progress and final results without sending private tool state."""
 
@@ -696,10 +735,24 @@ class ToolRenderer:
                     tool_name=WriteTool.NAME,
                 )
             ]
+        elif name == PublishFilesTool.NAME:
+            # Invalid or interrupted arguments still show the publish card.
+            try:
+                start = packets.PublishFilesStart.model_validate(
+                    {
+                        "files": args.get("files", []),
+                        "description": args.get("description"),
+                    }
+                )
+            except ValidationError:
+                start = packets.PublishFilesStart()
+            objects = [start]
         elif name == FileReaderTool.NAME:
             objects = [packets.FileReaderStart()]
         elif name == MemoryTool.NAME:
             objects = [packets.MemoryToolStart()]
+        elif name == PostgresTool.NAME:
+            objects = [packets.PostgresToolStart(query=args)]
         elif name == ImageGenerationTool.NAME:
             objects = [packets.ImageGenerationToolStart()]
         elif name == RESEARCH_AGENT_TOOL_NAME:
@@ -720,6 +773,38 @@ class ToolRenderer:
             objects = [PAYLOAD_TOOL_PACKETS[name][0]()]
         return objects
 
+    def _search_docs_objects(
+        self, details: SearchDocsResponse
+    ) -> list[packets.PacketObj]:
+        docs = (
+            details.displayed_docs
+            if details.displayed_docs is not None
+            else details.search_docs
+        )
+        new_docs = [doc for doc in docs if doc.document_id not in self._documents]
+        self._documents.update(doc.document_id for doc in docs)
+        if self.call.name == OpenURLTool.NAME:
+            return [packets.OpenUrlDocuments(documents=new_docs)] if new_docs else []
+        if self.call.name == PostgresTool.NAME:
+            return (
+                [packets.PostgresToolDocuments(documents=new_docs)] if new_docs else []
+            )
+        objects: list[packets.PacketObj] = []
+        queries = [query for query in details.queries if query not in self._queries]
+        self._queries.update(queries)
+        if queries:
+            objects.append(packets.SearchToolQueriesDelta(queries=queries))
+        objects.append(
+            packets.SearchToolFilterDelta(
+                sources=details.sources,
+                time_filter_start=details.time_filter_start,
+                time_filter_end=details.time_filter_end,
+            )
+        )
+        if new_docs:
+            objects.append(packets.SearchToolDocumentsDelta(documents=new_docs))
+        return objects
+
     def update(
         self, details: BaseModel | None, content: str = ""
     ) -> list[packets.Packet]:
@@ -734,7 +819,8 @@ class ToolRenderer:
         """Render result details; content already rendered is skipped."""
         objects: list[packets.PacketObj] = []
         if isinstance(
-            details, (SandboxOutputDelta, SandboxExecResult, ApplyPatchResult)
+            details,
+            (SandboxOutputDelta, SandboxExecResult, ApplyPatchResult, PublishedFiles),
         ):
             return self._sandbox_packets(details)
         if isinstance(details, PythonExecutionDelta):
@@ -748,32 +834,7 @@ class ToolRenderer:
                 )
             ]
         if isinstance(details, SearchDocsResponse):
-            docs = (
-                details.displayed_docs
-                if details.displayed_docs is not None
-                else details.search_docs
-            )
-            new_docs = [doc for doc in docs if doc.document_id not in self._documents]
-            self._documents.update(doc.document_id for doc in docs)
-            if self.call.name == OpenURLTool.NAME:
-                if new_docs:
-                    objects.append(packets.OpenUrlDocuments(documents=new_docs))
-            else:
-                queries = [
-                    query for query in details.queries if query not in self._queries
-                ]
-                self._queries.update(queries)
-                if queries:
-                    objects.append(packets.SearchToolQueriesDelta(queries=queries))
-                objects.append(
-                    packets.SearchToolFilterDelta(
-                        sources=details.sources,
-                        time_filter_start=details.time_filter_start,
-                        time_filter_end=details.time_filter_end,
-                    )
-                )
-                if new_docs:
-                    objects.append(packets.SearchToolDocumentsDelta(documents=new_docs))
+            objects.extend(self._search_docs_objects(details))
         elif details is not None and details == self._last_details:
             return []
         elif isinstance(details, FileReadResult):
@@ -888,6 +949,7 @@ class ToolRenderer:
             OpenURLTool.NAME,
             ImageGenerationTool.NAME,
             MemoryTool.NAME,
+            PostgresTool.NAME,
             # Fork: CRM and Calendar Search show their result once, as the
             # tool's own delta in `complete`.
             *PAYLOAD_TOOL_PACKETS,
@@ -904,7 +966,11 @@ class ToolRenderer:
         return [packets.Packet(placement=self.placement, obj=obj) for obj in objects]
 
     def _sandbox_packets(
-        self, details: SandboxOutputDelta | SandboxExecResult | ApplyPatchResult
+        self,
+        details: SandboxOutputDelta
+        | SandboxExecResult
+        | ApplyPatchResult
+        | PublishedFiles,
     ) -> list[packets.Packet]:
         """Every output delta renders; a result renders once."""
         if isinstance(details, SandboxOutputDelta):
@@ -914,6 +980,9 @@ class ToolRenderer:
         elif isinstance(details, ApplyPatchResult):
             self._last_details = details
             obj = packets.ApplyPatchEnd(files=details.files)
+        elif isinstance(details, PublishedFiles):
+            self._last_details = details
+            obj = packets.PublishFilesEnd(files=details.files)
         else:
             self._last_details = details
             obj = packets.ExecEnd(
@@ -978,7 +1047,8 @@ class ToolRenderer:
             and result.is_error
             and not isinstance(result.details, (SandboxExecResult, ApplyPatchResult))
         ):
-            # A failed sandbox call has no process result or file changes.
+            # A failed sandbox call has no process result, file changes or
+            # published files.
             if self.call.name in EXEC_TOOL_NAMES:
                 return [
                     packets.Packet(
@@ -991,6 +1061,13 @@ class ToolRenderer:
                     packets.Packet(
                         placement=self.placement,
                         obj=packets.ApplyPatchEnd(error=result.text),
+                    )
+                ]
+            if self.call.name == PublishFilesTool.NAME:
+                return [
+                    packets.Packet(
+                        placement=self.placement,
+                        obj=packets.PublishFilesEnd(error=result.text),
                     )
                 ]
         if result is not None:
@@ -1016,6 +1093,54 @@ class ToolRenderer:
         replaces, so it adds nothing; the saved result shows on replay.
         """
         return []
+
+
+class QuestionToolRenderer(ToolRenderer):
+    """A question call shows only its card: its questions, then how they
+    ended."""
+
+    @override
+    def consume(
+        self,
+        event: ToolStartEvent
+        | ToolUpdateEvent
+        | ToolEndEvent
+        | InputRequiredEvent
+        | InputEndedEvent,
+    ) -> list[packets.Packet]:
+        obj: packets.ToolQuestionRequest | packets.ToolQuestionResolved
+        if isinstance(event, InputRequiredEvent):
+            # The tool opened the request after it validated the arguments.
+            obj = packets.ToolQuestionRequest(
+                question_request_id=event.request.request_id,
+                tool_call_id=self.call.id,
+                questions=parse_tool_arguments(
+                    QuestionArguments, tool_arguments_for_display(self.call)
+                ).questions,
+            )
+        elif isinstance(event, InputEndedEvent):
+            obj = question_resolved(event.request.request_id, event.answer)
+        else:
+            return super().consume(event)
+        return [packets.Packet(placement=self.placement, obj=obj)]
+
+    @override
+    def start(self) -> list[packets.Packet]:
+        self._started = True
+        return []
+
+    @override
+    def update(
+        self, details: BaseModel | None, content: str = ""
+    ) -> list[packets.Packet]:
+        return []
+
+    @override
+    def complete(self, result: ToolResult | None) -> list[packets.Packet]:
+        if self._finished:
+            return []
+        self._finished = True
+        return [packets.Packet(placement=self.placement, obj=packets.SectionEnd())]
 
 
 def _stored_keys(window: CellWindow) -> list[str] | None:
@@ -1218,6 +1343,13 @@ def tool_renderer(
     tool_id: int | None = None,
     display_name: str | None = None,
 ) -> ToolRenderer:
-    """The renderer of a tool call: a code mode card, or the generic tool display."""
-    renderer = CodeModeRenderer if call.name in CODE_MODE_TOOL_NAMES else ToolRenderer
+    """The renderer of a tool call: a code mode card, a question card, or the
+    generic tool display."""
+    renderer = (
+        CodeModeRenderer
+        if call.name in CODE_MODE_TOOL_NAMES
+        else QuestionToolRenderer
+        if call.name in QUESTION_TOOL_NAMES
+        else ToolRenderer
+    )
     return renderer(call, placement, tool_id, display_name)

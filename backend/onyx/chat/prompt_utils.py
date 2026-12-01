@@ -67,6 +67,7 @@ from onyx.prompts.tool_prompts import (
     INTERNAL_SEARCH_GUIDANCE,
     MEMORY_GUIDANCE,
     OPEN_URLS_GUIDANCE,
+    POSTGRES_QUERY_GUIDANCE,
     PYTHON_TOOL_GUIDANCE,
     TOOL_DESCRIPTION_SEARCH_GUIDANCE,
     TOOL_SECTION_HEADER,
@@ -87,7 +88,7 @@ from onyx.prompts.user_info import (
 )
 from onyx.tools.constants import FILE_READER_TOOL_NAME
 from onyx.tools.interface import Tool
-from onyx.tools.models import LlmPythonExecutionResult
+from onyx.tools.models import LlmPythonExecutionResult, ToolPreference
 from onyx.tools.tool_implementations.calendar.search_calendar_tool import (
     SearchCalendarTool,
 )
@@ -99,6 +100,7 @@ from onyx.tools.tool_implementations.images.image_generation_tool import (
 from onyx.tools.tool_implementations.images.models import FinalImageGenerationResponse
 from onyx.tools.tool_implementations.memory.memory_tool import MemoryTool
 from onyx.tools.tool_implementations.open_url.open_url_tool import OpenURLTool
+from onyx.tools.tool_implementations.postgres.postgres_tool import PostgresTool
 from onyx.tools.tool_implementations.python.python_tool import PythonTool
 from onyx.tools.tool_implementations.sandbox.sandbox_tools import (
     SandboxTool,
@@ -180,7 +182,7 @@ def build_chat_prompt(
     previous_results: Sequence[ToolResultMessage],
     is_last_step: bool,
     has_history_citations: bool = False,
-    preferred_tool_id: int | None = None,
+    preferred_tool: ToolPreference | None = None,
     timezone: str | None = None,
 ) -> ChatPrompt:
     """Select instructions and reminders before assembling conversation history.
@@ -252,12 +254,12 @@ def build_chat_prompt(
         enabled=reminders_enabled,
         has_history_citations=has_history_citations,
     )
-    if preferred_tool_id is not None:
+    if preferred_tool is not None:
         preferred_names = [
-            name for tool in tools for name in tool.operation_names(preferred_tool_id)
+            name for tool in tools for name in tool.operation_names(preferred_tool)
         ]
         if not preferred_names:
-            raise ValueError(f"Preferred tool {preferred_tool_id} is not available")
+            raise ValueError(f"Preferred {preferred_tool} is not available")
         preference = TOOL_PREFERENCE_REMINDER.format(
             operations=", ".join(preferred_names),
             guidance=TOOL_PREFERENCE_LAST_STEP_GUIDANCE
@@ -532,6 +534,7 @@ def build_system_prompt(
             MEMORY_GUIDANCE.format(name=MemoryTool.NAME),
             CODE_MODE_GUIDANCE,
             CRM_GUIDANCE,
+            POSTGRES_QUERY_GUIDANCE.format(name=PostgresTool.NAME),
         ]
         sandbox_section = sandbox_guidance(
             all_guidance_sandbox_tools, str, code_mode=True
@@ -560,6 +563,7 @@ def build_system_prompt(
             (t for t in tools if isinstance(t, ImageGenerationTool)), None
         )
         memory_tool = next((t for t in tools if isinstance(t, MemoryTool)), None)
+        postgres_tool = next((t for t in tools if isinstance(t, PostgresTool)), None)
 
         if web_search_tool is not None or search_tool is not None:
             tool_guidance_sections.append(TOOL_DESCRIPTION_SEARCH_GUIDANCE)
@@ -588,6 +592,7 @@ def build_system_prompt(
             (PYTHON_TOOL_GUIDANCE, python_tool),
             (GENERATE_IMAGE_GUIDANCE, image_tool),
             (MEMORY_GUIDANCE, memory_tool),
+            (POSTGRES_QUERY_GUIDANCE, postgres_tool),
         ):
             if tool is not None:
                 tool_guidance_sections.append(
@@ -762,7 +767,7 @@ def _create_file_tool_metadata_message(
 
     Name only a tool this step actually received. FileReaderTool is attached
     only when the vector DB is disabled, and internal search can be absent even
-    when it is enabled (persona, ``allowed_tool_ids``, or a disabled search
+    when it is enabled (persona, the tool options, or a disabled search
     usage setting). Naming a tool the model was never given makes it invent
     workarounds — it searches the web for the document or guesses the contents.
 

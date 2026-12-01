@@ -1,7 +1,6 @@
 """Pydantic request and response models for the skills API."""
 
 import datetime
-from dataclasses import replace
 from typing import Any, Literal
 from uuid import UUID
 
@@ -13,7 +12,7 @@ from onyx.db.enums import (
     SkillAccessLevel,
     SkillSharePermission,
 )
-from onyx.db.models import Skill
+from onyx.db.models import Plugin, Skill
 from onyx.db.plugin_access import PluginAccess
 from onyx.db.skill import SkillSharingChange
 from onyx.db.utils import UNSET
@@ -47,13 +46,6 @@ class SkillGroupSummary(BaseModel):
     permission: SkillSharePermission | None
     # None: the group uses the company setting.
     installation_policy: PluginInstallationPolicy | None
-
-
-class SkillExternalAppDependencyResponse(BaseModel):
-    external_app_id: int
-    name: str
-    enabled: bool
-    ready: bool
 
 
 class SkillResponse(BaseModel):
@@ -92,7 +84,6 @@ class SkillResponse(BaseModel):
     public_permission: SkillSharePermission | None = None
     is_personal: bool = False
     user_permission: SkillAccessLevel | None = None
-    external_app: SkillExternalAppDependencyResponse | None = None
     # The plugin version of a custom skill whose files this response shows.
     # Edits send it back as base_version_id. None for built-ins.
     current_version_id: UUID | None = None
@@ -110,7 +101,6 @@ class SkillResponse(BaseModel):
         db_session: Session,
         enabled: bool,
         can_toggle: bool,
-        external_app: SkillExternalAppDependencyResponse | None = None,
     ) -> "SkillResponse":
         return cls(
             source="builtin",
@@ -123,14 +113,13 @@ class SkillResponse(BaseModel):
             can_toggle=can_toggle,
             installation_policy=PluginInstallationPolicy.AVAILABLE,
             user_permission=SkillAccessLevel.VIEWER,
-            external_app=external_app,
         )
 
     @classmethod
     def from_custom(
         cls,
-        skill: Skill,
-        access: PluginAccess | None,
+        plugin: Plugin,
+        access: PluginAccess,
         *,
         enabled: bool,
         can_toggle: bool = True,
@@ -139,17 +128,15 @@ class SkillResponse(BaseModel):
         can_delete: bool = False,
         include_share_details: bool = False,
         group_summaries: list[SkillGroupSummary] | None = None,
-        external_app: SkillExternalAppDependencyResponse | None = None,
         current_version_id: UUID | None = None,
     ) -> "SkillResponse":
-        """Access fields come from the skill's plugin; ``access`` is None only
-        for a custom skill with no plugin, which no one but an admin sees."""
+        """Every field comes from the skill's plugin."""
         user_shares = [
             SkillUserShare(
                 user=MinimalUserSnapshot(id=share.user_id, email=share.email),
                 permission=share.permission,
             )
-            for share in (access.user_shares if access is not None else ())
+            for share in access.user_shares
         ]
         group_shares = [
             SkillGroupShare(
@@ -157,58 +144,40 @@ class SkillResponse(BaseModel):
                 group_name=share.group_name,
                 permission=share.permission,
             )
-            for share in (access.group_shares if access is not None else ())
+            for share in access.group_shares
         ]
-        author_user_id = access.author_user_id if access is not None else None
-        author_email = access.author_email if access is not None else None
-        published = access is not None and access.published
         return cls(
             source="custom",
-            id=skill.id,
-            name=(access.name if access is not None else None) or skill.name,
-            description=(
-                access.description if access is not None else skill.description
-            ),
-            is_valid=access.is_valid if access is not None else None,
-            installation_policy=(
-                access.installation_policy if access is not None else None
-            ),
-            default_installation_policy=(
-                access.marketplace_default_policy if access is not None else None
-            ),
+            id=plugin.id,
+            name=access.name or plugin.name,
+            description=access.description,
+            is_valid=access.is_valid,
+            installation_policy=access.installation_policy,
+            default_installation_policy=access.marketplace_default_policy,
             can_delete=can_delete,
             required_for_user=required_for_user,
             enabled=enabled,
             can_toggle=can_toggle,
-            author_user_id=author_user_id,
-            author_email=author_email,
+            author_user_id=access.author_user_id,
+            author_email=access.author_email,
             owner=(
-                MinimalUserSnapshot(id=author_user_id, email=author_email)
-                if author_user_id is not None and author_email is not None
+                MinimalUserSnapshot(id=access.author_user_id, email=access.author_email)
+                if access.author_user_id is not None and access.author_email is not None
                 else None
             ),
-            ownership_vacant=author_email is None
-            or access is None
-            or not access.author_is_active,
-            created_at=skill.created_at,
-            updated_at=skill.updated_at,
+            ownership_vacant=access.author_email is None or not access.author_is_active,
+            created_at=plugin.created_at,
+            updated_at=plugin.updated_at,
             user_shares=user_shares if include_share_details else [],
             group_shares=group_shares if include_share_details else [],
             group_summaries=group_summaries or [],
-            public_permission=SkillSharePermission.VIEWER if published else None,
-            is_personal=not published and not user_shares and not group_shares,
+            public_permission=SkillSharePermission.VIEWER if access.published else None,
+            is_personal=not access.published and not user_shares and not group_shares,
             user_permission=user_permission,
-            external_app=external_app,
             current_version_id=current_version_id,
-            current_version_number=(
-                access.current_version_number if access is not None else None
-            ),
-            published_version_number=(
-                access.published_version_number if access is not None else None
-            ),
-            pending_version_number=(
-                access.pending_version_number if access is not None else None
-            ),
+            current_version_number=access.current_version_number,
+            published_version_number=access.published_version_number,
+            pending_version_number=access.pending_version_number,
         )
 
 
@@ -224,7 +193,6 @@ class SkillPreviewResponse(BaseModel):
     description: str
     author_email: str | None = None
     instructions_markdown: str
-    external_app: SkillExternalAppDependencyResponse | None = None
 
     @classmethod
     def from_builtin(
@@ -232,7 +200,6 @@ class SkillPreviewResponse(BaseModel):
         skill: Skill,
         *,
         instructions_markdown: str,
-        external_app: SkillExternalAppDependencyResponse | None = None,
     ) -> "SkillPreviewResponse":
         return cls(
             source="builtin",
@@ -241,28 +208,23 @@ class SkillPreviewResponse(BaseModel):
             description=skill.description,
             author_email=None,
             instructions_markdown=instructions_markdown,
-            external_app=external_app,
         )
 
     @classmethod
     def from_custom(
         cls,
-        skill: Skill,
-        access: PluginAccess | None,
+        plugin: Plugin,
+        access: PluginAccess,
         *,
         instructions_markdown: str,
-        external_app: SkillExternalAppDependencyResponse | None = None,
     ) -> "SkillPreviewResponse":
         return cls(
             source="custom",
-            id=skill.id,
-            name=(access.name if access is not None else None) or skill.name,
-            description=(
-                access.description if access is not None else skill.description
-            ),
-            author_email=access.author_email if access is not None else None,
+            id=plugin.id,
+            name=access.name or plugin.name,
+            description=access.description,
+            author_email=access.author_email,
             instructions_markdown=instructions_markdown,
-            external_app=external_app,
         )
 
 
@@ -502,12 +464,17 @@ class SkillShareRequest(SkillBulkSharing):
     def to_change(self) -> SkillSharingChange:
         if self.group_settings is None:
             return super().to_change()
-        return replace(
-            super().to_change(),
-            group_settings={
-                setting.group_id: setting.installation_policy
-                for setting in self.group_settings
-            },
+        return (
+            super()
+            .to_change()
+            .model_copy(
+                update={
+                    "group_settings": {
+                        setting.group_id: setting.installation_policy
+                        for setting in self.group_settings
+                    }
+                }
+            )
         )
 
 

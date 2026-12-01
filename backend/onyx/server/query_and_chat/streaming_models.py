@@ -10,9 +10,15 @@ from onyx.server.features.build.sandbox.models import ExecCompletionName
 from onyx.server.query_and_chat.placement import Placement
 from onyx.tools.models import CustomToolErrorInfo, GeneratedImage
 from onyx.tools.tool_implementations.code_mode.models import CodeModeStatus
+from onyx.tools.tool_implementations.question.models import (
+    ToolQuestion,
+    ToolQuestionAnswer,
+)
 from onyx.tools.tool_implementations.sandbox.models import (
     ApplyPatchFileChange,
     FileToolName,
+    PublishedFile,
+    PublishFileArgument,
 )
 
 
@@ -76,6 +82,8 @@ class StreamingType(Enum):
     CALENDAR_SEARCH_TOOL_DELTA = "calendar_search_tool_delta"
     TOOL_APPROVAL_REQUEST = "tool_approval_request"
     TOOL_APPROVAL_RESOLVED = "tool_approval_resolved"
+    TOOL_QUESTION_REQUEST = "tool_question_request"
+    TOOL_QUESTION_RESOLVED = "tool_question_resolved"
     REPLAY_END = "replay_end"
     FILE_READER_START = "file_reader_start"
     FILE_READER_RESULT = "file_reader_result"
@@ -89,6 +97,9 @@ class StreamingType(Enum):
     MEMORY_TOOL_START = "memory_tool_start"
     MEMORY_TOOL_DELTA = "memory_tool_delta"
     MEMORY_TOOL_NO_ACCESS = "memory_tool_no_access"
+
+    POSTGRES_TOOL_START = "postgres_tool_start"
+    POSTGRES_TOOL_DOCUMENTS = "postgres_tool_documents"
 
     DEEP_RESEARCH_PLAN_START = "deep_research_plan_start"
     DEEP_RESEARCH_PLAN_DELTA = "deep_research_plan_delta"
@@ -113,6 +124,8 @@ class StreamingType(Enum):
     EXEC_END = "exec_end"
     APPLY_PATCH_START = "apply_patch_start"
     APPLY_PATCH_END = "apply_patch_end"
+    PUBLISH_FILES_START = "publish_files_start"
+    PUBLISH_FILES_END = "publish_files_end"
 
 
 class BaseObj(BaseModel):
@@ -127,9 +140,9 @@ class SectionEnd(BaseObj):
     type: Literal["section_end"] = StreamingType.SECTION_END.value
 
 
-# The stop reason of a response whose run waits for the user's approval
-# decisions; it continues in a new stream after them.
-AWAITING_APPROVAL = "awaiting_approval"
+# The stop reason of a response whose run waits for the user: approval
+# decisions or answers to its questions. It continues in a new stream after them.
+AWAITING_USER = "awaiting_user"
 
 
 class OverallStop(BaseObj):
@@ -478,6 +491,23 @@ class MemoryToolNoAccess(BaseObj):
 
 
 ################################################
+# Postgres Tool Packets
+################################################
+class PostgresToolStart(BaseObj):
+    type: Literal["postgres_tool_start"] = StreamingType.POSTGRES_TOOL_START.value
+
+    # The call's arguments, for the step's query summary.
+    query: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+class PostgresToolDocuments(BaseObj):
+    type: Literal["postgres_tool_documents"] = (
+        StreamingType.POSTGRES_TOOL_DOCUMENTS.value
+    )
+    documents: list[SearchDoc]
+
+
+################################################
 # Deep Research Packets
 ################################################
 class DeepResearchPlanStart(BaseObj):
@@ -648,6 +678,22 @@ class ApplyPatchEnd(BaseObj):
     error: str | None = None
 
 
+# The files that a publish_files call asks for, as the model wrote them.
+class PublishFilesStart(BaseObj):
+    type: Literal["publish_files_start"] = StreamingType.PUBLISH_FILES_START.value
+    # Empty when the arguments are not valid, for example cut off.
+    files: list[PublishFileArgument] = []
+    description: str | None = None
+
+
+class PublishFilesEnd(BaseObj):
+    type: Literal["publish_files_end"] = StreamingType.PUBLISH_FILES_END.value
+    # In the order of the start's files; each downloads from /chat/file/{file_id}.
+    files: list[PublishedFile] = []
+    # Set when the call failed; it published no file then.
+    error: str | None = None
+
+
 # A tool call waits for the user's decision; placed with the call's tool packets.
 class ToolApprovalRequest(BaseObj):
     type: Literal["tool_approval_request"] = StreamingType.TOOL_APPROVAL_REQUEST.value
@@ -678,6 +724,28 @@ class ToolApprovalResolved(BaseObj):
 
     approval_id: str
     outcome: ToolApprovalOutcome
+
+
+# A question call waits for the user's answers; placed at the call.
+class ToolQuestionRequest(BaseObj):
+    type: Literal["tool_question_request"] = StreamingType.TOOL_QUESTION_REQUEST.value
+
+    question_request_id: str
+    tool_call_id: str
+    questions: list[ToolQuestion]
+
+
+# How a question call ended: answered on its card (`answers`) or by a message
+# that the user typed in the chat (`message`), or cancelled because its run
+# stopped first.
+class ToolQuestionResolved(BaseObj):
+    type: Literal["tool_question_resolved"] = StreamingType.TOOL_QUESTION_RESOLVED.value
+
+    question_request_id: str
+    outcome: Literal["answered", "cancelled"]
+    answered_via: Literal["card", "message"] | None = None
+    answers: list[ToolQuestionAnswer] | None = None
+    message: str | None = None
 
 
 ################################################
@@ -726,12 +794,16 @@ PacketObj = Union[
     CalendarSearchToolDelta,
     ToolApprovalRequest,
     ToolApprovalResolved,
+    ToolQuestionRequest,
+    ToolQuestionResolved,
     ReplayEnd,
     FileReaderStart,
     FileReaderResult,
     MemoryToolStart,
     MemoryToolDelta,
     MemoryToolNoAccess,
+    PostgresToolStart,
+    PostgresToolDocuments,
     # Reasoning Packets
     ReasoningStart,
     ReasoningDelta,
@@ -764,6 +836,8 @@ PacketObj = Union[
     ExecEnd,
     ApplyPatchStart,
     ApplyPatchEnd,
+    PublishFilesStart,
+    PublishFilesEnd,
 ]
 
 
