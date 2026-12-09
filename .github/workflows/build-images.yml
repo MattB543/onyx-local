@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+      # Publishes only the tags `staging` and `staging-sha-<short sha>`.
+      - staging
     tags:
       - "v*"
   workflow_dispatch:
@@ -56,9 +58,9 @@ jobs:
           persist-credentials: false
 
       - name: Validate manual dispatch ref
-        if: github.event_name == 'workflow_dispatch' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
+        if: github.event_name == 'workflow_dispatch' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch) && github.ref != 'refs/heads/staging'
         run: |
-          echo "Manual dispatch must target the default branch (${{ github.event.repository.default_branch }}) because this workflow only publishes latest/sha tags from the default branch."
+          echo "Manual dispatch must target the default branch (${{ github.event.repository.default_branch }}), which publishes the latest/sha tags, or the staging branch, which publishes the staging/staging-sha tags."
           exit 1
 
       - name: Set up Docker Buildx
@@ -74,12 +76,19 @@ jobs:
       - name: Determine version
         id: version
         run: |
+          CACHE_SUFFIX=""
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             VERSION="${GITHUB_REF_NAME}"
+          elif [[ "$GITHUB_REF" == refs/heads/staging ]]; then
+            # A push to staging and a manual dispatch on staging both land here.
+            VERSION="staging-sha-${GITHUB_SHA::7}"
+            # Staging writes its own build cache, so it never replaces main's.
+            CACHE_SUFFIX="-staging"
           else
             VERSION="sha-${GITHUB_SHA::7}"
           fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "cache_suffix=${CACHE_SUFFIX}" >> "$GITHUB_OUTPUT"
 
       - name: Docker metadata
         id: meta
@@ -91,6 +100,8 @@ jobs:
             type=raw,value=sha-{{sha}},enable={{is_default_branch}}
             type=ref,event=tag
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=staging,enable=${{ github.ref == 'refs/heads/staging' }}
+            type=raw,value=${{ steps.version.outputs.version }},enable=${{ github.ref == 'refs/heads/staging' }}
           flavor: |
             latest=false
 
@@ -106,9 +117,13 @@ jobs:
           build-args: |
             ONYX_VERSION=${{ steps.version.outputs.version }}
             ${{ matrix.extra_build_args }}
+          # On main and v* tags cache_suffix is empty, so both refs are
+          # `cache-arm64`. On staging the build writes `cache-arm64-staging`
+          # and also reads main's cache.
           cache-from: |
-            type=registry,ref=${{ env.IMAGE_PREFIX }}/${{ matrix.image }}:cache-arm64
+            type=registry,ref=${{ env.IMAGE_PREFIX }}/${{ matrix.image }}:cache-arm64${{ steps.version.outputs.cache_suffix }}
+            ${{ steps.version.outputs.cache_suffix != '' && format('type=registry,ref={0}/{1}:cache-arm64', env.IMAGE_PREFIX, matrix.image) || '' }}
           cache-to: |
-            type=registry,ref=${{ env.IMAGE_PREFIX }}/${{ matrix.image }}:cache-arm64,mode=max
+            type=registry,ref=${{ env.IMAGE_PREFIX }}/${{ matrix.image }}:cache-arm64${{ steps.version.outputs.cache_suffix }},mode=max
           no-cache: ${{ github.event_name == 'workflow_dispatch' && inputs.force_no_cache }}
           provenance: false
