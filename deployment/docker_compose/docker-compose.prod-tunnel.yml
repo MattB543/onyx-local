@@ -18,7 +18,7 @@ services:
       uvicorn onyx.main:app --host 0.0.0.0 --port 8080"
     depends_on:
       - relational_db
-      - index
+      - opensearch
       - cache
       - minio
       - inference_model_server
@@ -26,14 +26,13 @@ services:
     environment:
       - AUTH_TYPE=${AUTH_TYPE:-basic}
       - POSTGRES_HOST=relational_db
-      - VESPA_HOST=index
+      - OPENSEARCH_HOST=${OPENSEARCH_HOST:-opensearch}
+      - OPENSEARCH_ADMIN_PASSWORD=${OPENSEARCH_ADMIN_PASSWORD:-StrongPassword123!}
       - REDIS_HOST=cache
       - MODEL_SERVER_HOST=${MODEL_SERVER_HOST:-inference_model_server}
-      - ENABLE_OPENSEARCH_INDEXING_FOR_ONYX=false
-      # Upstream's OpenSearch migration defaults ONYX_DISABLE_VESPA=true. This
-      # fork runs Vespa (service: index), so Vespa must be explicitly enabled.
-      # Without this, get_all_document_indices() raises and api_server crash-loops.
-      - ONYX_DISABLE_VESPA=false
+      # Fleet telemetry to telemetry.onyx.app is off unless env.config sets
+      # DISABLE_TELEMETRY=false.
+      - DISABLE_TELEMETRY=${DISABLE_TELEMETRY:-true}
       - USE_IAM_AUTH=${USE_IAM_AUTH:-}
       - AWS_REGION_NAME=${AWS_REGION_NAME-}
       - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID-}
@@ -75,7 +74,7 @@ services:
       /app/scripts/supervisord_entrypoint.sh"
     depends_on:
       - relational_db
-      - index
+      - opensearch
       - cache
       - inference_model_server
       - indexing_model_server
@@ -84,15 +83,14 @@ services:
       - USE_LIGHTWEIGHT_BACKGROUND_WORKER=${USE_LIGHTWEIGHT_BACKGROUND_WORKER:-true}
       - AUTH_TYPE=${AUTH_TYPE:-basic}
       - POSTGRES_HOST=relational_db
-      - VESPA_HOST=index
+      - OPENSEARCH_HOST=${OPENSEARCH_HOST:-opensearch}
+      - OPENSEARCH_ADMIN_PASSWORD=${OPENSEARCH_ADMIN_PASSWORD:-StrongPassword123!}
       - REDIS_HOST=cache
       - MODEL_SERVER_HOST=${MODEL_SERVER_HOST:-inference_model_server}
       - INDEXING_MODEL_SERVER_HOST=${INDEXING_MODEL_SERVER_HOST:-indexing_model_server}
-      - ENABLE_OPENSEARCH_INDEXING_FOR_ONYX=false
-      # Upstream's OpenSearch migration defaults ONYX_DISABLE_VESPA=true. This
-      # fork runs Vespa (service: index), so Vespa must be explicitly enabled.
-      # Without this, get_all_document_indices() raises and api_server crash-loops.
-      - ONYX_DISABLE_VESPA=false
+      # Fleet telemetry to telemetry.onyx.app is off unless env.config sets
+      # DISABLE_TELEMETRY=false.
+      - DISABLE_TELEMETRY=${DISABLE_TELEMETRY:-true}
       - USE_IAM_AUTH=${USE_IAM_AUTH:-}
       - AWS_REGION_NAME=${AWS_REGION_NAME-}
       - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID-}
@@ -172,7 +170,6 @@ services:
       - MIN_THREADS_ML_MODELS=${MIN_THREADS_ML_MODELS:-}
       - INDEXING_ONLY=True
       - LOG_LEVEL=${LOG_LEVEL:-info}
-      - VESPA_SEARCHER_THREADS=${VESPA_SEARCHER_THREADS:-1}
     volumes:
       - indexing_huggingface_model_cache:/app/.cache/huggingface/
       - indexing_model_server_logs:/var/log/onyx
@@ -198,13 +195,42 @@ services:
         max-size: "50m"
         max-file: "6"
 
-  index:
-    image: vespaengine/vespa:8.609.39
+  # Ported from upstream's docker-compose.prod.yml. Keep the image, heap and
+  # ulimits in step with it (docs/git-sync-playbook.md, "Tunnel compose drift").
+  opensearch:
+    image: ${BASE_IMAGE_REGISTRY:-docker.io}/opensearchproject/opensearch:3.6.0
     restart: unless-stopped
     environment:
-      - VESPA_SKIP_UPGRADE_CHECK=true
+      # We need discovery.type=single-node so that OpenSearch doesn't try
+      # forming a cluster and waiting for other nodes to become live.
+      - discovery.type=single-node
+      # Read only on the first start, when the data volume is empty. It must
+      # have 8+ characters with an uppercase letter, a lowercase letter, a digit
+      # and a special character, or OpenSearch does not start.
+      - OPENSEARCH_INITIAL_ADMIN_PASSWORD=${OPENSEARCH_ADMIN_PASSWORD:-StrongPassword123!}
+      # This and the JVM config below come from the example in https://docs.opensearch.org/latest/install-and-configure/install-opensearch/docker/
+      # We do this to avoid unstable performance from page swaps.
+      - bootstrap.memory_lock=true # Disable JVM heap memory swapping.
+      # Java heap should be ~50% of memory limit. For now we assume a limit of
+      # 4g although in practice the container can request more than this.
+      # Xms is the starting size, Xmx is the maximum size. These should be the
+      # same.
+      # -XX:-UseBASE64Intrinsics turns off the JVM's native Base64 decoder
+      # (Java4Shell, CVE-2026-114938). Keep it until the OpenSearch image ships
+      # a fixed JDK.
+      - "OPENSEARCH_JAVA_OPTS=-Xms2g -Xmx2g -XX:-UseBASE64Intrinsics"
     volumes:
-      - vespa_volume:/opt/vespa/var
+      - opensearch-data:/usr/share/opensearch/data
+    # These come from the example in https://docs.opensearch.org/latest/install-and-configure/install-opensearch/docker/
+    ulimits:
+      # Similarly to bootstrap.memory_lock, we don't want to impose limits on
+      # how much memory a process can lock from being swapped.
+      memlock:
+        soft: -1 # Set memlock to unlimited (no soft or hard limit).
+        hard: -1
+      nofile:
+        soft: 65536 # Maximum number of open files for the opensearch user - set to at least 65536.
+        hard: 65536
     logging:
       driver: json-file
       options:
@@ -212,7 +238,7 @@ services:
         max-file: "6"
 
   nginx:
-    image: nginx:1.25.5-alpine
+    image: nginx:1.30.7-alpine
     restart: unless-stopped
     depends_on:
       - api_server
@@ -261,7 +287,9 @@ services:
       - /data
 
   code-interpreter:
-    image: onyxdotapp/code-interpreter:${CODE_INTERPRETER_IMAGE_TAG:-latest}
+    # The sandbox ships on its own release line, so IMAGE_TAG does not cover it.
+    # Pinned to the tag upstream's prod compose uses; bump it with upstream.
+    image: onyxdotapp/code-interpreter:${CODE_INTERPRETER_IMAGE_TAG:-0.4.10}
     entrypoint: ["/bin/bash", "-c"]
     command: >
       "
@@ -282,7 +310,9 @@ services:
 
 volumes:
   db_volume:
-  vespa_volume:
+  # Persistent data for OpenSearch. The Vespa volume of earlier releases
+  # (<project>_vespa_volume) is no longer mounted. Compose does not delete it.
+  opensearch-data:
   minio_data:
   model_cache_huggingface:
   indexing_huggingface_model_cache:

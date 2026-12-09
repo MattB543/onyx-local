@@ -168,6 +168,88 @@ Notes:
 
 ---
 
+## Upgrading a tunnel box past the Vespa removal
+
+Applies to boxes that run `docker-compose.prod-tunnel.yml` through `onyx.service` (project `onyx-stack`). Upstream removed Vespa. The backend now talks to OpenSearch only, and the tunnel compose starts an `opensearch` service in place of the Vespa `index` service.
+
+The search index starts empty. Connectors must be re-run to fill it. Migrating the existing index data is a separate decision and is not part of these steps.
+
+Do the steps in order.
+
+1. **Back up Postgres.** The new images run database migrations on start.
+
+   ```bash
+   docker exec onyx-stack-relational_db-1 pg_dump -U postgres -Fc postgres > ~/onyx-pre-opensearch-$(date +%F).dump
+   ls -lh ~/onyx-pre-opensearch-*.dump    # must not be empty
+   ```
+
+2. **Check the host sysctl.** OpenSearch needs `vm.max_map_count` of 262144 or more. The compose file does not set it, so the host must.
+
+   ```bash
+   sysctl vm.max_map_count
+   # Only if the value is below 262144:
+   echo 'vm.max_map_count=262144' | sudo tee /etc/sysctl.d/99-opensearch.conf
+   sudo sysctl --system
+   ```
+
+3. **Create the SSM parameter (an admin does this).** The EC2 role can read SSM but cannot write it. Use the same region, type and key as the other parameters under the prefix.
+
+   ```bash
+   aws ssm put-parameter --region us-east-2 --type SecureString \
+     --name /onyx/prod/secrets/OPENSEARCH_ADMIN_PASSWORD --value '<password>'
+   ```
+
+   - The password needs 8 or more characters, with an uppercase letter, a lowercase letter, a digit and a special character. OpenSearch does not start with a weaker one.
+   - Create it before the first start. OpenSearch reads the password only when its data volume is empty. A later change of the parameter does not change the password, and the backend can then no longer log in.
+   - Without the parameter, the stack still starts, with upstream's public default password. Port 9200 is not published on the host.
+
+4. **Check `env.config`.** The three `ONYX_*_IMAGE` values must name images built from the synced code. No OpenSearch setting is needed. Telemetry is now off by default (`DISABLE_TELEMETRY=true` in the compose file).
+
+5. **Pull the code.**
+
+   ```bash
+   cd /home/ec2-user/onyx
+   git pull origin main
+   ```
+
+6. **Pull the new third-party images (optional).** This keeps the restart short. The unit's start timeout is 10 minutes.
+
+   ```bash
+   cd /home/ec2-user/onyx/deployment/docker_compose
+   docker compose -f docker-compose.prod-tunnel.yml -p onyx-stack pull opensearch nginx code-interpreter
+   ```
+
+7. **Restart.**
+
+   ```bash
+   sudo systemctl restart onyx.service
+   ```
+
+   This regenerates `.env`, removes the old `index` (Vespa) container and creates the volume `onyx-stack_opensearch-data`.
+
+8. **Check.**
+
+   ```bash
+   cd /home/ec2-user/onyx/deployment/docker_compose
+   docker compose -f docker-compose.prod-tunnel.yml -p onyx-stack ps     # opensearch is up, no index service
+   grep -c '^OPENSEARCH_ADMIN_PASSWORD=' .env                           # 1
+   docker exec onyx-stack-api_server-1 env | grep -E '^(OPENSEARCH_HOST|DISABLE_TELEMETRY)='
+   docker exec onyx-stack-opensearch-1 sh -c 'curl -sk -u "admin:$OPENSEARCH_INITIAL_ADMIN_PASSWORD" "https://localhost:9200/_cluster/health?pretty"'
+   docker logs onyx-stack-api_server-1 --tail 100
+   free -h
+   ```
+
+   - The cluster status is `green` or `yellow`.
+   - The API server log shows the migrations and then a normal start, with no OpenSearch connection or login errors.
+   - OpenSearch holds a 2 GB heap from the start. Its memory use grows with the index.
+   - The site loads through the tunnel. Search returns nothing until the connectors have run again.
+
+9. **Re-run the connectors** from the admin panel, and watch the indexing attempts finish.
+
+The old volume `onyx-stack_vespa_volume` is no longer mounted. Nothing deletes it. It stays on disk until someone removes it by hand (`docker volume rm onyx-stack_vespa_volume`).
+
+---
+
 ## Troubleshooting
 
 ### "Backend unavailable" or 502 errors after deploy

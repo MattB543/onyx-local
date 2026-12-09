@@ -330,18 +330,27 @@ Run prettier on modified custom files, ruff on modified Python files. These are 
 
 ### 6. Tunnel compose drift (prod boxes)
 
-FLF and FLI run `deployment/docker_compose/docker-compose.prod-tunnel.yml`, a fork-only file that upstream does not have, so **a sync never updates it**. When upstream changes a third-party image (MinIO, Postgres, Redis, Vespa, nginx) or its settings in `docker-compose.prod.yml`, copy the change into the tunnel file by hand.
+FLF and FLI run `deployment/docker_compose/docker-compose.prod-tunnel.yml`, a fork-only file that upstream does not have, so **a sync never updates it**. When upstream changes a third-party image (MinIO, Postgres, Redis, OpenSearch, nginx, code-interpreter) or its settings in `docker-compose.prod.yml`, copy the change into the tunnel file by hand. For OpenSearch that includes the heap (`OPENSEARCH_JAVA_OPTS`), the ulimits and the environment of the `opensearch` service.
 
 ```bash
 # Image lines that differ between upstream's prod compose and our tunnel compose
-diff <(grep -E '^\s+image:' deployment/docker_compose/docker-compose.prod.yml | sed -E 's#\$\{BASE_IMAGE_REGISTRY:-docker.io\}/##; s#image: library/#image: #' | sort) \
-     <(grep -E '^\s+image:' deployment/docker_compose/docker-compose.prod-tunnel.yml | sort)
+norm() { grep -E '^\s+image:' "$1" | sed -E 's#\$\{BASE_IMAGE_REGISTRY:-docker.io\}/##; s#image: library/#image: #' | sort -u; }
+diff <(norm deployment/docker_compose/docker-compose.prod.yml) <(norm deployment/docker_compose/docker-compose.prod-tunnel.yml)
 git log <merge-base>..upstream/main --format='%h %s' -- deployment/docker_compose/docker-compose.prod.yml
 ```
 
-Known, intended differences (as of 2026-09-25): the Onyx app images (we pull `ghcr.io/mattb543/*`), no `certbot` (Cloudflare terminates TLS), `vespaengine/vespa` instead of `opensearch`, and `code-interpreter:latest`. Every other difference needs a decision.
+Known, intended differences (as of 2026-12-08): the diff shows only `certbot/certbot` (Cloudflare terminates TLS) and `chrislusf/seaweedfs` (the `object-store` service, not adopted), both on upstream's side. The Onyx app image lines are the same text; the boxes pull `ghcr.io/mattb543/*` through `ONYX_*_IMAGE` in `env.config`. Every other difference needs a decision.
 
-Open after the 2026-11-30 sync (owner decisions, not applied by the sync): upstream **removed Vespa** — the application code now talks to OpenSearch only, while the tunnel file still starts `vespaengine/vespa` and `scripts/run_infra.ps1` starts an `index` service that upstream's compose no longer has; upstream's nginx went 1.25.5-alpine → 1.30.7-alpine; upstream pins `code-interpreter` to a version tag; upstream added `mcp_server` (on by default), an optional `webhook_server` profile and an optional SeaweedFS `object-store` (MinIO stays the default).
+Tunnel-compose open items from the 2026-11-30 sync (owner decisions, not applied by the sync):
+
+- [x] Upstream **removed Vespa**; the application code talks to OpenSearch only. Done 2026-12-08: the tunnel file starts `opensearch` (upstream's image, heap, ulimits and `opensearch-data` volume) in place of the Vespa `index` service, and sets `OPENSEARCH_HOST` and `OPENSEARCH_ADMIN_PASSWORD` on `api_server` and `background`. The box-side steps are in `docs/deployment-to-prod.md`, "Upgrading a tunnel box past the Vespa removal".
+- [x] `scripts/run_infra.ps1` started an `index` service that upstream's compose no longer has. Done 2026-12-08: it starts `opensearch`.
+- [x] nginx 1.25.5-alpine → 1.30.7-alpine. Done 2026-12-08.
+- [x] `code-interpreter` pinned to upstream's version tag (`CODE_INTERPRETER_IMAGE_TAG` still overrides it). Done 2026-12-08. Bump the tag when upstream does.
+- [ ] Upstream added `mcp_server` (on by default), an optional `webhook_server` profile and an optional SeaweedFS `object-store` (MinIO stays the default). Still not in the tunnel file.
+- [ ] Each box still needs the upgrade itself, and a decision about its existing index data. The new index starts empty.
+
+Fork-only settings in the tunnel file that a copy from upstream must keep: `DISABLE_TELEMETRY=${DISABLE_TELEMETRY:-true}` on `api_server` and `background` (fleet telemetry is off unless `env.config` turns it on), the `minioadmin` fallbacks, and the `127.0.0.1` nginx bind.
 
 Why: on 2026-09-25 the FLI deploy went down because the tunnel file still pulled MinIO from `quay.io`, which MinIO had made private. Upstream had already switched to its own mirror, `onyxdotapp/minio` (#15086, 9/24). FLF kept working only because it had the image cached from 9/23. A box without a cached image (Wrenly, a fresh install) fails with `unauthorized` on `docker compose up`, after the restart's `down` has removed the old containers.
 
@@ -390,7 +399,7 @@ Known baseline (as of 2026-07-29, ruff-clean tree):
 [ ] python scripts/ty_baseline_gate.py        → PASS (no new ty diagnostics)
 [ ] npx prettier --check "src/**"             → clean on custom files
 [ ] python -m alembic heads                   → single head
-[ ] Tunnel compose image diff (Post-Sync Fix 6) → only the ghcr.io/mattb543 app images differ; every tunnel image pulls anonymously
+[ ] Tunnel compose image diff (Post-Sync Fix 6) → only the known differences (certbot, seaweedfs); every tunnel image pulls anonymously
 [ ] git diff origin/main..HEAD | grep -iE "AKIA|aws_secret|password=" → no real secrets
 [ ] Custom features functional: CRM, KMS, Calendar, custom jobs, deployment
 ```

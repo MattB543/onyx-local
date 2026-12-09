@@ -8,7 +8,9 @@ $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $composeDir = Join-Path $root "deployment\docker_compose"
 $composeArgs = @("-f", "docker-compose.yml", "-f", "docker-compose.dev.yml")
-$services = @("index", "relational_db", "cache")
+# Upstream removed Vespa (the old "index" service); the backend needs OpenSearch.
+# docker-compose.dev.yml publishes it on localhost:${OPENSEARCH_HOST_PORT:-9200}.
+$services = @("opensearch", "relational_db", "cache")
 
 if ($WithMinio) {
     $services += "minio"
