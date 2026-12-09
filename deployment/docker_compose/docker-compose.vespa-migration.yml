@@ -1,0 +1,65 @@
+# One-time override: copy a tunnel box's search data from Vespa into OpenSearch
+# BEFORE upgrading it past the Vespa removal.
+#
+# Use it only on top of the OLD tunnel compose (the one that still has the Vespa
+# `index` service, e.g. commit 8eb4fca5a6), with the app images the box already
+# runs. Those builds still contain the Vespa -> OpenSearch migration task:
+#
+#   docker compose -f docker-compose.prod-tunnel.yml \
+#     -f docker-compose.vespa-migration.yml -p onyx-stack up -d
+#
+# While it runs, every write goes to both Vespa and OpenSearch, search still
+# reads Vespa, and a background task copies the existing chunks (vectors are
+# copied as they are, nothing is re-embedded). When the copy is complete,
+# upgrade the box to the new compose, which mounts the same
+# `opensearch-data` volume. Steps and checks: docs/deployment-to-prod.md.
+#
+# OPENSEARCH_ADMIN_PASSWORD must be in SSM (/onyx/prod/secrets/) before the
+# first start: OpenSearch reads it only while its data volume is empty.
+
+services:
+  api_server:
+    depends_on:
+      - opensearch
+    environment:
+      - ENABLE_OPENSEARCH_INDEXING_FOR_ONYX=true
+      - ONYX_DISABLE_VESPA=false
+      - OPENSEARCH_HOST=opensearch
+      - OPENSEARCH_ADMIN_PASSWORD=${OPENSEARCH_ADMIN_PASSWORD:?Create /onyx/prod/secrets/OPENSEARCH_ADMIN_PASSWORD in SSM and re-run bootstrap-env.sh first}
+
+  background:
+    depends_on:
+      - opensearch
+    environment:
+      - ENABLE_OPENSEARCH_INDEXING_FOR_ONYX=true
+      - ONYX_DISABLE_VESPA=false
+      - OPENSEARCH_HOST=opensearch
+      - OPENSEARCH_ADMIN_PASSWORD=${OPENSEARCH_ADMIN_PASSWORD:?Create /onyx/prod/secrets/OPENSEARCH_ADMIN_PASSWORD in SSM and re-run bootstrap-env.sh first}
+
+  # Same service definition as the new tunnel compose, so the data volume
+  # carries over unchanged.
+  opensearch:
+    image: ${BASE_IMAGE_REGISTRY:-docker.io}/opensearchproject/opensearch:3.6.0
+    restart: unless-stopped
+    environment:
+      - discovery.type=single-node
+      - OPENSEARCH_INITIAL_ADMIN_PASSWORD=${OPENSEARCH_ADMIN_PASSWORD:?Create /onyx/prod/secrets/OPENSEARCH_ADMIN_PASSWORD in SSM and re-run bootstrap-env.sh first}
+      - bootstrap.memory_lock=true
+      - "OPENSEARCH_JAVA_OPTS=-Xms2g -Xmx2g -XX:-UseBASE64Intrinsics"
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "6"
+
+volumes:
+  opensearch-data:

@@ -172,18 +172,27 @@ Notes:
 
 Applies to boxes that run `docker-compose.prod-tunnel.yml` through `onyx.service` (project `onyx-stack`). Upstream removed Vespa. The backend now talks to OpenSearch only, and the tunnel compose starts an `opensearch` service in place of the Vespa `index` service.
 
-The search index starts empty. Connectors must be re-run to fill it. Migrating the existing index data is a separate decision and is not part of these steps.
+The upgrade has two stages, so that the search index is copied instead of rebuilt:
 
-Do the steps in order.
+- **Stage 1, on the old build:** start OpenSearch next to Vespa and let the old build copy every chunk across.
+- **Stage 2:** switch to the new code and images. Vespa goes away, and OpenSearch already holds the index.
 
-1. **Back up Postgres.** The new images run database migrations on start.
+Do not skip stage 1. The new build cannot read Vespa, and it drops the tables that track the copy. A plain re-index does not reliably refill an empty index: unchanged documents are skipped, and text sent through the ingestion API exists only in the index.
+
+This was rehearsed on the Wrenly box on 2026-12-09 (4,793 documents, 8,139 chunks). OpenSearch was ready in about 35 seconds, the copy took under a minute once its task ran, and the stage 2 restart took 98 seconds until `/api/health` answered.
+
+### Before you start
+
+1. **Pin the images.** `onyx.service` pulls the images on every start. If `env.config` names `:latest`, a restart after `main` has been pushed puts the new backend on the old compose file. Set `IMAGE_TAG` and the three `ONYX_*_IMAGE` values in `env.config` to the build the box runs now (for example `sha-8eb4fca`). Do this before `main` is pushed. No restart is needed.
+
+2. **Check memory.** For a few minutes both engines run at once. OpenSearch takes about 2.7 GB from the start. `free -h` must show at least 3.5 GB under `available`. If it does not, add temporary swap first:
 
    ```bash
-   docker exec onyx-stack-relational_db-1 pg_dump -U postgres -Fc postgres > ~/onyx-pre-opensearch-$(date +%F).dump
-   ls -lh ~/onyx-pre-opensearch-*.dump    # must not be empty
+   sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+   # After stage 2: sudo swapoff /swapfile && sudo rm /swapfile
    ```
 
-2. **Check the host sysctl.** OpenSearch needs `vm.max_map_count` of 262144 or more. The compose file does not set it, so the host must.
+3. **Set the host sysctl.** OpenSearch needs `vm.max_map_count` of 262144 or more. The compose file does not set it.
 
    ```bash
    sysctl vm.max_map_count
@@ -192,7 +201,7 @@ Do the steps in order.
    sudo sysctl --system
    ```
 
-3. **Create the SSM parameter (an admin does this).** The EC2 role can read SSM but cannot write it. Use the same region, type and key as the other parameters under the prefix.
+4. **Create the SSM parameter (an admin does this).** The EC2 role can read SSM but cannot write it. Use the same region, type and key as the other parameters under the prefix.
 
    ```bash
    aws ssm put-parameter --region us-east-2 --type SecureString \
@@ -201,52 +210,116 @@ Do the steps in order.
 
    - The password needs 8 or more characters, with an uppercase letter, a lowercase letter, a digit and a special character. OpenSearch does not start with a weaker one.
    - Create it before the first start. OpenSearch reads the password only when its data volume is empty. A later change of the parameter does not change the password, and the backend can then no longer log in.
-   - Without the parameter, the stack still starts, with upstream's public default password. Port 9200 is not published on the host.
 
-4. **Check `env.config`.** The three `ONYX_*_IMAGE` values must name images built from the synced code. No OpenSearch setting is needed. Telemetry is now off by default (`DISABLE_TELEMETRY=true` in the compose file).
+5. **Back up Postgres.**
 
-5. **Pull the code.**
+   ```bash
+   docker exec onyx-stack-relational_db-1 pg_dump -U postgres -Fc postgres > ~/onyx-pre-opensearch-$(date +%F).dump
+   ls -lh ~/onyx-pre-opensearch-*.dump    # must not be empty
+   ```
+
+### Stage 1: copy the index (old build keeps running)
+
+Keep this stage short, and do not change connector access or document sets while it runs.
+
+1. **Get the override file without changing the checkout.**
+
+   ```bash
+   cd /home/ec2-user/onyx
+   git fetch origin main
+   git show origin/main:deployment/docker_compose/docker-compose.vespa-migration.yml \
+     > deployment/docker_compose/docker-compose.vespa-migration.yml
+   ```
+
+2. **Regenerate `.env` and start OpenSearch with dual-write on.** Use `docker compose up`, not `systemctl restart`. Only `api_server` and `background` are recreated. Users stay signed in.
+
+   ```bash
+   cd /home/ec2-user/onyx/deployment/docker_compose
+   ./bootstrap-env.sh
+   grep -c '^OPENSEARCH_ADMIN_PASSWORD=' .env     # 1
+   docker compose -f docker-compose.prod-tunnel.yml -f docker-compose.vespa-migration.yml -p onyx-stack up -d --no-build
+   ```
+
+   The API server log shows `Document index VespaIndexPair setup complete` and then `Document index OpenSearchIndexPair setup complete`.
+
+3. **Wait for the copy.** A background task runs every 2 minutes. Run this until `migration_completed_at` has a value:
+
+   ```bash
+   docker exec onyx-stack-relational_db-1 psql -U postgres -d postgres -c \
+     "SELECT migration_completed_at, total_chunks_migrated, total_chunks_errored, approx_chunk_count_in_vespa FROM opensearch_tenant_migration_record;"
+   ```
+
+4. **Check the counts.** All three numbers must match, and `total_chunks_errored` must be 0. Run these before stage 2, because stage 2 drops the tracking table.
+
+   ```bash
+   # Chunks Postgres expects
+   docker exec onyx-stack-relational_db-1 psql -U postgres -d postgres -Atc \
+     "SELECT (SELECT coalesce(sum(chunk_count),0) FROM document) + (SELECT coalesce(sum(chunk_count),0) FROM user_file);"
+   # Chunks in OpenSearch (the index is the search_settings row with status PRESENT)
+   docker exec onyx-stack-opensearch-1 sh -c \
+     'curl -sk -u "admin:$OPENSEARCH_INITIAL_ADMIN_PASSWORD" "https://localhost:9200/_cat/indices?h=index,docs.count" | grep -v "^\."'
+   ```
+
+5. **Optional: search from OpenSearch on the old build.** Signed in as an admin, run this in the browser console, then ask a question that needs internal search:
+
+   ```js
+   await fetch('/api/admin/opensearch-migration/retrieval', {method: 'PUT',
+     headers: {'Content-Type': 'application/json'},
+     body: JSON.stringify({enable_opensearch_retrieval: true})}).then(r => r.json())
+   ```
+
+To back out of stage 1, start the stack again without the override file (`docker compose -f docker-compose.prod-tunnel.yml -p onyx-stack up -d --no-build --remove-orphans`). Vespa was never touched.
+
+### Stage 2: switch to the new build
+
+1. **Pull the code and name the new images.**
 
    ```bash
    cd /home/ec2-user/onyx
    git pull origin main
    ```
 
-6. **Pull the new third-party images (optional).** This keeps the restart short. The unit's start timeout is 10 minutes.
+   Set `IMAGE_TAG` and the three `ONYX_*_IMAGE` values in `env.config` to the new build (`latest`, or better its `sha-<commit>` tag). No OpenSearch setting is needed. Telemetry is off by default (`DISABLE_TELEMETRY=true` in the compose file).
+
+2. **Pull the images first.** This keeps the restart short. The unit's start timeout is 10 minutes.
 
    ```bash
    cd /home/ec2-user/onyx/deployment/docker_compose
-   docker compose -f docker-compose.prod-tunnel.yml -p onyx-stack pull opensearch nginx code-interpreter
+   ./bootstrap-env.sh
+   docker compose -f docker-compose.prod-tunnel.yml -p onyx-stack pull
    ```
 
-7. **Restart.**
+3. **Restart.**
 
    ```bash
    sudo systemctl restart onyx.service
    ```
 
-   This regenerates `.env`, removes the old `index` (Vespa) container and creates the volume `onyx-stack_opensearch-data`.
+   - The stop step prints `Network onyx-stack_default Resource is still in use`. That is the old Vespa container. The start step then removes it.
+   - Everyone is signed out, as with any full restart: sessions live in Redis, which keeps nothing on disk.
 
-8. **Check.**
+4. **Check.**
 
    ```bash
    cd /home/ec2-user/onyx/deployment/docker_compose
    docker compose -f docker-compose.prod-tunnel.yml -p onyx-stack ps     # opensearch is up, no index service
-   grep -c '^OPENSEARCH_ADMIN_PASSWORD=' .env                           # 1
-   docker exec onyx-stack-api_server-1 env | grep -E '^(OPENSEARCH_HOST|DISABLE_TELEMETRY)='
-   docker exec onyx-stack-opensearch-1 sh -c 'curl -sk -u "admin:$OPENSEARCH_INITIAL_ADMIN_PASSWORD" "https://localhost:9200/_cluster/health?pretty"'
-   docker logs onyx-stack-api_server-1 --tail 100
+   docker exec onyx-stack-relational_db-1 psql -U postgres -d postgres -Atc "SELECT version_num FROM alembic_version;"
+   docker exec onyx-stack-api_server-1 env | grep -E '^(OPENSEARCH_HOST|DISABLE_TELEMETRY|ONYX_VERSION)='
+   docker exec onyx-stack-opensearch-1 sh -c 'curl -sk -u "admin:$OPENSEARCH_INITIAL_ADMIN_PASSWORD" "https://localhost:9200/_cat/indices?h=index,docs.count" | grep -v "^\."'
+   docker logs onyx-stack-api_server-1 2>&1 | grep -E "Running upgrade|setup complete|startup complete|ERROR" | tail -20
    free -h
    ```
 
-   - The cluster status is `green` or `yellow`.
-   - The API server log shows the migrations and then a normal start, with no OpenSearch connection or login errors.
-   - OpenSearch holds a 2 GB heap from the start. Its memory use grows with the index.
-   - The site loads through the tunnel. Search returns nothing until the connectors have run again.
+   - The chunk count is the same as at the end of stage 1.
+   - The API server log shows the migrations and then `Application startup complete`.
+   - The site loads through the tunnel, and a question that needs internal search returns cited sources.
 
-9. **Re-run the connectors** from the admin panel, and watch the indexing attempts finish.
+Known after the upgrade:
 
-The old volume `onyx-stack_vespa_volume` is no longer mounted. Nothing deletes it. It stays on disk until someone removes it by hand (`docker volume rm onyx-stack_vespa_volume`).
+- Agents limited to particular Notion folders may miss documents until the connector next re-indexes them. The copy does not carry the folder ancestry. Document sets are not affected.
+- The background log shows `cleanup_idle_sandboxes ... Failed to load Kubernetes configuration` once a minute. It is the same on upstream and on the previous build, and it affects nothing on a compose box.
+
+To back out of stage 2: put the old commit and image tags back, restore the Postgres dump, and restart. The old volume `onyx-stack_vespa_volume` is no longer mounted, but nothing deletes it. Keep it until the new build has run for a while, then remove it by hand (`docker volume rm onyx-stack_vespa_volume`).
 
 ---
 

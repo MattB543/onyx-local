@@ -2369,3 +2369,34 @@ conflict density is low (144 conflicted files over the whole range).
   findings above (b12).
 - Leftover agent worktree folders under `.claude/worktrees/` that Windows could not
   delete ("Filename too long"); their branches are deleted.
+
+## 2026-12-09 — Rehearsal on the Wrenly box (staging build)
+
+The synced code was pushed to the `staging` branch only (`origin/main` unchanged), CI
+published `:staging` images, and the Wrenly box was rebuilt to FLI's layout
+(`/home/ec2-user/onyx`, project `onyx-stack`, `onyx.service`, SSM secrets, KMS) and
+taken through the upgrade FLI will get. The procedure that came out of it is in
+`docs/deployment-to-prod.md`, "Upgrading a tunnel box past the Vespa removal".
+
+- Old build (`sha-8eb4fca`) on the copied data: migrations April → `f2f750c267ba` ran clean.
+- Stage 1 (dual-write with `docker-compose.vespa-migration.yml`): 8,139 of 8,139 chunks
+  copied from Vespa to OpenSearch, 0 errors, under a minute. Search answered from
+  OpenSearch on the old build.
+- Stage 2 (`staging-sha-43b207b`): migrations `f2f750c267ba` → `d3a8e1c47b56` ran clean
+  on a real database; healthy 98 s after `systemctl restart`; chunk count unchanged.
+- Passed in the browser on the new build: sign-in, whitelabel, old chats, internal
+  search with citations, file attached in chat, project file (indexed into
+  OpenSearch), ingestion API document (searchable), CRM list/search/create and the
+  CRM page, `postgres_query`, code interpreter, admin pages (language models,
+  indexing status, users, chat preferences with CRM settings), a KMS-encrypted
+  provider key still readable, telemetry off.
+- Not covered: live email→CRM (the box has no IMAP connector or
+  `EMAIL_CRM_CUSTOM_JOB_ID`), the calendar tool (no Google connection), code mode /
+  sandbox VM, the integration and e2e suites.
+- Seen and left alone: `cleanup_idle_sandboxes` fails once a minute with "Failed to
+  load Kubernetes configuration" (same on upstream and on `sha-8eb4fca`); a full
+  restart signs everyone out (Redis keeps sessions in memory only).
+- Box-side changes made for the test only: a second Bedrock provider that uses the
+  instance role (the stored key of the original provider is rejected by AWS with
+  "account is currently being verified"), a `sync-test@wrenly.ai` admin, one test CRM
+  contact and organization, one project and one ingestion document.
