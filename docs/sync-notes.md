@@ -2434,3 +2434,40 @@ server certificate needs an authority key identifier.
   `env.config.bak-pre-email-crm-test`), four test contacts, one organization and two
   interactions. A plain `systemctl restart onyx.service` removes the container and the
   CA bundle; the connector would then fail until it is paused or deleted.
+
+## 2026-12-10 — FLI upgraded past the Vespa removal (`sha-c3873c7`)
+
+FLI (`i-0cd5ba2b366cd17a7`, us-east-2) went from `sha-8eb4fca` to `sha-c3873c7` with the
+two-stage procedure in `docs/deployment-to-prod.md`. The commands were run by hand over
+SSM as `ec2-user`.
+
+- Preparation, no downtime: `env.config` pinned from `:latest` to `:sha-8eb4fca` (image
+  IDs matched the running containers), `vm.max_map_count=262144`, a temporary 4 GB swap
+  file (3.1 GB was available, no swap), `OPENSEARCH_ADMIN_PASSWORD` created in SSM from
+  the box. It was created without `--key-id`, so it uses the account's default SSM key
+  while the other five use `alias/onyx-secrets-key`; the box reads all six.
+- `main` was pushed only after the pin (`8eb4fca5a6` → `c3873c7b93`); CI published
+  `sha-c3873c7` and moved `:latest`.
+- Stage 1: the copy finished within a few minutes of the task's first run. 10,932 chunks
+  in Vespa, 10,932 copied, 0 errors, 10,932 in OpenSearch. A per-document comparison of
+  Postgres against OpenSearch found no document with a different count.
+- Postgres summed to 11,008, 76 more. The difference is 16 FAILED user files, ten of
+  which keep a `chunk_count` although they never reached the index. The count query in
+  the deploy doc now counts COMPLETED user files only.
+- Stage 2: `git pull` needed the untracked override file removed first (the doc now says
+  so). Migrations ran `f2f750c267ba` → `d3a8e1c47b56`, the stack was up within a minute
+  of `systemctl restart`, the chunk count stayed 10,932, and available memory went from
+  3.1 GB to 6.2 GB.
+- Checked afterwards: `/api/health` 200, no background errors, sign-in, CRM search and
+  update through chat, a Notion question answered with citations.
+- The API server logs `404: Not Found` at ERROR level when the web app asks for
+  enterprise routes this build does not have (`/enterprise-settings`, `/license`,
+  billing). Wrenly logs the same lines; they are noise.
+- Also confirmed by Matt the same day: uploading a file, asking about it and deleting
+  it; and a real email going through email→CRM, which created a new contact.
+- The file picker offers the "All Recent Files" window, which has the delete button,
+  only to a user with more than three recent files (`MAX_FILES_TO_SHOW`). With three or
+  fewer there is no delete in the app.
+- FLI now stays on a pinned `sha-` tag. A push to `main` no longer changes what FLI runs
+  until `env.config` is edited. Kept for rollback: two Postgres dumps in `~`,
+  `env.config.bak-before-pin` and the `onyx-stack_vespa_volume` volume.

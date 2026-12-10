@@ -168,6 +168,41 @@ Notes:
 
 ---
 
+## Deploying a new build to a tunnel box (FLI)
+
+Everything above the previous section describes the older build-on-the-box setup. A tunnel box (`onyx.service`, project `onyx-stack`, `docker-compose.prod-tunnel.yml`) runs images that CI builds, and never builds on the box.
+
+Since 2026-12-10 FLI's `env.config` names a fixed `sha-<commit>` tag for `IMAGE_TAG` and the three `ONYX_*_IMAGE` values. A push to `main` builds new images but does not change what FLI runs. To deploy:
+
+1. Push `main` and wait for the "build-images" workflow to finish. The new tag is `sha-` plus the first seven characters of the pushed commit.
+2. On the box as `ec2-user`, back up the database, pull the code and name the new tag:
+
+   ```bash
+   docker exec onyx-stack-relational_db-1 pg_dump -U postgres -Fc postgres > ~/onyx-pre-deploy-$(date +%F-%H%M).dump
+   cd /home/ec2-user/onyx && git pull origin main
+   cd deployment/docker_compose
+   NEW=sha-xxxxxxx
+   sed -i -E "s/^IMAGE_TAG=.*/IMAGE_TAG=$NEW/; s#^(ONYX_(BACKEND|WEB_SERVER|MODEL_SERVER)_IMAGE=[^:]+):.*#\1:$NEW#" env.config
+   grep -E '^(IMAGE_TAG|ONYX_.*_IMAGE)=' env.config
+   ```
+
+3. Pull the images, then recreate the containers that changed:
+
+   ```bash
+   ./bootstrap-env.sh
+   docker compose -f docker-compose.prod-tunnel.yml -p onyx-stack pull
+   docker compose -f docker-compose.prod-tunnel.yml -p onyx-stack up -d --no-build
+   docker restart onyx-stack-nginx-1
+   ```
+
+   `up` leaves Redis running, so users stay signed in. Use `sudo systemctl restart onyx.service` instead when the pull changed the compose file's services; that restarts everything and signs everyone out.
+
+4. Check `docker compose ... ps`, `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/api/health` (200) and the site.
+
+To go back, set the previous tag in `env.config` and repeat step 3. If the new build ran database migrations, the old build also needs the dump restored.
+
+---
+
 ## Upgrading a tunnel box past the Vespa removal
 
 Applies to boxes that run `docker-compose.prod-tunnel.yml` through `onyx.service` (project `onyx-stack`). Upstream removed Vespa. The backend now talks to OpenSearch only, and the tunnel compose starts an `opensearch` service in place of the Vespa `index` service.
@@ -261,9 +296,11 @@ Keep this stage short, and do not change connector access or document sets while
 4. **Check the counts.** All three numbers must match, and `total_chunks_errored` must be 0. Run these before stage 2, because stage 2 drops the tracking table.
 
    ```bash
-   # Chunks Postgres expects
+   # Chunks Postgres expects. Only COMPLETED user files count: a FAILED one can
+   # keep a chunk_count although it never reached the index (FLI had 16 such
+   # files, 76 chunks).
    docker exec onyx-stack-relational_db-1 psql -U postgres -d postgres -Atc \
-     "SELECT (SELECT coalesce(sum(chunk_count),0) FROM document) + (SELECT coalesce(sum(chunk_count),0) FROM user_file);"
+     "SELECT (SELECT coalesce(sum(chunk_count),0) FROM document) + (SELECT coalesce(sum(chunk_count),0) FROM user_file WHERE status = 'COMPLETED');"
    # Chunks in OpenSearch (the index is the search_settings row with status PRESENT)
    docker exec onyx-stack-opensearch-1 sh -c \
      'curl -sk -u "admin:$OPENSEARCH_INITIAL_ADMIN_PASSWORD" "https://localhost:9200/_cat/indices?h=index,docs.count" | grep -v "^\."'
