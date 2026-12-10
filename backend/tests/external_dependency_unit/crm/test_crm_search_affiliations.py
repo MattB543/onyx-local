@@ -8,7 +8,11 @@ from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
-from onyx.db.crm import CrmContactAffiliation, get_contact_affiliations
+from onyx.db.crm import (
+    CrmContactAffiliation,
+    get_contact_affiliations,
+    search_crm_entities,
+)
 from onyx.server.query_and_chat.streaming_models import CrmSearchToolDelta
 from onyx.tools.tool_implementations.crm.crm_search_tool import CrmSearchTool
 from tests.external_dependency_unit.crm.conftest import CrmRecords
@@ -111,3 +115,31 @@ def test_search_contacts_include_affiliation_without_rank(
     assert not AFFILIATION_KEYS & by_id[str(interaction.id)].keys()
     for view in (model_view, stored):
         assert all("rank" not in row for row in view["results"])
+
+
+def test_search_matches_contact_on_name_plus_organization(
+    db_session: Session, crm: CrmRecords
+) -> None:
+    surname = f"Raman{uuid4().hex[:8]}"
+    org_word = f"Northwind{uuid4().hex[:8]}"
+    org = crm.org(name=f"{org_word} Analytics")
+    at_org = crm.contact(first_name="Priya", last_name=surname, organization_id=org.id)
+    no_org = crm.contact(first_name="Priya", last_name=surname)
+
+    def contact_ids(query: str) -> set[str]:
+        hits, total = search_crm_entities(
+            db_session,
+            query=query,
+            entity_types=["contact"],
+            page_num=0,
+            page_size=25,
+        )
+        assert total == len(hits)
+        return {hit.entity_id for hit in hits}
+
+    # The email-to-CRM run searches with the name and the company together.
+    # Before, this found nothing and the contact was created a second time.
+    assert contact_ids(f"Priya {surname} {org_word} Analytics") == {str(at_org.id)}
+    # The name alone still finds both. Another company's name finds neither.
+    assert contact_ids(f"Priya {surname}") == {str(at_org.id), str(no_org.id)}
+    assert contact_ids(f"Priya {surname} Otherco{uuid4().hex[:8]}") == set()

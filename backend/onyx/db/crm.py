@@ -1700,6 +1700,11 @@ def search_crm_entities(
 
     union_parts: list[str] = []
     if "contact" in requested_types:
+        # A contact also matches on its organization's name, so "Priya Raman
+        # Northwind Analytics" finds Priya at Northwind. Every word of the
+        # query must match, and the contact's own search text has no
+        # organization name in it. Without this the email-to-CRM run found
+        # nothing for such a query and created the contact a second time.
         union_parts.append(
             """
             SELECT
@@ -1708,9 +1713,14 @@ def search_crm_entities(
                 trim(concat_ws(' ', c.first_name, c.last_name)) AS primary_text,
                 c.email AS secondary_text,
                 c.updated_at AS sort_at,
-                ts_rank_cd(c.search_tsv, websearch_to_tsquery('english', :query)) AS rank
+                ts_rank_cd(
+                    c.search_tsv || to_tsvector('english', coalesce(co.name, '')),
+                    websearch_to_tsquery('english', :query)
+                ) AS rank
             FROM crm_contact c
-            WHERE c.search_tsv @@ websearch_to_tsquery('english', :query)
+            LEFT JOIN crm_organization co ON co.id = c.organization_id
+            WHERE (c.search_tsv || to_tsvector('english', coalesce(co.name, '')))
+                @@ websearch_to_tsquery('english', :query)
             """
         )
 
