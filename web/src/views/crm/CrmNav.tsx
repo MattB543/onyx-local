@@ -93,8 +93,12 @@ export default function CrmNav({ rightContent }: CrmNavProps) {
       ref={navRef}
       // Marks the page for the scrollbar-gutter rule in crm.css.
       data-crm-nav=""
+      // The CRM tabs show the active tab as dark text over the underline, with
+      // no fill. Opal paints the pill's fill on a separate sliding surface, so
+      // that has to be cleared too: left dark, it sits behind the dark label.
       className={`
         [&_.opal-tabs-list]:!bg-transparent
+        [&_.opal-tabs-surface]:!bg-transparent
         [&_[role=tab][data-state=active]]:!bg-transparent
         [&_[role=tab][data-state=inactive]]:!bg-transparent
         [&_[role=tab][data-state=active]]:!text-text-05
