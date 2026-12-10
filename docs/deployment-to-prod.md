@@ -162,7 +162,7 @@ docker exec onyx-stack-api_server-1 env | grep MY_SETTING
 ```
 
 Notes:
-- Secrets go in SSM (`aws ssm put-parameter --name /onyx/prod/secrets/MY_SECRET ...`), not `env.config`. Note the EC2 instance role can *read* but not *write* SSM, so put-parameter must run from an admin credential; if that's blocked, a non-secret-sensitive value can live in `env.config` (chmod 600) as a fallback.
+- Secrets go in SSM (`aws ssm put-parameter --name /onyx/prod/secrets/MY_SECRET ...`), not `env.config`. If the EC2 instance role cannot *write* SSM, put-parameter must run from an admin credential (FLI's role can write, as of 2026-12-10); if that's blocked, a non-secret-sensitive value can live in `env.config` (chmod 600) as a fallback.
 - A plain `docker compose restart` does not re-read `.env` — containers must be recreated, which the systemd unit's `up -d` does automatically when the env differs.
 - This bit us on 2026-08-03: `LLM_SOCKET_READ_TIMEOUT=500` appended to `.env` silently vanished on restart and the container kept running with the 60s default.
 
@@ -201,11 +201,18 @@ This was rehearsed on the Wrenly box on 2026-12-09 (4,793 documents, 8,139 chunk
    sudo sysctl --system
    ```
 
-4. **Create the SSM parameter (an admin does this).** The EC2 role can read SSM but cannot write it. Use the same region, type and key as the other parameters under the prefix.
+4. **Create the SSM parameter.** Run it on the box if its role may write SSM (FLI's can, as of 2026-12-10), otherwise as an admin. Use the same region and type as the other parameters under the prefix. Add `--key-id <alias>` to use their key; without it the parameter is encrypted with the account's default SSM key, which is how FLI's was created.
 
    ```bash
    aws ssm put-parameter --region us-east-2 --type SecureString \
      --name /onyx/prod/secrets/OPENSEARCH_ADMIN_PASSWORD --value '<password>'
+   ```
+
+   Then check that the box can read every parameter under the prefix. `bootstrap-env.sh` reads them in one call, and it runs before every service start, so one unreadable parameter stops the stack from starting. This prints names only:
+
+   ```bash
+   aws ssm get-parameters-by-path --region us-east-2 --path /onyx/prod/secrets \
+     --with-decryption --query 'Parameters[].Name' --output text | tr '\t' '\n'
    ```
 
    - The password needs 8 or more characters, with an uppercase letter, a lowercase letter, a digit and a special character. OpenSearch does not start with a weaker one.
@@ -231,7 +238,7 @@ Keep this stage short, and do not change connector access or document sets while
      > deployment/docker_compose/docker-compose.vespa-migration.yml
    ```
 
-2. **Regenerate `.env` and start OpenSearch with dual-write on.** Use `docker compose up`, not `systemctl restart`. Only `api_server` and `background` are recreated. Users stay signed in.
+2. **Regenerate `.env` and start OpenSearch with dual-write on.** Use `docker compose up`, not `systemctl restart`. Users stay signed in. If the image tags in `env.config` are the ones the stack was started with, only `api_server` and `background` are recreated. If you have just pinned them (`:latest` to `:sha-...`), the web and model servers are recreated too, so allow two to three minutes and pull the pinned tags beforehand.
 
    ```bash
    cd /home/ec2-user/onyx/deployment/docker_compose
@@ -241,6 +248,8 @@ Keep this stage short, and do not change connector access or document sets while
    ```
 
    The API server log shows `Document index VespaIndexPair setup complete` and then `Document index OpenSearchIndexPair setup complete`.
+
+   If the site answers `502 Bad Gateway` after the API server is healthy, run `docker restart onyx-stack-nginx-1`. This command recreates the API and web containers, and nginx can keep the address of an old one.
 
 3. **Wait for the copy.** A background task runs every 2 minutes. Run this until `migration_completed_at` has a value:
 
@@ -276,8 +285,11 @@ To back out of stage 1, start the stack again without the override file (`docker
 
    ```bash
    cd /home/ec2-user/onyx
+   rm -f deployment/docker_compose/docker-compose.vespa-migration.yml
    git pull origin main
    ```
+
+   Remove the stage 1 copy of the override file first. It is untracked, `main` tracks the same path, and git refuses to pull over an untracked file even when the contents are identical. The running containers do not need the file, and the pull puts it back.
 
    Set `IMAGE_TAG` and the three `ONYX_*_IMAGE` values in `env.config` to the new build (`latest`, or better its `sha-<commit>` tag). No OpenSearch setting is needed. Telemetry is off by default (`DISABLE_TELEMETRY=true` in the compose file).
 

@@ -2390,9 +2390,8 @@ taken through the upgrade FLI will get. The procedure that came out of it is in
   CRM page, `postgres_query`, code interpreter, admin pages (language models,
   indexing status, users, chat preferences with CRM settings), a KMS-encrypted
   provider key still readable, telemetry off.
-- Not covered: live email→CRM (the box has no IMAP connector or
-  `EMAIL_CRM_CUSTOM_JOB_ID`), the calendar tool (no Google connection), code mode /
-  sandbox VM, the integration and e2e suites.
+- Not covered: the calendar tool (no Google connection), code mode / sandbox VM, the
+  integration and e2e suites. Email→CRM was covered afterwards; see the next section.
 - Seen and left alone: `cleanup_idle_sandboxes` fails once a minute with "Failed to
   load Kubernetes configuration" (same on upstream and on `sha-8eb4fca`); a full
   restart signs everyone out (Redis keeps sessions in memory only).
@@ -2400,3 +2399,38 @@ taken through the upgrade FLI will get. The procedure that came out of it is in
   instance role (the stored key of the original provider is rejected by AWS with
   "account is currently being verified"), a `sync-test@wrenly.ai` admin, one test CRM
   contact and organization, one project and one ingestion document.
+
+### Email→CRM on the staging build (same day)
+
+The box had no mailbox, so the test used a private Dovecot container (`testmail`,
+official `dovecot/dovecot:2.4.1` image, no published ports) added with an untracked
+override file, `docker-compose.test-mail.yml`. The IMAP connector verifies the server
+certificate, so the override also mounts a CA bundle (system CAs plus a 30-day test CA)
+into `api_server` and `background` and points `SSL_CERT_FILE` at it. Python 3.13 rejects
+a CA certificate without a key-usage extension; the test CA needs `keyUsage` and the
+server certificate needs an authority key identifier.
+
+- Set up through the app: the custom job (`POST /api/admin/custom-jobs/`, workflow
+  `email_crm_processor`, persona 0) and the IMAP connector (admin form, connection
+  check passed). `EMAIL_CRM_CUSTOM_JOB_ID` went into `env.config`.
+- Email 1, from an outside sender: indexed, trigger event created, run finished in
+  27 s. It created the organization, two contacts (the sender and a colleague named
+  in the body) and an email interaction, with title, phone and location taken from
+  the signature.
+- Email 2, a teammate's note about a call: run finished in 21 s. It logged a meeting
+  dated the day before, as the note said, and made no contact for the `@wrenly.ai`
+  sender.
+- A re-index from the beginning created no new trigger events.
+- The Email Queue tab shows both emails as Processed.
+- Found, and not from the sync: email 2 created second copies of both contacts. The
+  model searched contacts for "Priya Raman Northwind Analytics" and got nothing,
+  because `crm_search` requires every word to match and a contact's search text does
+  not include its organization's name. `backend/onyx/db/crm.py` is the same on
+  `sha-8eb4fca`, so FLI behaves this way today.
+- Recreating the API and web containers left nginx answering 502 until
+  `docker restart onyx-stack-nginx-1`; the deploy doc now says so.
+- Left on the box: the `testmail` container and override file, the IMAP connector
+  "Email", the custom job, `EMAIL_CRM_CUSTOM_JOB_ID` in `env.config` (backup:
+  `env.config.bak-pre-email-crm-test`), four test contacts, one organization and two
+  interactions. A plain `systemctl restart onyx.service` removes the container and the
+  CA bundle; the connector would then fail until it is paused or deleted.
