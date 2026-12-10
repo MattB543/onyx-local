@@ -348,7 +348,7 @@ Tunnel-compose open items from the 2026-11-30 sync (owner decisions, not applied
 - [x] nginx 1.25.5-alpine → 1.30.7-alpine. Done 2026-12-08.
 - [x] `code-interpreter` pinned to upstream's version tag (`CODE_INTERPRETER_IMAGE_TAG` still overrides it). Done 2026-12-08. Bump the tag when upstream does.
 - [ ] Upstream added `mcp_server` (on by default), an optional `webhook_server` profile and an optional SeaweedFS `object-store` (MinIO stays the default). Still not in the tunnel file.
-- [ ] Each box still needs the upgrade itself, and a decision about its existing index data. The new index starts empty.
+- [x] FLI was upgraded on 2026-12-10, with its index copied from Vespa to OpenSearch first (10,932 chunks, no re-indexing). Record: `docs/sync-notes.md`, "FLI upgraded past the Vespa removal". Any other box still on a Vespa build needs the same two stages; a box that skips the copy starts with an empty index.
 
 Fork-only settings in the tunnel file that a copy from upstream must keep: `DISABLE_TELEMETRY=${DISABLE_TELEMETRY:-true}` on `api_server` and `background` (fleet telemetry is off unless `env.config` turns it on), the `minioadmin` fallbacks, and the `127.0.0.1` nginx bind.
 
@@ -402,7 +402,25 @@ Known baseline (as of 2026-07-29, ruff-clean tree):
 [ ] Tunnel compose image diff (Post-Sync Fix 6) → only the known differences (certbot, seaweedfs); every tunnel image pulls anonymously
 [ ] git diff origin/main..HEAD | grep -iE "AKIA|aws_secret|password=" → no real secrets
 [ ] Custom features functional: CRM, KMS, Calendar, custom jobs, deployment
+[ ] Fork pages looked at in a browser on the staging build (see "Rollout after the sync")
 ```
+
+## Rollout after the sync (staging, rehearsal, prod)
+
+A merged and green `main` is not yet a deployed sync. The 2026-11-30 sync went out this way, and each step caught something the merge checks did not.
+
+1. **Pin the prod boxes before pushing `main`.** A push to `main` moves `:latest`, and `onyx.service` pulls on every start. A box that still names `:latest` in `env.config` would take the new backend on its next restart, on top of its old compose file. Set `IMAGE_TAG` and the three `ONYX_*_IMAGE` values to the `sha-<commit>` tag the box already runs, and confirm the image IDs match the running containers. FLI has named a `sha-` tag since 2026-12-10, so for FLI this step is a check, not a change.
+2. **Build on `staging` first.** `git push origin main:staging` builds `staging` and `staging-sha-<commit>` images without touching `:latest`.
+3. **Rehearse on the Wrenly test box.** It is set up like FLI (same paths, project name, `onyx.service`, SSM, KMS, no tunnel) and follows `:staging`. Run the upgrade there with the commands the prod box will get, and write those commands into `docs/deployment-to-prod.md` as you go. The rehearsal is where the two-stage Vespa procedure and the nginx 502 came from.
+4. **Test in a browser on the staging build, and look at the fork's pages.** Sign-in, old chats, internal search with citations, a file uploaded to a project (attached through the project, not the message), CRM pages and CRM through chat, email-to-CRM, admin pages. A function check is not enough: the CRM tab selector passed every function check and was dark text on a dark fill, which only a person looking at it noticed.
+5. **Push `main`, wait for the images, deploy with the box's own procedure**, and repeat the checks there. Commands on FLI are run by hand over SSM as `ec2-user`.
+6. **Ask what users will notice.** A subagent that reads the range and separates what a community-edition box without a sandbox shows from what is gated gave a usable summary in about six minutes, and found a changed feature (Word previews now need a sandbox) that no test covers. The 2026-12-10 summary is in `docs/sync-notes.md`.
+
+What went wrong on the way, so the next rollout checks for it:
+
+- A procedure step that was never run in that order (`git pull` over an untracked copy of a tracked file) failed on the first real use. Run the written commands, in order, on the test box.
+- A count check built on Postgres bookkeeping did not match the index, because FAILED user files keep a `chunk_count`. Compare per document before deciding a copy lost data.
+- A new SSM parameter was created with the account's default key, not the prefix's key. `bootstrap-env.sh` reads every parameter in one call before each start, so check that the box can read all of them straight after adding one.
 
 ## Lessons Learned
 
@@ -439,6 +457,8 @@ Each of these produced a clean merge and, in most cases, green fork tests. Put t
 - **A new upstream default hides a fork state.** Timeline steps start folded, so a failed fork tool call looked finished until an error payload was mapped to the failed state.
 - **A renamed upstream local makes a fork condition always true** (`is_claude_model`). Read the auto-merged result of every file both sides changed, not only the conflicted ones.
 - **Upstream lint checks with baselines.** New backend lint checks (`backend/lint/*_baseline.txt`, per-file ignores in `pyproject.toml`) land violations only in fork code; baseline the fork files instead of migrating them mid-sync. Checks that exempt old code by ancestry of an upstream marker revision need a fork marker (`_FORK_MARKERS` in `backend/lint/check_migration_design.py`).
+- **Fork style overrides on a component upstream redesigned.** The CRM nav cleared the tab's own background and set a dark label. Upstream moved the pill's fill to a separate sliding surface (`.opal-tabs-surface`), so the active CRM tab became dark text on a dark fill (fixed in `37e3df13c9`). After a sync that touches an Opal component, grep fork files for selectors that reach into it (`[&_.opal-`, `[&_[role=`) and look at each page.
+- **Upstream replaces a browser-side feature with one that needs a sandbox.** Word (`.docx`) previews were rendered in the browser; they now go through a sandbox PDF conversion, which a box without a sandbox answers with "preview unavailable" (`backend/onyx/chat/file_preview.py`). Found by reading the range for user-facing changes, not by any test. Accepted as it is on 2026-12-10; the point for the next sync is to look for this kind of change.
 - **POSIX-only upstream code at import time** (`os.register_at_fork`) stops whole import chains on the Windows dev box; guard it.
 - **Upstream agent hooks.** Upstream's `.claude/settings.json` / `.codex/hooks.json` were held back. The repo's SessionStart hook appends a PATH block to the session env file on every context compaction; after the third copy the Bash tool printed only a here-document warning and ran nothing. If that happens, run everything through PowerShell (and Git Bash explicitly for shell scripts), and confirm each state change with a second command — a "silent" failed merge-back looks like success.
 - **`git worktree remove` fails with "Filename too long"** on Windows for most agent worktrees. The branch deletes fine; remove the leftover folders under `.claude/worktrees/` by hand (or with long-path support enabled) after the sync.

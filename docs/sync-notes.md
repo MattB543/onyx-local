@@ -2471,3 +2471,61 @@ SSM as `ec2-user`.
 - FLI now stays on a pinned `sha-` tag. A push to `main` no longer changes what FLI runs
   until `env.config` is edited. Kept for rollback: two Postgres dumps in `~`,
   `env.config.bak-before-pin` and the `onyx-stack_vespa_volume` volume.
+
+## 2026-12-10 — After the FLI upgrade: two CRM fixes and what users will notice
+
+### Fixes (`main` at `b4afcc01b5`, images `sha-b4afcc0`)
+
+- `f13cb5e9d4` — CRM search matches a contact on its organization's name. The email→CRM
+  run searches by name and company together; every word had to match the contact's own
+  search text, which has no organization name, so it found nothing and created the
+  contact again. Checked on Wrenly: "Priya Raman Northwind Analytics" returns the
+  contact, "Priya Raman Acme" returns none, a name alone is unchanged. Searching
+  contacts by a company name alone now returns the people at that company. The new
+  database test (`test_search_matches_contact_on_name_plus_organization`) was not run
+  locally: Docker was not running.
+- `37e3df13c9` — the active CRM tab was dark text on a dark fill. The redesigned Opal
+  tabs paint the fill on a separate surface, which the CRM nav's overrides did not
+  clear. Found by Matt on FLI after the upgrade; the Wrenly test pass had not caught it.
+- Both were built on `staging`, deployed to Wrenly (now `staging-sha-b4afcc0`) and
+  checked there before `main` was pushed. No migration and no compose change, so the
+  FLI deploy is the routine one in `docs/deployment-to-prod.md` ("Deploying a new build
+  to a tunnel box"). Matt deployed `sha-b4afcc0` to FLI the same day.
+
+### What FLI's users will notice from the sync
+
+From a subagent's read of `8eb4fca5a6..c3873c7b93`, checked in the code and not in a
+browser unless stated. FLI runs the community edition with no sandbox, Craft or code
+mode, so much of the upstream work does not reach its users.
+
+- Searches, tool calls and reasoning show as step cards that start folded; click one
+  for its details, CRM results included.
+- A message can be typed while the assistant is answering; it is queued or interrupts.
+- An answer keeps running on the server through a closed tab or dropped connection.
+- Two new sidebar entries, Scheduled Tasks and Customize (Skills, Plugins,
+  Integrations). Seen on Wrenly.
+- The assistant can ask short multiple-choice questions and start sub-agents.
+- The message box: edit a sent message, kept drafts, long pastes as a tile, upload
+  progress with cancel.
+- Ctrl+F searches the whole chat; sidebar chats have a right-click menu.
+- Personal settings are now Account, Appearance, Chat Preferences, 3rd Party Access
+  and Usage, with font and reduced-motion options.
+- Changed: the admin menu's "MCP Actions" and "OpenAPI Actions" became Skills,
+  Integrations and Plugins; an answer may take up to 30 steps (was 6); a password
+  reset signs out other sessions; `postgres_query` is an upstream tool that arrived
+  with this sync.
+- Not visible on FLI: Craft (`ENABLE_CRAFT`), code mode (`CODE_MODE_ENABLED`), sandbox
+  features, sign-in by emailed link, the enterprise and business admin pages.
+- The fork's CRM, Email Queue and custom jobs had no feature changes, only porting.
+  Email→CRM chats are now titled with the email subject.
+
+### Open
+
+- Word (`.docx`) previews: the old build rendered them in the browser; the new one
+  converts on a sandbox, which FLI does not have, so the preview should say
+  "unavailable" with a download button (`backend/onyx/chat/file_preview.py`). Read
+  from the code, not checked on FLI. Matt's decision, 2026-12-10: fine as it is, no
+  fix and no check needed.
+- Wrenly still has the test mail server, test CRM records and the old `onyx` stack.
+- Remove from FLI after a week or two: the two Postgres dumps in `~`,
+  `env.config.bak-before-pin` and `onyx-stack_vespa_volume`.

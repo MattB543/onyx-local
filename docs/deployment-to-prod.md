@@ -201,6 +201,12 @@ Since 2026-12-10 FLI's `env.config` names a fixed `sha-<commit>` tag for `IMAGE_
 
 To go back, set the previous tag in `env.config` and repeat step 3. If the new build ran database migrations, the old build also needs the dump restored.
 
+Steps 2 to 4 were run this way on the Wrenly test box on 2026-12-10 (`staging-sha-b4afcc0`): healthy after about a minute, and a signed-in browser session stayed signed in.
+
+### Trying a build on the Wrenly test box first
+
+Wrenly follows the `staging` branch: its `env.config` names the floating `:staging` tag. Push the commit to `staging` (`git push origin main:staging`), wait for the "build-images" workflow, then on the box run `git pull origin staging` and step 3. While the test mail server is in use there, add `-f docker-compose.test-mail.yml` to both `docker compose` commands, or the recreated API and background containers lose the test CA bundle and the test IMAP connector fails. Push `main` after the check passes.
+
 ---
 
 ## Upgrading a tunnel box past the Vespa removal
@@ -293,6 +299,8 @@ Keep this stage short, and do not change connector access or document sets while
      "SELECT migration_completed_at, total_chunks_migrated, total_chunks_errored, approx_chunk_count_in_vespa FROM opensearch_tenant_migration_record;"
    ```
 
+   It returns 0 rows until the task's first run, a few minutes after the containers start. If it is still empty after 5 minutes, check that the override was applied (`docker exec onyx-stack-background-1 env | grep ENABLE_OPENSEARCH_INDEXING_FOR_ONYX` prints `true`) and look for `Starting chunk-level migration` in `/var/log/celery_worker_light.log` inside the `background` container. `approx_chunk_count_in_vespa` is an exact count taken from Vespa.
+
 4. **Check the counts.** All three numbers must match, and `total_chunks_errored` must be 0. Run these before stage 2, because stage 2 drops the tracking table.
 
    ```bash
@@ -305,6 +313,18 @@ Keep this stage short, and do not change connector access or document sets while
    docker exec onyx-stack-opensearch-1 sh -c \
      'curl -sk -u "admin:$OPENSEARCH_INITIAL_ADMIN_PASSWORD" "https://localhost:9200/_cat/indices?h=index,docs.count" | grep -v "^\."'
    ```
+
+   If the Postgres number differs, compare per document. This lists how many documents and chunks are on one side only, and removes its temporary files:
+
+   ```bash
+   docker exec onyx-stack-opensearch-1 sh -c 'curl -sk -u "admin:$OPENSEARCH_INITIAL_ADMIN_PASSWORD" -H "Content-Type: application/json" "https://localhost:9200/danswer_chunk_*/_search" -d "{\"size\":0,\"track_total_hits\":true,\"aggs\":{\"d\":{\"terms\":{\"field\":\"document_id\",\"size\":50000}}}}"' > /tmp/os.json
+   jq -r '.aggregations.d.buckets[] | [.key, .doc_count] | @tsv' /tmp/os.json | sort > /tmp/os.tsv
+   docker exec onyx-stack-relational_db-1 psql -U postgres -d postgres -AtF $'\t' -c "SELECT id, chunk_count FROM document WHERE coalesce(chunk_count,0) > 0 UNION ALL SELECT id::text, chunk_count FROM user_file WHERE coalesce(chunk_count,0) > 0" | sort > /tmp/pg.tsv
+   awk -F'\t' 'NR==FNR{os[$1]=$2; next} {pg[$1]=$2} END{for(k in pg){ if(!(k in os)){m++; mc+=pg[k]} else if (os[k]!=pg[k]){d++; dc+=pg[k]-os[k]} } for(k in os) if(!(k in pg)){e++; ec+=os[k]} printf "in Postgres only: %d docs, %d chunks\nin both, counts differ: %d docs, net %d chunks\nin OpenSearch only: %d docs, %d chunks\n", m, mc, d, dc, e, ec}' /tmp/os.tsv /tmp/pg.tsv
+   rm -f /tmp/os.json /tmp/os.tsv /tmp/pg.tsv
+   ```
+
+   Documents in Postgres only were not in Vespa either (on FLI, FAILED user files), so nothing is lost. Anything in OpenSearch only, or a count that differs, needs a look before stage 2.
 
 5. **Optional: search from OpenSearch on the old build.** Signed in as an admin, run this in the browser console, then ask a question that needs internal search:
 
@@ -361,7 +381,9 @@ To back out of stage 1, start the stack again without the override file (`docker
 
    - The chunk count is the same as at the end of stage 1.
    - The API server log shows the migrations and then `Application startup complete`.
+   - `ERROR ... 404: Not Found` lines are expected: the web app asks for enterprise routes this build does not have (`/enterprise-settings`, `/license`, billing). List the paths with `docker logs onyx-stack-api_server-1 2>&1 | grep -E '" 404' | sed -E 's/.*"([A-Z]+) ([^ ?"]+)[^"]*" 404.*/\1 \2/' | sort | uniq -c | sort -rn | head`.
    - The site loads through the tunnel, and a question that needs internal search returns cited sources.
+   - A file uploaded to a project is answered from, with a citation. Attach it through a project, not to the message: a file attached to a message can be read without the index.
 
 Known after the upgrade:
 

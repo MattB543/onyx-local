@@ -39,7 +39,7 @@ cd ..
 
 ## 2) Recommended Daily Start (Hybrid Local Dev)
 
-1. Start infra (Docker: Postgres + Vespa + Redis):
+1. Start infra (Docker: Postgres + OpenSearch + Redis):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\run_infra.ps1
@@ -66,7 +66,7 @@ This launches:
 Background jobs include primary/light/docfetching/docprocessing/beat and a lightweight `background` worker.
 Indexer behavior in local dev is split across:
 - `docfetching` + `docprocessing` workers (in background jobs)
-- Vespa container (`index`)
+- OpenSearch container (`opensearch`, on `localhost:9200`; it replaced the Vespa `index` container in the 2026-11-30 upstream sync)
 
 3. Open:
 - `http://localhost:3000`

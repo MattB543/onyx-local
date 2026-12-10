@@ -71,7 +71,7 @@ Both use the same EC2 IAM role and the same KMS CMK.
 | Memory | 16 GB | 32 GB |
 | Disk | 32 GB + indexed data | 500 GB gp3 |
 
-Vespa stops writes around 75% disk usage. Size storage accordingly.
+The search index is OpenSearch (Vespa was removed in the 2026-11-30 upstream sync). It needs about 2.7 GB of memory (2 GB heap) and `vm.max_map_count=262144` on the host: `echo 'vm.max_map_count=262144' | sudo tee /etc/sysctl.d/99-opensearch.conf; sudo sysctl --system`. Size storage for the index as well as the files.
 
 ### Security group
 
@@ -207,6 +207,16 @@ aws ssm put-parameter \
   --key-id "$SSM_KMS_KEY" \
   --value "$MINIO_SECRET" \
   --region "$REGION"
+
+# OpenSearch reads this only on its first start, while its data volume is
+# empty. Create it once and do not change it. It needs 8+ characters with
+# upper case, lower case, a digit and a special character.
+aws ssm put-parameter \
+  --name "$PREFIX/OPENSEARCH_ADMIN_PASSWORD" \
+  --type SecureString \
+  --key-id "$SSM_KMS_KEY" \
+  --value "Os_7$(openssl rand -hex 16)" \
+  --region "$REGION"
 ```
 
 Optional secrets for this deployment shape:
@@ -319,10 +329,10 @@ Edit `env.config`. Use the template variables as follows:
 
 | Variable | Set / keep | Notes |
 |----------|------------|-------|
-| `ONYX_BACKEND_IMAGE` | set | full image reference including tag, e.g. `ghcr.io/mattb543/onyx-backend:latest` |
-| `ONYX_WEB_SERVER_IMAGE` | set | full image reference including tag, e.g. `ghcr.io/mattb543/onyx-web-server:latest` |
-| `ONYX_MODEL_SERVER_IMAGE` | set | full image reference including tag, e.g. `ghcr.io/mattb543/onyx-model-server:latest` |
-| `IMAGE_TAG` | usually leave unset | only used as a fallback tag when `ONYX_*_IMAGE` vars are not set (i.e. pulling upstream images) |
+| `ONYX_BACKEND_IMAGE` | set | full image reference including tag, e.g. `ghcr.io/mattb543/onyx-backend:sha-b4afcc0`. Name a fixed `sha-<commit>` tag, not `latest`: the unit pulls on every start, so a box on `latest` changes build on any restart after a push to `main`. FLI has been pinned since 2026-12-10. |
+| `ONYX_WEB_SERVER_IMAGE` | set | same tag, e.g. `ghcr.io/mattb543/onyx-web-server:sha-b4afcc0` |
+| `ONYX_MODEL_SERVER_IMAGE` | set | same tag, e.g. `ghcr.io/mattb543/onyx-model-server:sha-b4afcc0` |
+| `IMAGE_TAG` | set to the same `sha-<commit>` tag | fallback tag when `ONYX_*_IMAGE` vars are not set. Keep it in step with them; `docs/deployment-to-prod.md` changes all four together. |
 | `WEB_DOMAIN` | set | public Cloudflare hostname, e.g. `https://onyx.company.com` |
 | `AUTH_TYPE` | keep `basic` | this guide does not use OAuth or OIDC |
 | `VALID_EMAIL_DOMAINS` | set | restrict Onyx self-signup to your real email domain list |
@@ -345,7 +355,7 @@ Edit `env.config`. Use the template variables as follows:
 | `SECRET_OLD_KEY_VERSIONS` | leave empty for new installs | populate only during DEK rotation or migration |
 | `ENCRYPTION_KEY_SECRET` | leave commented out unless migrating old AES-CBC secrets | if needed, store it in SSM instead of writing it directly in `env.config` |
 | `LOG_LEVEL` | keep or tune | default `info` is appropriate for normal production use |
-| `OPENSEARCH_FOR_ONYX_ENABLED` | set to `false` | disables OpenSearch indexing — upstream enabled it by default, but we don't run an OpenSearch container. Without this, the backend will crash on startup trying to connect to OpenSearch at `localhost:9200`. Can be re-enabled later if you add an OpenSearch service to the stack. |
+| `OPENSEARCH_FOR_ONYX_ENABLED` | leave out | no longer read by the code. Builds since the 2026-11-30 sync always use OpenSearch, which the tunnel compose file starts; `OPENSEARCH_HOST` is set there. An old `false` line in `env.config` does nothing. |
 | `SHOW_EXTRA_CONNECTORS` | keep `false` unless you intentionally want them visible | UI-only feature exposure flag |
 | `TUNNEL_ORIGIN_PORT` | keep `8080` unless that host port conflicts | `cloudflared` should point to `http://localhost:8080` |
 
@@ -356,7 +366,6 @@ For a normal fresh deployment, the only values you usually need to change are:
 - `VALID_EMAIL_DOMAINS`
 - `SESSION_EXPIRE_TIME_SECONDS` (set to `34560000` so users don't re-auth in Onyx after Cloudflare Access lets them through)
 - `AWS_KMS_KEY_ID`
-- `OPENSEARCH_FOR_ONYX_ENABLED=false` (required — upstream defaults to `true` but we don't run OpenSearch)
 - optionally `S3_FILE_STORE_BUCKET_NAME`
 - optionally `TUNNEL_ORIGIN_PORT`
 
@@ -427,11 +436,11 @@ The origin should be listening only on localhost:
 ss -ltnp | grep 8080
 ```
 
-Vespa is no longer published on host ports in the tunnel compose file. If you need to inspect it, do it from inside the Docker network:
+OpenSearch is not published on host ports in the tunnel compose file. If you need to inspect it, do it from inside its container:
 
 ```bash
-docker compose -f docker-compose.prod-tunnel.yml -p onyx-stack exec -T index \
-  curl -fsS http://localhost:8081/state/v1/health
+docker exec onyx-stack-opensearch-1 sh -c \
+  'curl -sk -u "admin:$OPENSEARCH_INITIAL_ADMIN_PASSWORD" "https://localhost:9200/_cluster/health?pretty"'
 ```
 
 ---
@@ -648,7 +657,7 @@ http://127.0.0.1:8080
      /     \
  web_server  api_server
                 |
-        PostgreSQL / Redis / Vespa / MinIO
+        PostgreSQL / Redis / OpenSearch / MinIO
 
 AWS SSM Parameter Store
   - /onyx/prod/secrets/*
