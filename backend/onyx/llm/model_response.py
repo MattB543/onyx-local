@@ -21,6 +21,7 @@ from onyx.llm.models import (
     GenerationEvent,
     GenerationRequest,
     NamedToolChoice,
+    ReasoningItemBlock,
     TextContent,
     TextDeltaEvent,
     ThinkingContent,
@@ -559,10 +560,22 @@ class MessageAccumulator:
                 ),
                 None,
             )
-            if not delta.reasoning_content and thinking_index is not None:
+            if (
+                not delta.reasoning_content
+                and thinking_index is not None
+                and (
+                    thinking_index == len(self.message.content) - 1
+                    or all(
+                        isinstance(block, ReasoningItemBlock)
+                        for block in delta.thinking_blocks or []
+                    )
+                )
+            ):
                 # Replay state for thinking that already streamed. OpenAI's
                 # bridge sends reasoning items on the final chunk, after the
-                # text and tool calls that followed the thinking.
+                # text and tool calls that followed the thinking. A Claude
+                # block that arrives after them is new thinking, and Claude
+                # rejects a replay that moves it, so it keeps its own place.
                 event = ThinkingDeltaEvent(
                     content_index=thinking_index,
                     text="",

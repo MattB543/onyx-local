@@ -555,6 +555,22 @@ def _rejection_names_reasoning_items(error: Exception) -> bool:
     return any(token in message for token in _REASONING_ITEM_REJECTIONS)
 
 
+# Substrings of Claude's 400s for a replayed thinking block it cannot accept:
+# one that moved or changed in the latest assistant message, or one signed for
+# another conversation, model or key.
+_THINKING_BLOCK_REJECTIONS = (
+    "cannot be modified",
+    "invalid `signature`",
+)
+
+
+def _rejection_names_thinking_blocks(error: Exception) -> bool:
+    message = str(error).lower()
+    return "thinking" in message and any(
+        token in message for token in _THINKING_BLOCK_REJECTIONS
+    )
+
+
 def _strip_tool_content_from_messages(
     messages: list[dict[str, JsonValue]],
 ) -> list[dict[str, JsonValue]]:
@@ -1825,6 +1841,31 @@ class LitellmLLM(LLM):
                             attempts.insert(i + 1, dict(opts))
                             logger.warning(
                                 "Provider rejected replayed reasoning for model %s; "
+                                "retrying without it: %s",
+                                model,
+                                e,
+                            )
+                            continue
+                        elif _rejection_names_thinking_blocks(e) and any(
+                            "thinking_blocks" in msg for msg in messages
+                        ):
+                            # Fork: Claude accepts a turn without its thinking,
+                            # so a rejected block costs the earlier reasoning
+                            # and not the message.
+                            messages, cache_messages = (
+                                [
+                                    {
+                                        k: v
+                                        for k, v in msg.items()
+                                        if k != "thinking_blocks"
+                                    }
+                                    for msg in variant
+                                ]
+                                for variant in (messages, cache_messages)
+                            )
+                            attempts.insert(i + 1, dict(opts))
+                            logger.warning(
+                                "Provider rejected replayed thinking for model %s; "
                                 "retrying without it: %s",
                                 model,
                                 e,

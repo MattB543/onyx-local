@@ -110,6 +110,7 @@ def serialize_request(
     # used for prompt caching
     cacheable_prefix = 0
     ollama = config.model_provider == LlmProviderNames.OLLAMA_CHAT
+    signed_thinking_start = _signed_thinking_start(history)
     for index, message in enumerate(history):
         if message.cacheable and cacheable_prefix == index:
             cacheable_prefix += 1
@@ -143,7 +144,11 @@ def serialize_request(
                 )
             )
         else:
-            messages.append(format_provider_message(message))
+            messages.append(
+                format_provider_message(
+                    message, signed_thinking=index >= signed_thinking_start
+                )
+            )
     if model_needs_formatting_reenabled(config.model_name, config.deployment_name):
         for index, message in enumerate(messages):
             if isinstance(message, SystemMessage):
@@ -171,14 +176,59 @@ def merge_leading_system_messages(
     return [SystemMessage(content="\n\n".join(contents)), *messages[leading:]], prefix
 
 
-def format_provider_message(message: app.Message) -> ChatCompletionMessage:
-    """Serialize message content, replaying thinking only when provider signatures exist."""
+def _thinks_after_output(message: app.AssistantMessage) -> bool:
+    """True when signed thinking follows text or a tool call in the message.
+
+    Claude can think again between two tool calls. The request shape holds a
+    message's thinking apart from its text and tool calls, and LiteLLM sends the
+    thinking first, so the later block moves. Claude rejects a thinking block
+    that moved."""
+    output_seen = False
+    for part in message.content:
+        if isinstance(part, app.ThinkingContent):
+            if output_seen and any(
+                not isinstance(block, ReasoningItemBlock) for block in part.blocks or []
+            ):
+                return True
+        elif not isinstance(part, app.TextContent) or part.text:
+            output_seen = True
+    return False
+
+
+def _signed_thinking_start(history: Sequence[app.Message]) -> int:
+    """Index of the first message that is sent with its signed thinking.
+
+    Claude checks each thinking block against the block before it, so thinking
+    can be left out from the oldest message on, but not from the middle. The
+    messages up to the last one that cannot carry its thinking go without it."""
+    return 1 + max(
+        (
+            index
+            for index, message in enumerate(history)
+            if isinstance(message, app.AssistantMessage)
+            and _thinks_after_output(message)
+        ),
+        default=-1,
+    )
+
+
+def format_provider_message(
+    message: app.Message, *, signed_thinking: bool = True
+) -> ChatCompletionMessage:
+    """Serialize message content, replaying thinking only when provider signatures exist.
+
+    `signed_thinking` is false for a message that goes without its Claude
+    thinking blocks; OpenAI reasoning items are not affected."""
     if isinstance(message, app.SystemMessage):
         return SystemMessage(content=message.content)
     if isinstance(message, app.UserMessage):
         return UserMessage(content=message.content)
     if isinstance(message, app.AssistantMessage):
-        blocks = message.thinking_blocks or []
+        blocks = [
+            block
+            for block in message.thinking_blocks or []
+            if signed_thinking or isinstance(block, ReasoningItemBlock)
+        ]
         reasoning_items = [
             ReasoningItem(
                 id=block.id,

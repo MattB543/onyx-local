@@ -318,6 +318,19 @@ build their own clients.
     (`invoke_raw`, `stream_raw`, used by the gateway) do not send `AUTO` for
     `NONE`: `_completion` omits the schemas of a `NONE` request to the providers
     in `PROVIDERS_WITHOUT_NONE_TOOL_CHOICE` and sends `NONE` to other models.
+18. `claude-thinking-keeps-its-place` **Claude thinking that follows output is
+    not replayed.** Claude rejects a request in which a thinking block of the
+    latest assistant message moved. Opus 5.5 and Sonnet 5.5 can think between
+    two tool calls, and LiteLLM always sends thinking blocks before the text and
+    tool calls. So `llm/model_response.py:MessageAccumulator` keeps each block at
+    the position where it arrived, and
+    `llm/model_request.py:_signed_thinking_start` leaves the signed thinking out
+    of a message that thought after output and out of every earlier message.
+    Claude accepts blocks removed from the start of the history, not from the
+    middle. Do not merge a late block into the first thinking item. When Claude
+    still rejects replayed thinking, `_completion` retries the attempt once
+    without `thinking_blocks`
+    (`llm/multi_llm.py:_rejection_names_thinking_blocks`).
 
 ---
 
